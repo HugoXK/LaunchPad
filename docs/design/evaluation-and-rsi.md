@@ -159,6 +159,49 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `POST /api/eval/runs/:id/usage` | 记录一次模型调用成本 |
 | `POST /api/eval/runs/:id/finalize` | 关闭运行（`completed` / `failed` / `cancelled`） |
 | `GET/PUT /api/eval/budgets/:repository_id` | 读取或设置每日运行与 token 预算 |
+| `GET /api/eval/experiences?repository_id=&work=&outcome=&role=&error_code=&since=&until=` | 列出经验账本条目 |
+| `GET /api/eval/experiences/:id` | 读取单条经验及其工件归因 |
+| `POST /api/eval/experiences/record` | 按 `task_id` 立即重算一条经验 |
+| `POST /api/eval/experiences/sweep` | 增量扫描终态任务（可选 `repository_id` / `limit`） |
+| `GET /api/eval/experiences/summary?repository_id=&since=&until=` | 按结果、工作类型、角色、错误码与模型汇总 |
+
+
+## 经验账本与工件归因
+
+`src/eval/experience.ts` 把**已经结束的生产任务**变成 RSI 的经验条目。它不重新执行任务，也不调用模型：任务本身已经产生了带客观结果的 rollout，账本只做归一化、归因和索引。
+
+| 列 | 来源 | 说明 |
+| --- | --- | --- |
+| `task_id` / `run_id` | `tasks` / `task_runs` | 一个任务一条经验；`run_id` 指向产出交付物的角色运行 |
+| `work` | `tasks.kind` + `task_records.contract.endpoint` | `review` / `development` / `request` / `other` |
+| `role` / `model` / `harness` | `task_runs.run_context` | 用于按角色、模型和 harness 分组；旧运行没有上下文时保持 `null` |
+| `artifacts` | `run_context.role_revision` / `skill_revisions` / `policy_revision` | 每次运行的固定工件版本；`runs` 保留最近 20 个角色运行 |
+| `outcome` / `status` / `error_code` | `tasks` | 只映射已有状态，不推断成功 |
+| `signals` | `task_history` / `review_updates` / `review_objects` / `bot_pr_states` / `bot_pull_requests` | 分工作类型的证据计数与布尔事实 |
+| `evidence` | `task` / `task_runs` / `task_history` / `review_updates` | 可回读的引用，不复制正文 |
+
+### 归因运行
+
+一个任务可能由 Manager 编排多个角色。经验归因到**最近一个非 Manager 角色运行**；没有角色运行时退回最近的运行，再退回最新运行。这样审查任务归因到 reviewer、开发任务归因到 dev，而不是归因到只做协调的 Manager。
+
+`run_context` 由角色运行时写入，包含 `role_revision`、`skill_revisions`（`id@revision:content_hash`）、`harness_revision`、`model_revision` 和 `policy_revision`。没有 `run_context` 的历史运行记录为 `null`，不做猜测。
+
+### 增量扫描
+
+`sweepEvalExperiences` 只选择**终态任务**（`succeeded` / `completed` / `pr_opened` / `failed` / `cancelled` / `superseded`），并且满足：
+
+- 账本里还没有这条任务；或
+- 账本的 `recorded_at` 早于任务的 `updated_at`。
+
+因此重复扫描是幂等的：任务后来从 `succeeded` 变成 `failed`，或 PR 后来合并，只会重写同一条经验，不会追加矛盾记录。单次扫描有数量上限并返回 `has_more`，调用方重复执行即可补齐。
+
+### 证据边界
+
+- 只存计数、时间、布尔事实和引用，不存 finding 正文、评论正文或模型输出。
+- 机器人自己的评论通过 `github_actors` 的登录名排除，人类更新单独计数。
+- Review 经验记录 finding 数（inline / discussion / 需人工决策）、已解决评论数、人类评论与评审数、review 后 head 移动次数、对象是否关闭与合并。
+- Development 经验记录 bot PR 编号、PR 状态与是否合并；Request 经验记录人工修订请求数。
+- 账本不解锁任何写权限，也不改变任务状态；它只是 RSI 的只读证据层。
 
 ## 与 CO-RSI 的对应关系
 
@@ -171,7 +214,9 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `ScopeGuard` 的 `editable` / `readonly` / `no_access` | `eval_candidates.scope`；判定结果写入 `status` 与 `violations` |
 | `per_task[].status` / `scores` | `eval_results.status` / `scores` |
 | `coverage` / `valid` / 报告状态 | run 汇总与 `failure_reason` |
+| Experience 的经验与结果 | `eval_experiences` 从生产任务派生，含工件归因 |
 
 ## 演进计划
 
 1. 以 `mode: evolve` 生成候选，串起生产经验、候选、评测、门禁与金丝雀（后续版本）。
+

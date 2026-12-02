@@ -34,6 +34,23 @@ export type EvalCandidateStatus = typeof EVAL_CANDIDATE_STATUSES[number];
 export const EVAL_DEFAULT_DAILY_RUNS = 20;
 export const EVAL_DEFAULT_DAILY_TOKENS = 2_000_000;
 
+/**
+ * Experience ledger vocabulary.
+ *
+ * `work` is the kind of delivery an episode produced; `outcome` is how it ended. Only the terminal
+ * task statuses below are materialised by the sweeper: a still-running episode has no outcome yet.
+ */
+export const EVAL_EXPERIENCE_WORK = ['review', 'development', 'request', 'other'] as const;
+export type EvalExperienceWork = typeof EVAL_EXPERIENCE_WORK[number];
+
+export const EVAL_EXPERIENCE_OUTCOMES = ['delivered', 'pr_opened', 'failed', 'cancelled', 'superseded', 'open'] as const;
+export type EvalExperienceOutcome = typeof EVAL_EXPERIENCE_OUTCOMES[number];
+
+export const EVAL_EXPERIENCE_TERMINAL_STATUSES = ['succeeded', 'completed', 'pr_opened', 'failed', 'cancelled', 'superseded'] as const;
+
+export const EVAL_EXPERIENCE_ROLE_MAX = 120;
+export const EVAL_EXPERIENCE_ERROR_MAX = 120;
+
 export const EVAL_SET_NAME_MAX = 120;
 export const EVAL_SET_DESCRIPTION_MAX = 2_000;
 export const EVAL_TASK_TITLE_MAX = 200;
@@ -211,6 +228,32 @@ export function evalStorage(store: Store): void {
       created_by TEXT
     );
     CREATE INDEX IF NOT EXISTS eval_gate_decisions_candidate ON eval_gate_decisions(candidate_id, created_at);
+    CREATE TABLE IF NOT EXISTS eval_experiences(
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+      run_id TEXT,
+      repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+      work TEXT NOT NULL CHECK(work IN ('review','development','request','other')),
+      role TEXT,
+      model TEXT,
+      harness TEXT,
+      subject_kind TEXT,
+      subject_number INTEGER,
+      head_sha TEXT,
+      outcome TEXT NOT NULL CHECK(outcome IN ('delivered','pr_opened','failed','cancelled','superseded','open')),
+      status TEXT NOT NULL,
+      error_code TEXT,
+      artifacts TEXT NOT NULL DEFAULT '{}',
+      signals TEXT NOT NULL DEFAULT '{}',
+      evidence TEXT NOT NULL DEFAULT '[]',
+      started_at TEXT,
+      ended_at TEXT,
+      recorded_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS eval_experiences_repository ON eval_experiences(repository_id, recorded_at);
+    CREATE INDEX IF NOT EXISTS eval_experiences_work ON eval_experiences(repository_id, work, outcome);
+    CREATE INDEX IF NOT EXISTS eval_experiences_role ON eval_experiences(repository_id, role, outcome);
+    CREATE INDEX IF NOT EXISTS tasks_updated ON tasks(updated_at, id);
   `);
   // Additive migrations for databases created by an earlier evaluation module.
   addColumns(store, 'eval_tasks', {

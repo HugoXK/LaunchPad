@@ -20,7 +20,7 @@
 | 定时与通知 | [定时任务与事件通知订阅](schedules-and-notifications.md) | 项目定时任务（含准点触发 workflow）、飞书会话定时任务、任务/CI 失败与恢复事件通知订阅。 |
 | 模型与成本 | [模型连接与用量成本](models-and-costs.md) | 供应商统一管理与探测、项目默认 + 按角色覆写两层模型选择、计费单价与用量成本统计。 |
 | 外部执行端 | [外部执行端](external-executors.md) | 个人电脑公钥签名与 GitHub Actions OIDC 兑换受限 Bot 令牌、Webhook 签名转发与事件轮询。 |
-| 评测与 RSI | [评测任务银行与 RSI](evaluation-and-rsi.md) | 平台超管维护的固定评测题、train/validation/test 三切分、私有期望结果、冻结角色评测运行、结果解读与每日预算。 |
+| 评测与 RSI | [评测任务银行与 RSI](evaluation-and-rsi.md) | 平台超管维护的固定评测题、三切分与私有期望结果、候选 Scope、对照门禁与晋升回滚，以及从真实任务派生的经验账本。 |
 | 部署与运维 | [部署、升级与运维](deployment-and-operations.md) | Docker Compose 快速部署、源码构建、版本发布与生产自动部署、端口环境变量、备份恢复、存储回收与故障排查。 |
 
 ## 延伸入口

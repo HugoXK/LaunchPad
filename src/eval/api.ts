@@ -41,10 +41,21 @@ import {
 } from './gate.js';
 import { type EvalGuardRunner } from './scope.js';
 import {
+  evalExperienceSummary,
+  getEvalExperience,
+  listEvalExperiences,
+  recordEvalExperience,
+  sweepEvalExperiences,
+} from './experience.js';
+import {
   EVAL_CANDIDATE_STATUSES,
+  EVAL_EXPERIENCE_OUTCOMES,
+  EVAL_EXPERIENCE_WORK,
   EVAL_SPLITS,
   EVAL_TASK_STATUSES,
   type EvalCandidateStatus,
+  type EvalExperienceOutcome,
+  type EvalExperienceWork,
   type EvalSplit,
   type EvalTaskStatus,
 } from './storage.js';
@@ -65,6 +76,7 @@ const runFinalizeRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/finalize$/
 const runExecuteRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/execute$/;
 const runUsageRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/usage$/;
 const budgetRoute = /^\/api\/eval\/budgets\/([A-Za-z0-9_-]{1,120})$/;
+const experienceRoute = /^\/api\/eval\/experiences\/([A-Za-z0-9_-]{1,120})$/;
 
 /** Injected in tests; production uses the pinned CO-RSI sidecar on the control plane's PATH. */
 export interface EvalApiOptions {
@@ -106,6 +118,18 @@ function candidateStatusParam(raw: string | null): EvalCandidateStatus | undefin
   if (!raw) return undefined;
   if (!(EVAL_CANDIDATE_STATUSES as readonly string[]).includes(raw)) fail(400, 'eval_invalid_status', 'status');
   return raw as EvalCandidateStatus;
+}
+
+function experienceWorkParam(raw: string | null): EvalExperienceWork | undefined {
+  if (!raw) return undefined;
+  if (!(EVAL_EXPERIENCE_WORK as readonly string[]).includes(raw)) fail(400, 'eval_invalid_work', 'work');
+  return raw as EvalExperienceWork;
+}
+
+function experienceOutcomeParam(raw: string | null): EvalExperienceOutcome | undefined {
+  if (!raw) return undefined;
+  if (!(EVAL_EXPERIENCE_OUTCOMES as readonly string[]).includes(raw)) fail(400, 'eval_invalid_outcome', 'outcome');
+  return raw as EvalExperienceOutcome;
 }
 
 /**
@@ -311,6 +335,53 @@ export async function evalApi(
     if (method === 'GET') return getEvalTask(store, task[1]!) as unknown as Json;
     if (method === 'PATCH') return updateEvalTask(store, task[1]!, input as Record<string, unknown>, user.id) as unknown as Json;
     return fail(405, 'method_not_allowed');
+  }
+
+  if (path === '/api/eval/experiences') {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return listEvalExperiences(store, {
+      repositoryId: url.searchParams.get('repository_id') ?? undefined,
+      work: experienceWorkParam(url.searchParams.get('work')),
+      outcome: experienceOutcomeParam(url.searchParams.get('outcome')),
+      role: url.searchParams.get('role') ?? undefined,
+      errorCode: url.searchParams.get('error_code') ?? undefined,
+      since: url.searchParams.get('since') ?? undefined,
+      until: url.searchParams.get('until') ?? undefined,
+      offset: page(url.searchParams.get('offset'), 0, 1_000_000),
+      limit: page(url.searchParams.get('limit'), 50, 200),
+    }) as unknown as Json;
+  }
+
+  if (path === '/api/eval/experiences/sweep') {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    const body = input as Record<string, unknown>;
+    return sweepEvalExperiences(store, {
+      repositoryId: typeof body.repository_id === 'string' ? String(body.repository_id) : undefined,
+      limit: typeof body.limit === 'number' ? Number(body.limit) : undefined,
+      actor: user.id,
+    }) as unknown as Json;
+  }
+
+  if (path === '/api/eval/experiences/summary') {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return evalExperienceSummary(store, {
+      repositoryId: url.searchParams.get('repository_id') ?? undefined,
+      since: url.searchParams.get('since') ?? undefined,
+      until: url.searchParams.get('until') ?? undefined,
+    }) as unknown as Json;
+  }
+
+  if (path === '/api/eval/experiences/record') {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    const body = input as Record<string, unknown>;
+    if (typeof body.task_id !== 'string' || !body.task_id) fail(400, 'eval_invalid_task_id', 'task_id');
+    return recordEvalExperience(store, body.task_id as string, { actor: user.id }) as unknown as Json;
+  }
+
+  const experience = experienceRoute.exec(path);
+  if (experience) {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return getEvalExperience(store, experience[1]!) as unknown as Json;
   }
 
   return fail(404, 'not_found');
