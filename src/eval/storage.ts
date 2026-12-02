@@ -49,6 +49,23 @@ export type EvalExperienceOutcome = typeof EVAL_EXPERIENCE_OUTCOMES[number];
 export const EVAL_EXPERIENCE_TERMINAL_STATUSES = ['succeeded', 'completed', 'pr_opened', 'failed', 'cancelled', 'superseded'] as const;
 
 
+/**
+ * Online cohort experiment vocabulary.
+ *
+ * A cohort pins two versions of the same console skill and lets production decide which one a task runs.
+ * `traffic_bps` is the candidate share in basis points, so 500 means 5%. Only read-only roles may be
+ * experimented on: an experiment may change wording, never the platform's ability to write.
+ */
+export const EVAL_COHORT_STATUSES = ['active', 'paused', 'stopped'] as const;
+export type EvalCohortStatus = typeof EVAL_COHORT_STATUSES[number];
+
+export const EVAL_COHORT_ARMS = ['control', 'candidate'] as const;
+export type EvalCohortArm = typeof EVAL_COHORT_ARMS[number];
+
+export const EVAL_COHORT_MAX_TRAFFIC_BPS = 5_000;
+export const EVAL_COHORT_NAME_MAX = 120;
+export const EVAL_COHORT_RATIONALE_MAX = 2_000;
+
 export const EVAL_SET_NAME_MAX = 120;
 export const EVAL_SET_DESCRIPTION_MAX = 2_000;
 export const EVAL_TASK_TITLE_MAX = 200;
@@ -251,6 +268,42 @@ export function evalStorage(store: Store): void {
     CREATE INDEX IF NOT EXISTS eval_experiences_repository ON eval_experiences(repository_id, recorded_at);
     CREATE INDEX IF NOT EXISTS eval_experiences_work ON eval_experiences(repository_id, work, outcome);
     CREATE INDEX IF NOT EXISTS eval_experiences_role ON eval_experiences(repository_id, role, outcome);
+    CREATE TABLE IF NOT EXISTS eval_cohorts(
+      id TEXT PRIMARY KEY,
+      repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      work TEXT NOT NULL CHECK(work IN ('review','development','request','other')),
+      role TEXT NOT NULL,
+      skill_id TEXT NOT NULL,
+      control_version INTEGER NOT NULL,
+      candidate_version INTEGER NOT NULL,
+      candidate_content_hash TEXT,
+      traffic_bps INTEGER NOT NULL DEFAULT 0 CHECK(traffic_bps BETWEEN 0 AND 5000),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','stopped')),
+      rationale TEXT,
+      created_at TEXT NOT NULL,
+      created_by TEXT,
+      updated_at TEXT NOT NULL,
+      stopped_at TEXT,
+      stop_reason TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS eval_cohorts_active_scope
+      ON eval_cohorts(repository_id, work, role, skill_id) WHERE status='active';
+    CREATE INDEX IF NOT EXISTS eval_cohorts_repository ON eval_cohorts(repository_id, created_at);
+    CREATE TABLE IF NOT EXISTS eval_cohort_assignments(
+      id TEXT PRIMARY KEY,
+      cohort_id TEXT NOT NULL REFERENCES eval_cohorts(id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+      repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+      arm TEXT NOT NULL CHECK(arm IN ('control','candidate')),
+      unit TEXT NOT NULL,
+      skill_id TEXT NOT NULL,
+      applied_version INTEGER NOT NULL,
+      fallback_reason TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS eval_cohort_assignments_cohort ON eval_cohort_assignments(cohort_id, created_at);
+    CREATE INDEX IF NOT EXISTS eval_cohort_assignments_task ON eval_cohort_assignments(task_id);
     CREATE INDEX IF NOT EXISTS tasks_updated ON tasks(updated_at, id);
   `);
   // Additive migrations for databases created by an earlier evaluation module.

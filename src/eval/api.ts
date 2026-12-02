@@ -41,6 +41,15 @@ import {
 } from './gate.js';
 import { type EvalGuardRunner } from './scope.js';
 import {
+  createEvalCohort,
+  evalCohortReport,
+  getEvalCohort,
+  isEvalCohortArm,
+  listEvalCohortAssignments,
+  listEvalCohorts,
+  setEvalCohortStatus,
+} from './cohort.js';
+import {
   evalExperienceSummary,
   getEvalExperience,
   listEvalExperiences,
@@ -77,6 +86,8 @@ const runExecuteRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/execute$/;
 const runUsageRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/usage$/;
 const budgetRoute = /^\/api\/eval\/budgets\/([A-Za-z0-9_-]{1,120})$/;
 const experienceRoute = /^\/api\/eval\/experiences\/([A-Za-z0-9_-]{1,120})$/;
+const cohortRoute = /^\/api\/eval\/cohorts\/([A-Za-z0-9_-]{1,120})$/;
+const cohortActionRoute = /^\/api\/eval\/cohorts\/([A-Za-z0-9_-]{1,120})\/(report|assignments|pause|stop)$/;
 
 /** Injected in tests; production uses the pinned CO-RSI sidecar on the control plane's PATH. */
 export interface EvalApiOptions {
@@ -382,6 +393,52 @@ export async function evalApi(
   if (experience) {
     if (method !== 'GET') return fail(405, 'method_not_allowed');
     return getEvalExperience(store, experience[1]!) as unknown as Json;
+  }
+
+  if (path === '/api/eval/cohorts') {
+    if (method === 'GET') {
+      const status = url.searchParams.get('status');
+      if (status && !['active', 'paused', 'stopped'].includes(status)) fail(400, 'eval_invalid_status', 'status');
+      const work = url.searchParams.get('work');
+      if (work && !['review', 'development', 'request', 'other'].includes(work)) fail(400, 'eval_invalid_work', 'work');
+      return listEvalCohorts(store, {
+        repositoryId: url.searchParams.get('repository_id') ?? undefined,
+        status: (status ?? undefined) as any,
+        work: (work ?? undefined) as any,
+        role: url.searchParams.get('role') ?? undefined,
+        limit: page(url.searchParams.get('limit'), 50, 200),
+      }) as unknown as Json;
+    }
+    if (method === 'POST') return createEvalCohort(store, input as Record<string, unknown>, user.id) as unknown as Json;
+    return fail(405, 'method_not_allowed');
+  }
+
+  const cohortAction = cohortActionRoute.exec(path);
+  if (cohortAction) {
+    const id = cohortAction[1]!, action = cohortAction[2]!;
+    if (action === 'report') {
+      if (method !== 'GET') return fail(405, 'method_not_allowed');
+      return evalCohortReport(store, id) as unknown as Json;
+    }
+    if (action === 'assignments') {
+      if (method !== 'GET') return fail(405, 'method_not_allowed');
+      const arm = url.searchParams.get('arm');
+      if (arm && !isEvalCohortArm(arm)) fail(400, 'eval_invalid_arm', 'arm');
+      return listEvalCohortAssignments(store, id, {
+        arm: arm as any,
+        offset: page(url.searchParams.get('offset'), 0, 1_000_000),
+        limit: page(url.searchParams.get('limit'), 50, 200),
+      }) as unknown as Json;
+    }
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    const body = input as Record<string, unknown>;
+    return setEvalCohortStatus(store, id, action === 'pause' ? 'paused' : 'stopped', user.id, body.reason) as unknown as Json;
+  }
+
+  const cohort = cohortRoute.exec(path);
+  if (cohort) {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return getEvalCohort(store, cohort[1]!) as unknown as Json;
   }
 
   return fail(404, 'not_found');

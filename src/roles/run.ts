@@ -37,6 +37,7 @@ import { executeProjectSecretTool, isProjectSecretToolName, projectSecretTools }
 import { collectRunRecentTools, collectTaskRunMeta, collectTaskSkillsRead } from '../feedback/snapshot.js';
 import type { Json } from '../core/security.js';
 import { maintenancePaused, maintenanceResumeMessage, safeShutdown } from '../maintenance/safe-shutdown.js';
+import { evalCohortSkillOverrides } from '../eval/cohort.js';
 /** The project's role configuration in its V2 form (legacy configurations are presented as V2 with legacy:true). */
 export function roleConfig(store:AgentSpec<any>['store'],task:AgentSpec<any>['task']){return roleConfiguration(store,task.repository_id,taskConfiguration(store,task,['roles'])?.roles);}
 /** Whether this entry point runs under the project controller. */
@@ -84,6 +85,7 @@ function taskRole(s:Store,task:Row,role:string,harness?:string,pinned=false,over
   if(revision>config.revision)config=configurationRevision(s,task.repository_id,revision)??config;}
  const workflow=String(task.kind??'task.request');
  return resolveRole(s,task.repository_id,role,workflow,{harness,pinned,configuration:config,entryExecutor,
+  skillVersionOverrides:evalCohortSkillOverrides(s,task,role),
   repositorySkills:taskRepositorySkills(s,task),
   fallbackModel:fixed?()=>({model:model??executionModel(s,task),source:'project'}):undefined});
 }

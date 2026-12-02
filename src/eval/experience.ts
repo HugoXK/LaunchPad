@@ -428,10 +428,15 @@ function resolveSubject(task: Row): { kind: string | null; number: number | null
   return { kind: targetType, number };
 }
 
-function contractEndpoint(store: Store, taskId: string): string | null {
+export function evalContractEndpoint(store: Store, taskId: string): string | null {
   const record = store.get('SELECT contract FROM task_records WHERE task_id=?', taskId);
   const contract = jsonObject(record?.contract);
   return typeof contract.endpoint === 'string' ? contract.endpoint : null;
+}
+
+/** The delivery kind of an existing task, as the ledger and the cohort router both classify it. */
+export function evalWorkOfTask(store: Store, task: Row): EvalExperienceWork {
+  return evalExperienceWork(String(task.kind), evalContractEndpoint(store, String(task.id)));
 }
 
 /**
@@ -451,7 +456,7 @@ export function recordEvalExperience(
   if (!task) fail(404, 'task_not_found', 'task_id');
   const row = task!;
   const repositoryId = String(row.repository_id);
-  const work = evalExperienceWork(String(row.kind), contractEndpoint(store, taskId));
+  const work = evalWorkOfTask(store, row);
   const runs = store.all('SELECT * FROM task_runs WHERE task_id=? ORDER BY rowid', taskId);
   const primary = pickEvalExperienceRun(runs);
   const artifacts = buildEvalExperienceArtifacts(runs);

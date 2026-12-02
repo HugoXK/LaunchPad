@@ -164,6 +164,13 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `POST /api/eval/experiences/record` | 按 `task_id` 立即重算一条经验 |
 | `POST /api/eval/experiences/sweep` | 增量扫描终态任务（可选 `repository_id` / `limit`） |
 | `GET /api/eval/experiences/summary?repository_id=&since=&until=` | 按结果、工作类型、角色、错误码与模型汇总 |
+| `GET /api/eval/cohorts?repository_id=&status=&work=&role=` | 列出在线 cohort 实验 |
+| `POST /api/eval/cohorts` | 为只读角色创建一个两版本实验 |
+| `GET /api/eval/cohorts/:id` | 读取实验定义 |
+| `POST /api/eval/cohorts/:id/pause` | 暂停新任务入组 |
+| `POST /api/eval/cohorts/:id/stop` | 永久停止新任务入组 |
+| `GET /api/eval/cohorts/:id/assignments?arm=` | 列出任务分组 |
+| `GET /api/eval/cohorts/:id/report` | 按 arm 汇总结果、错误与信号均值 |
 
 
 ## 经验账本与工件归因
@@ -205,6 +212,41 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 - `subject_merge_known` / `merged_known` 区分「观察到未合并」与「没有状态来源」：缺失时布尔值为 `false`、已知标记为 `false`，下游不得把它当作确定的未合并。
 - 账本不解锁任何写权限，也不改变任务状态；它只是 RSI 的只读证据层。
 
+## 在线 cohort 实验
+
+固定题集回答“在已知题目上更好吗”，经验账本回答“生产里发生了什么”。两者之间缺的是**因果**：如果候选只在一段时间后上线，结果差异可能来自仓库、模型或事件分布变化。`src/eval/cohort.ts` 用任务级随机分组补上这一环。
+
+### 实验定义
+
+| 列 | 说明 |
+| --- | --- |
+| `repository_id` / `work` / `role` | 实验范围；只有匹配的任务会入组 |
+| `skill_id` / `control_version` / `candidate_version` | 同一个 console 技能的两个不可变版本 |
+| `traffic_bps` | 候选组比例，单位万分之一，上限 50%（5000） |
+| `status` | `active` / `paused` / `stopped` |
+
+创建时强制三道约束：
+
+1. **只读角色**：角色的 `kind` 必须是 `observer` 或 `evaluator`。实验只能改变措辞与判断，不能改变平台写能力；Reviewer 自进化正是这一类。
+2. **控制组就是生产现状**：从项目角色配置解析该技能在角色 bundle 中的版本，必须等于 `control_version`；否则两组跑的是同一个工件，实验没有意义。
+3. **同一范围同时只有一个 active 实验**：由部分唯一索引保证。
+
+### 分组与固定
+
+- 分组键是**任务 ID**，用 `sha256(cohort_id + ':' + task_id)` 取模 10000，小于 `traffic_bps` 即候选组；同一任务永远得到同一 arm，与调用次数、时间、任务顺序无关。
+- 第一次解析角色时把 arm 写入 `eval_cohort_assignments`。之后即使实验暂停或停止，**已入组任务仍按原 arm 运行**，绝不在运行中途换工件；停止只阻止新任务入组。
+- 一个任务只属于一个实验。同一任务里的其他角色（如 dev）不会继承 reviewer 的 arm。
+
+### 工件生效方式
+
+`resolveRole` 增加 `skillVersionOverrides`：在 `resolveRoleBoundBundles` 展开 library bundle 时，把指定技能的版本替换为候选版本。组合后的 `@role-skills/<role>` 会得到新的内容哈希与 revision，正常写入 `skill_bundle_revisions`，因此 `run_context.skill_revisions` 自然记录了候选版本，经验账本无需额外推断。
+
+候选版本缺失时回退到控制组并记录 `fallback_reason`；cohort 路由永不因为实验配置而让生产任务失败。
+
+### 结果汇总
+
+`evalCohortReport` 以 assignment 为左表连接 `eval_experiences`，按 arm 输出：入组数、已记录数、结果分布、错误码分布，以及 finding 数、人类评论/评审数、review 后 head 移动次数等信号的均值（缺失值不按 0 计）。它只呈现观测，不给出裁决；阈值仍由门禁负责。
+
 ## 与 CO-RSI 的对应关系
 
 | CO-RSI 概念 | 本模块 |
@@ -217,8 +259,9 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `per_task[].status` / `scores` | `eval_results.status` / `scores` |
 | `coverage` / `valid` / 报告状态 | run 汇总与 `failure_reason` |
 | Experience 的经验与结果 | `eval_experiences` 从生产任务派生，含工件归因 |
-
 ## 演进计划
 
-1. 以 `mode: evolve` 生成候选，串起生产经验、候选、评测、门禁与金丝雀（后续版本）。
-
+1. ~~生产经验账本与工件归因（终态任务增量扫描、角色/技能/模型版本）。~~
+2. ~~在线 cohort 分流（只读角色、任务级随机 arm、按 arm 汇总）。~~
+3. 失败簇诊断与候选 patch 生成（复用 Scope 与候选表）。
+4. 以 `mode: evolve` 生成候选，串起生产经验、候选、评测、门禁与金丝雀（后续版本）。

@@ -1082,6 +1082,8 @@ export function resolveRoleBoundBundles(
   repositoryId: string,
   config: RoleConfiguration,
   definition: RoleDefinitionV2,
+  /** Experiment override: run a different immutable version of one library skill. */
+  libraryVersionOverrides?: Record<string, number> | null,
 ): BoundRoleBundle[] {
   const refs = Array.isArray(definition.skill_bundle_refs)
     ? definition.skill_bundle_refs
@@ -1091,7 +1093,11 @@ export function resolveRoleBoundBundles(
     const bundle = config.skills.find(b => b.id === ref.id && b.revision === ref.revision)
       ?? config.skills.find(b => b.id === ref.id);
     const storedRow = s.get('SELECT files,content_hash FROM skill_bundle_revisions WHERE repository_id=? AND id=? AND revision=?', repositoryId, ref.id, ref.revision);
-    if (storedRow && storedRow.content_hash === ref.content_hash) {
+    // An experiment override changes the files of a library bundle, so its stored content hash no longer
+    // describes what would run. Recompute instead of replaying the pinned row.
+    const overridden = bundle?.source?.type === 'library' && Array.isArray(bundle.source.items)
+      && bundle.source.items.some((item: any) => libraryVersionOverrides?.[String(item?.skill_id)] !== undefined);
+    if (!overridden && storedRow && storedRow.content_hash === ref.content_hash) {
       const files = JSON.parse(String(storedRow.files));
       const effectiveBundle = bundle
         ? { id: bundle.id, revision: bundle.revision, content_hash: bundle.content_hash, source: bundle.source, files: bundle.files }
@@ -1102,7 +1108,8 @@ export function resolveRoleBoundBundles(
     if (bundle?.source?.type === 'library' && Array.isArray(bundle.source.items)) {
       const files: { path: string; sha256: string; bytes: number; content: string; encoding?: SkillFileEncoding; executable?: boolean }[] = [];
       for (const item of bundle.source.items) {
-        const resolved = getSkillVersion(s, repositoryId, String(item.skill_id), Number(item.version));
+        const override = libraryVersionOverrides?.[String(item.skill_id)];
+        const resolved = getSkillVersion(s, repositoryId, String(item.skill_id), override ?? Number(item.version));
         for (const file of resolved.version.files) {
           files.push({
             path: `${resolved.skill.slug}/${file.path}`,
@@ -1157,6 +1164,8 @@ export function rolePrompt(definition: RoleDefinitionV2) {
  */
 export function resolveRole(s: Store, repositoryId: string, roleId: string, workflow: string, options: { expectedRevision?: number; harness?: string; pinned?: boolean; persist?: boolean; entryExecutor?: boolean;
   configuration?: RoleConfiguration; fallbackModel?:()=>{model:ReturnType<typeof openModel>;source:'workflow'|'project'};
+  /** Online experiment override: pin a different immutable version of one library skill. */
+  skillVersionOverrides?: Record<string, number> | null;
   /** Trusted base-branch `.agents/skills/` snapshot for this task; `undefined` reads the project's rule cache. */
   repositorySkills?: { sha: string | null; files: Record<string, string> } | null } = {}) {
   const config = roleConfiguration(s, repositoryId, options.configuration);
@@ -1223,7 +1232,7 @@ export function resolveRole(s: Store, repositoryId: string, roleId: string, work
   if (!harness.kinds.includes(definition.kind) && !harnessOverride && !config.legacy) return stop('harness_role_unsupported', 'waiting_configuration', `${field}.harness_ref.id：${harness.id} 不能运行 ${definition.kind} 角色。`);
   const permission = permissionSnapshot(definition.permissions,definition.kind);
   const environment = environmentProfiles.find(e => e.id === definition.environment_profile_ref.id)!, schema = outputSchemas.find(o => o.id === definition.output_schema_ref.id)!;
-  const boundBundles = resolveRoleBoundBundles(s, repositoryId, config, definition);
+  const boundBundles = resolveRoleBoundBundles(s, repositoryId, config, definition, options.skillVersionOverrides);
   const repositorySource=options.repositorySkills===undefined
     ? (()=>{const cached=trustedCachedRuleFiles(s,repositoryId);return cached?{sha:cached.sha,files:cached.files}:null;})()
     : options.repositorySkills;

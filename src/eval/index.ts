@@ -6,4 +6,5 @@ export * from './scope.js';
 export * from './candidates.js';
 export * from './gate.js';
 export * from './experience.js';
+export * from './cohort.js';
 export * from './api.js';
