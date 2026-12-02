@@ -52,6 +52,7 @@ import { worktreeStorage } from '../projects/worktrees.js';
 import { projectToolsStorage } from '../projects/tools.js';
 import { projectSecretsStorage } from '../projects/secrets.js';
 import { feedbackStorage } from '../feedback/storage.js';
+import { evalStorage } from '../eval/storage.js';
 import { syncStorage } from '../sync/storage.js';
 import { clusterStorage } from '../cluster/storage.js';
 import { SlowSqlTracker, sqlFingerprint, type ReadStore, type Row, type SlowSqlOp, type SlowSqlSample } from './sql-telemetry.js';
@@ -399,6 +400,8 @@ export class Store implements ReadStore {
     projectSecretsStorage(this);
     // Platform-wide append-only role feedback box lightweight index (bodies live in store.feedbackDir).
     feedbackStorage(this);
+    // Evaluation task bank for RSI candidates: fixed splits and benchmark-private expected answers.
+    evalStorage(this);
     // Unified FileSyncEngine conflict audit & scope revision tracking (#1377).
     syncStorage(this);
     // Distributed Linux Docker compute nodes, project bindings & assistant single-writer placements (#1380).

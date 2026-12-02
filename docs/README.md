@@ -29,6 +29,7 @@
 - [定时任务与事件通知订阅](features/schedules-and-notifications.md)
 - [模型连接与用量成本](features/models-and-costs.md)
 - [外部执行端](features/external-executors.md)
+- [评测任务银行与 RSI](features/evaluation-and-rsi.md)
 - [部署、升级与运维](features/deployment-and-operations.md)
 
 ### 架构与设计（`docs/design/`）
@@ -44,6 +45,7 @@
 - [存储架构、轨迹文件、工作区与项目知识引擎](design/storage-and-knowledge.md)
 - [控制台前端架构与管理 API 总览](design/console-and-api.md)
 - [外部执行端凭据代理与公开看板托管](design/external-and-public-board.md)
+- [评测任务银行与 RSI](design/evaluation-and-rsi.md)
 - [测试分层、并行分片与防腐化设计](design/testing-architecture.md)
 
 ## 运行时固定路径资产

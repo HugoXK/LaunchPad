@@ -1,0 +1,217 @@
+import type { Row, Store } from '../storage/database.js';
+import { fail, randomId, type Json } from '../core/security.js';
+import {
+  EVAL_SET_DESCRIPTION_MAX,
+  EVAL_SET_NAME_MAX,
+  EVAL_TASK_CONTEXT_MAX_BYTES,
+  EVAL_TASK_EXPECTED_MAX_BYTES,
+  EVAL_TASK_PROMPT_MAX,
+  EVAL_TASK_TITLE_MAX,
+  evalJsonObject,
+  evalTags,
+  evalTaskKey,
+  evalText,
+  parseEvalSource,
+  parseEvalSplit,
+  toEvalSetSummary,
+  toEvalTaskDetail,
+  toEvalTaskSummary,
+  type EvalSetSummary,
+  type EvalSplit,
+  type EvalTaskStatus,
+  type EvalTaskSummary,
+  type EvalTaskDetail,
+} from './storage.js';
+
+const nowIso = () => new Date().toISOString();
+
+function requireRepository(store: Store, repositoryId: unknown): string {
+  if (typeof repositoryId !== 'string' || !repositoryId || repositoryId.includes('\0')) fail(400, 'eval_invalid_repository', 'repository_id');
+  const id = repositoryId as string;
+  if (!store.get('SELECT 1 FROM repositories WHERE id=?', id)) fail(404, 'repository_not_found', 'repository_id');
+  return id;
+}
+
+export function createEvalSet(
+  store: Store,
+  input: { repository_id?: unknown; name?: unknown; description?: unknown },
+  actor: string,
+): EvalSetSummary {
+  const repositoryId = requireRepository(store, input.repository_id);
+  const name = evalText(input.name, 'name', EVAL_SET_NAME_MAX);
+  const description = input.description === undefined || input.description === null
+    ? ''
+    : (typeof input.description === 'string' && input.description.length <= EVAL_SET_DESCRIPTION_MAX && !input.description.includes('\0')
+      ? input.description
+      : fail(400, 'eval_invalid_description', 'description'));
+  const id = randomId();
+  store.transaction(() => {
+    store.run(
+      'INSERT INTO eval_sets(id,repository_id,name,description,created_at,created_by) VALUES(?,?,?,?,?,?)',
+      id, repositoryId, name, description, nowIso(), actor,
+    );
+    store.audit(actor, 'eval.set_created', id, repositoryId);
+  });
+  return getEvalSet(store, id);
+}
+
+export function getEvalSet(store: Store, id: string): EvalSetSummary {
+  const row = store.get('SELECT * FROM eval_sets WHERE id=?', id);
+  if (!row) fail(404, 'eval_set_not_found', 'id');
+  return toEvalSetSummary(store, row!);
+}
+
+export function listEvalSets(
+  store: Store,
+  options: { repositoryId?: string; offset?: number; limit?: number } = {},
+): { sets: EvalSetSummary[]; total: number; next_offset: number | null } {
+  const offset = Math.max(0, options.offset ?? 0);
+  const limit = Math.min(100, Math.max(1, options.limit ?? 50));
+  const where = options.repositoryId ? 'WHERE repository_id=?' : '';
+  const args = options.repositoryId ? [options.repositoryId!] : [];
+  const total = Number(store.get(`SELECT count(*) n FROM eval_sets ${where}`, ...args)?.n ?? 0);
+  const rows = store.all(`SELECT * FROM eval_sets ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, ...args, limit, offset);
+  const sets = rows.map(row => toEvalSetSummary(store, row));
+  return { sets, total, next_offset: offset + sets.length < total ? offset + sets.length : null };
+}
+
+function insertTask(
+  store: Store,
+  set: Row,
+  input: { split: EvalSplit; title: string; prompt: string; context: Json; expected: Json; source: string; sourceRef: string | null; tags: string[] },
+  actor: string,
+): string {
+  const id = randomId();
+  const key = evalTaskKey(input.prompt, input.sourceRef);
+  if (store.get('SELECT 1 FROM eval_tasks WHERE set_id=? AND task_key=?', set.id, key)) fail(409, 'eval_task_exists', 'prompt');
+  store.run(
+    `INSERT INTO eval_tasks(id,set_id,repository_id,split,task_key,title,prompt,context,expected,source,source_ref,tags,status,created_at,created_by)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    id, set.id, set.repository_id, input.split, key, input.title, input.prompt,
+    JSON.stringify(input.context), JSON.stringify(input.expected), input.source, input.sourceRef,
+    JSON.stringify(input.tags), 'active', nowIso(), actor,
+  );
+  store.audit(actor, 'eval.task_created', id, String(set.repository_id));
+  return id;
+}
+
+export function createEvalTask(
+  store: Store,
+  setId: string,
+  input: {
+    split?: unknown;
+    title?: unknown;
+    prompt?: unknown;
+    context?: unknown;
+    expected?: unknown;
+    tags?: unknown;
+  },
+  actor: string,
+): EvalTaskDetail {
+  const set = store.get('SELECT * FROM eval_sets WHERE id=?', setId);
+  if (!set) fail(404, 'eval_set_not_found', 'set_id');
+  const split = parseEvalSplit(input.split);
+  const title = evalText(input.title, 'title', EVAL_TASK_TITLE_MAX);
+  const prompt = evalText(input.prompt, 'prompt', EVAL_TASK_PROMPT_MAX);
+  const context = evalJsonObject(input.context, 'context', EVAL_TASK_CONTEXT_MAX_BYTES);
+  const expected = evalJsonObject(input.expected ?? {}, 'expected', EVAL_TASK_EXPECTED_MAX_BYTES);
+  const tags = evalTags(input.tags);
+  return store.transaction(() => {
+    const id = insertTask(store, set!, { split, title, prompt, context, expected, source: 'manual', sourceRef: null, tags }, actor);
+    return getEvalTask(store, id);
+  });
+}
+
+export function listEvalTasks(
+  store: Store,
+  setId: string,
+  options: { split?: EvalSplit; status?: EvalTaskStatus; offset?: number; limit?: number } = {},
+): { tasks: EvalTaskSummary[]; total: number; next_offset: number | null } {
+  if (!store.get('SELECT 1 FROM eval_sets WHERE id=?', setId)) fail(404, 'eval_set_not_found', 'set_id');
+  const clauses = ['set_id=?'];
+  const args: unknown[] = [setId];
+  if (options.split) { clauses.push('split=?'); args.push(options.split); }
+  if (options.status) { clauses.push('status=?'); args.push(options.status); }
+  const where = clauses.join(' AND ');
+  const offset = Math.max(0, options.offset ?? 0);
+  const limit = Math.min(200, Math.max(1, options.limit ?? 50));
+  const total = Number(store.get(`SELECT count(*) n FROM eval_tasks WHERE ${where}`, ...(args as any[]))?.n ?? 0);
+  const rows = store.all(`SELECT * FROM eval_tasks WHERE ${where} ORDER BY created_at, id LIMIT ? OFFSET ?`, ...(args as any[]), limit, offset);
+  const tasks = rows.map(toEvalTaskSummary);
+  return { tasks, total, next_offset: offset + tasks.length < total ? offset + tasks.length : null };
+}
+
+/** Detail view: the only read that includes the benchmark-private `expected` payload. */
+export function getEvalTask(store: Store, id: string): EvalTaskDetail {
+  const row = store.get('SELECT * FROM eval_tasks WHERE id=?', id);
+  if (!row) fail(404, 'eval_task_not_found', 'id');
+  return toEvalTaskDetail(row!);
+}
+
+export function retireEvalTask(store: Store, id: string, actor: string): EvalTaskSummary {
+  const row = store.get('SELECT * FROM eval_tasks WHERE id=?', id);
+  if (!row) fail(404, 'eval_task_not_found', 'id');
+  if (String(row!.status) !== 'retired') {
+    store.transaction(() => {
+      store.run("UPDATE eval_tasks SET status='retired' WHERE id=?", id);
+      store.audit(actor, 'eval.task_retired', id, String(row!.repository_id));
+    });
+  }
+  return toEvalTaskSummary(store.get('SELECT * FROM eval_tasks WHERE id=?', id)!);
+}
+
+/**
+ * Seeds the bank from one completed task. The caller still supplies `expected`: the platform records
+ * what happened, not what should have happened, so the answer stays a human-verified benchmark artifact.
+ */
+export function importEvalTaskFromHistory(
+  store: Store,
+  input: {
+    set_id?: unknown;
+    split?: unknown;
+    task_id?: unknown;
+    expected?: unknown;
+    prompt?: unknown;
+    title?: unknown;
+    tags?: unknown;
+  },
+  actor: string,
+): EvalTaskDetail {
+  if (typeof input.set_id !== 'string' || !input.set_id) fail(400, 'eval_invalid_set_id', 'set_id');
+  const setId = input.set_id as string;
+  const set = store.get('SELECT * FROM eval_sets WHERE id=?', setId);
+  if (!set) fail(404, 'eval_set_not_found', 'set_id');
+  if (typeof input.task_id !== 'string' || !input.task_id) fail(400, 'eval_invalid_task_id', 'task_id');
+  const taskId = input.task_id as string;
+  const task = store.get('SELECT id,repository_id,kind,summary FROM tasks WHERE id=?', taskId);
+  if (!task) fail(404, 'task_not_found', 'task_id');
+  if (String(task!.repository_id) !== String(set!.repository_id)) fail(400, 'eval_task_repository_mismatch', 'task_id');
+  const record = store.get('SELECT contract FROM task_records WHERE task_id=?', taskId);
+  let goal = '';
+  if (record?.contract) {
+    try {
+      const contract = JSON.parse(String(record.contract));
+      if (typeof contract?.goal === 'string') goal = contract.goal;
+    } catch { /* fall back to the task summary */ }
+  }
+  const split = parseEvalSplit(input.split);
+  const prompt = input.prompt === undefined
+    ? (goal.trim() || String(task!.summary ?? ''))
+    : evalText(input.prompt, 'prompt', EVAL_TASK_PROMPT_MAX);
+  const title = input.title === undefined ? String(task!.summary ?? 'Imported task').slice(0, EVAL_TASK_TITLE_MAX) : evalText(input.title, 'title', EVAL_TASK_TITLE_MAX);
+  const expected = evalJsonObject(input.expected ?? {}, 'expected', EVAL_TASK_EXPECTED_MAX_BYTES);
+  const tags = evalTags(input.tags);
+  return store.transaction(() => {
+    const id = insertTask(store, set!, {
+      split,
+      title,
+      prompt: evalText(prompt, 'prompt', EVAL_TASK_PROMPT_MAX),
+      context: { kind: String(task!.kind ?? ''), task_id: taskId },
+      expected,
+      source: parseEvalSource('task_history'),
+      sourceRef: 'tasks:' + taskId,
+      tags,
+    }, actor);
+    return getEvalTask(store, id);
+  });
+}
