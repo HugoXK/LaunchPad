@@ -204,3 +204,130 @@ test('list filters cannot smuggle an unknown work or outcome', t => {
   assert.equal(listEvalExperiences(store, { outcome: 'failed' }).total, 0);
   assert.throws(() => recordEvalExperience(store, 'missing-task'), /task_not_found/);
 });
+
+test('an object with no merge/state source records unknown, not an observed false', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store, {
+    kind: 'review.pr', object_number: 12, head_sha: HEAD,
+    input: JSON.stringify({ target: { type: 'pr', number: 12 } }),
+  });
+  seedRuns(store);
+  store.run('INSERT INTO task_history(task_id,type,data,created_at) VALUES(?,?,?,?)', 'task-1', 'role_result',
+    JSON.stringify({ role: 'reviewer', result: { summary: 'ok', findings: [], resolved_comments: [] } }), '2026-01-01T00:01:00.000Z');
+  store.run('INSERT INTO review_objects(repository_id,kind,object_number,closed_at) VALUES(?,?,?,?)', 'repo-1', 'review.pr', 12, null);
+
+  const experience = recordEvalExperience(store, 'task-1');
+  assert.equal(experience.signals.subject_merged, false);
+  assert.equal(experience.signals.subject_merge_known, false);
+  assert.equal(experience.signals.subject_closed, false);
+
+  seedTask(store, {
+    id: 'task-2', kind: 'development.issue', object_number: 20,
+    input: JSON.stringify({ bot_pr: { number: 21 } }),
+  });
+  seedRuns(store, 'task-2');
+  const development = recordEvalExperience(store, 'task-2');
+  assert.equal(development.signals.merged, false);
+  assert.equal(development.signals.merged_known, false);
+});
+
+test('a generic review task resolves an Issue target instead of assuming a PR', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store, {
+    kind: 'task.request', object_number: 30, head_sha: null,
+    input: JSON.stringify({ target: { type: 'issue', number: 30 } }),
+  });
+  store.run("UPDATE task_records SET contract=json_set(contract,'$.endpoint','review') WHERE task_id='task-1'");
+  seedRuns(store);
+  store.run('INSERT INTO task_history(task_id,type,data,created_at) VALUES(?,?,?,?)', 'task-1', 'role_result',
+    JSON.stringify({ role: 'reviewer', result: { summary: 'ok', findings: [], resolved_comments: [] } }), '2026-01-01T00:01:00.000Z');
+  store.run('INSERT INTO review_objects(repository_id,kind,object_number,closed_at) VALUES(?,?,?,?)', 'repo-1', 'review.issue', 30, 123);
+
+  const experience = recordEvalExperience(store, 'task-1');
+  assert.equal(experience.work, 'review');
+  assert.equal(experience.subject_kind, 'issue');
+  assert.equal(experience.signals.subject_closed, true);
+});
+
+test('a revision round keeps the PR linkage from its input', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store, {
+    kind: 'task.request', object_number: null, head_sha: HEAD,
+    input: JSON.stringify({ bot_pr: { number: 41 }, target: { type: 'pr', number: 41 } }),
+  });
+  store.run("UPDATE task_records SET contract=json_set(contract,'$.endpoint','reviewable_pull_request') WHERE task_id='task-1'");
+  seedRuns(store);
+  store.run('INSERT INTO bot_pr_states(repository_id,number,state,draft,merged,updated_at) VALUES(?,?,?,?,?,?)', 'repo-1', 41, 'open', 0, 0, '2026-01-01T00:05:00.000Z');
+
+  const experience = recordEvalExperience(store, 'task-1');
+  assert.equal(experience.work, 'development');
+  assert.equal(experience.subject_number, 41);
+  assert.equal(experience.signals.pr_number, 41);
+  assert.equal(experience.signals.pr_state, 'open');
+  assert.equal(experience.signals.merged_known, true);
+});
+
+test('a later merge or head move re-records the same episode', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store, {
+    kind: 'development.issue', object_number: 51,
+    input: JSON.stringify({ bot_pr: { number: 51 } }),
+  });
+  seedRuns(store);
+  store.run('INSERT INTO bot_pr_states(repository_id,number,state,draft,merged,updated_at) VALUES(?,?,?,?,?,?)', 'repo-1', 51, 'open', 0, 0, '2026-01-01T00:00:00.000Z');
+  const first = recordEvalExperience(store, 'task-1');
+  assert.equal(first.signals.merged, false);
+
+  store.run("UPDATE bot_pr_states SET merged=1,state='closed',updated_at=? WHERE repository_id='repo-1' AND number=51", '2099-01-02T00:00:00.000Z');
+  const swept = sweepEvalExperiences(store, { limit: 10 });
+  assert.equal(swept.recorded, 1);
+  assert.equal(getEvalExperience(store, first.id).signals.merged, true);
+  assert.equal(store.get("SELECT count(*) n FROM eval_experiences WHERE task_id='task-1'").n, 1);
+});
+
+test('a joined head move counts and platform coordination is not human activity', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store);
+  seedRuns(store);
+  const result = { summary: 'ok', findings: [], resolved_comments: [], reviewed_heads: [HEAD], reviewed_sha: HEAD };
+  store.run('INSERT INTO task_history(task_id,type,data,created_at) VALUES(?,?,?,?)', 'task-1', 'role_result',
+    JSON.stringify({ role: 'reviewer', result }), '2026-01-01T00:01:00.000Z');
+  const updates = [
+    { reason: 'supplemental_instruction', actor: 'role:manager', at: '2026-01-01T00:02:00.000Z' },
+    { reason: 'pull_request_head_changed', previous_head: HEAD, current_head: 'c'.repeat(40), at: '2026-01-01T00:03:00.000Z' },
+  ];
+  for (const [index, data] of updates.entries()) {
+    store.run('INSERT INTO review_updates(task_id,event_key,data) VALUES(?,?,?)', 'task-1', 'u' + index, JSON.stringify(data));
+  }
+
+  const experience = recordEvalExperience(store, 'task-1');
+  assert.equal(experience.signals.human_updates, 0);
+  assert.equal(experience.signals.head_moves_after_review, 1);
+});
+
+test('windows filter on episode time, not on the day the row was recorded', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store);
+  seedRuns(store);
+  recordEvalExperience(store, 'task-1');
+
+  assert.equal(listEvalExperiences(store, { until: '2025-01-01T00:00:00.000Z' }).total, 0);
+  assert.equal(listEvalExperiences(store, { since: '2026-02-01T00:00:00.000Z' }).total, 0);
+  const inside = listEvalExperiences(store, { since: '2025-12-01T00:00:00.000Z', until: '2026-02-01T00:00:00.000Z' });
+  assert.equal(inside.total, 1);
+  const summary = evalExperienceSummary(store, { since: '2025-12-01T00:00:00.000Z', until: '2026-02-01T00:00:00.000Z' });
+  assert.equal(summary.total, 1);
+  assert.equal(summary.from, '2026-01-01T00:01:00.000Z');
+});

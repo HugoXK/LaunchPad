@@ -250,7 +250,11 @@ function reviewEvidence(
   const repositoryId = String(task.repository_id);
   const headSha = task.head_sha == null ? null : String(task.head_sha);
   const objectNumber = task.object_number == null ? null : Number(task.object_number);
-  const subjectKind = String(task.kind).endsWith('.issue') ? 'issue' : 'pr';
+  // A generic `task.request` review keeps its target in `input.target`; deriving the kind from `kind`
+  // would treat every Issue review as a PR and read the wrong `review_objects` row.
+  const resolved = resolveSubject(task);
+  const subjectKind = resolved.kind === 'issue' ? 'issue' : resolved.kind === 'pull_request' ? 'pr'
+    : String(task.kind).endsWith('.issue') ? 'issue' : 'pr';
 
   let findings = 0;
   let inlineFindings = 0;
@@ -258,10 +262,15 @@ function reviewEvidence(
   let humanDecisions = 0;
   let resolvedComments = 0;
   let reviewHistoryId: number | null = null;
+  let reviewedHeads: string[] = [];
   for (const row of store.all("SELECT id,data FROM task_history WHERE task_id=? AND type='role_result' ORDER BY id DESC LIMIT 50", taskId)) {
     const data = jsonObject(row.data);
     const result = data.result && typeof data.result === 'object' ? data.result as Record<string, any> : null;
     if (!result || !Array.isArray(result.findings)) continue;
+    const published = result.published && typeof result.published === 'object' ? result.published as Record<string, any> : result;
+    const heads = Array.isArray(published.reviewed_heads) ? published.reviewed_heads.map(String) : [];
+    if (typeof published.reviewed_sha === 'string' && !heads.includes(published.reviewed_sha)) heads.push(published.reviewed_sha);
+    reviewedHeads = heads;
     findings = result.findings.length;
     for (const finding of result.findings as unknown[]) {
       const item = finding && typeof finding === 'object' ? finding as Record<string, any> : {};
@@ -287,14 +296,22 @@ function reviewEvidence(
     const review = data.review && typeof data.review === 'object' ? data.review : null;
     const actor = String(comment?.user?.login ?? review?.user?.login ?? data.actor ?? '').toLowerCase() || null;
     const at = data.at ?? comment?.created_at ?? review?.submitted_at ?? null;
-    const human = Boolean(actor) && actor !== login;
+    // Coordination traffic from the platform (`role:manager`, `system`) is not human attention, and only
+    // comments/reviews are human events — a label or assignment change is not.
+    const coordinated = actor?.startsWith('role:') === true || actor === 'system';
+    const human = Boolean(actor) && actor !== login && !coordinated && Boolean(comment || review);
     if (human) {
       humanUpdates += 1;
       if (comment) humanComments += 1;
       if (review) humanReviews += 1;
       if (typeof at === 'string' && (latestHumanUpdateAt === null || at > latestHumanUpdateAt)) latestHumanUpdateAt = at;
     }
-    if (data.reason === 'pushed' && typeof data.after === 'string' && data.after !== headSha) headMoves += 1;
+    // The platform writes both shapes: the push webhook carries `after`, a joined review task carries
+    // `current_head`. A move counts only when it lands on a head the review did not already cover.
+    const moved = data.reason === 'pushed' ? data.after
+      : data.reason === 'pull_request_head_changed' ? data.current_head : null;
+    const covered = reviewedHeads.length ? reviewedHeads : [headSha].filter((head): head is string => typeof head === 'string');
+    if (typeof moved === 'string' && !covered.includes(moved)) headMoves += 1;
     latestUpdateId = Number(row.id);
   }
 
@@ -340,6 +357,13 @@ function developmentSignals(store: Store, task: Row): EvalExperienceSignals {
     const owned = store.get('SELECT number FROM bot_pull_requests WHERE repository_id=? AND source_task_id=? ORDER BY number DESC LIMIT 1', repositoryId, taskId);
     if (owned?.number != null) prNumber = Number(owned.number);
   }
+  const input = jsonObject(task.input);
+  if (prNumber == null) {
+    // A revision round never owns the bot PR row (it keeps the original development task), but it names
+    // its PR in `input.bot_pr`; without this fallback the round records a PR number with no state.
+    const revisionPr = input.bot_pr && typeof input.bot_pr === 'object' ? input.bot_pr : null;
+    if (revisionPr?.number != null) prNumber = Number(revisionPr.number);
+  }
   if (prNumber != null && store.hasTable('bot_pr_states')) {
     const state = store.get('SELECT state,merged FROM bot_pr_states WHERE repository_id=? AND number=?', repositoryId, prNumber);
     prState = state?.state == null ? null : String(state.state);
@@ -353,7 +377,6 @@ function developmentSignals(store: Store, task: Row): EvalExperienceSignals {
       mergedKnown = true;
     }
   }
-  const input = jsonObject(task.input);
   const revisionRequests = Array.isArray(input.revision?.requests) ? input.revision.requests.length : 0;
   return {
     attempts: Number(task.attempt ?? 0),
@@ -524,14 +547,14 @@ export function listEvalExperiences(
   if (options.outcome) { clauses.push('outcome=?'); args.push(options.outcome); }
   if (options.role) { clauses.push('coalesce(role,\'\')=?'); args.push(options.role); }
   if (options.errorCode) { clauses.push('coalesce(error_code,\'\')=?'); args.push(options.errorCode); }
-  if (options.since) { clauses.push('recorded_at>=?'); args.push(options.since); }
-  if (options.until) { clauses.push('recorded_at<=?'); args.push(options.until); }
+  if (options.since) { clauses.push('coalesce(ended_at, started_at, recorded_at)>=?'); args.push(options.since); }
+  if (options.until) { clauses.push('coalesce(ended_at, started_at, recorded_at)<=?'); args.push(options.until); }
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
   const offset = Math.max(0, options.offset ?? 0);
   const limit = Math.min(200, Math.max(1, options.limit ?? 50));
   const total = Number(store.get(`SELECT count(*) n FROM eval_experiences ${where}`, ...args)?.n ?? 0);
   const experiences = store.all(
-    `SELECT * FROM eval_experiences ${where} ORDER BY recorded_at DESC, id DESC LIMIT ? OFFSET ?`,
+    `SELECT * FROM eval_experiences ${where} ORDER BY coalesce(ended_at, started_at, recorded_at) DESC, id DESC LIMIT ? OFFSET ?`,
     ...args, limit, offset,
   ).map(toEvalExperienceView);
   return { experiences, total, next_offset: offset + experiences.length < total ? offset + experiences.length : null };
@@ -551,9 +574,17 @@ export function sweepEvalExperiences(
   const args: string[] = [...EVAL_EXPERIENCE_TERMINAL_STATUSES];
   const repository = options.repositoryId ? 'AND t.repository_id=?' : '';
   if (options.repositoryId) args.push(options.repositoryId);
+  // A merge or review closure is written to its own table and never bumps `tasks.updated_at`, so the
+  // freshness test has to include the subject rows or an episode recorded while the PR was open would
+  // keep claiming `merged:false` forever.
+  const mergedLater = store.hasTable('task_merge_requests')
+    ? ' OR EXISTS (SELECT 1 FROM task_merge_requests m WHERE m.task_id=t.id AND m.updated_at > e.recorded_at)' : '';
+  const stateLater = store.hasTable('bot_pr_states')
+    ? ' OR EXISTS (SELECT 1 FROM bot_pr_states s WHERE s.repository_id=t.repository_id AND s.number=t.object_number AND s.updated_at > e.recorded_at)' : '';
   const rows = store.all(
     `SELECT t.id FROM tasks t LEFT JOIN eval_experiences e ON e.task_id=t.id
-     WHERE t.status IN (${statuses}) AND (e.task_id IS NULL OR e.recorded_at < t.updated_at) ${repository}
+     WHERE t.status IN (${statuses})
+       AND (e.task_id IS NULL OR e.recorded_at < t.updated_at${mergedLater}${stateLater}) ${repository}
      ORDER BY t.updated_at, t.id LIMIT ?`,
     ...args, limit + 1,
   );
@@ -584,14 +615,20 @@ export class EvalExperienceSweep {
   start(intervalMs = 10 * 60_000, pages = 5): this {
     if (this.timer) return this;
     const tick = () => {
-      for (let page = 0; page < pages; page += 1) {
-        const result = sweepEvalExperiences(this.store, { limit: 200 });
-        if (!result.has_more) break;
+      try {
+        for (let page = 0; page < pages; page += 1) {
+          const result = sweepEvalExperiences(this.store, { limit: 200 });
+          if (!result.has_more) break;
+        }
+      } catch {
+        // A busy or closing database must not take the process down from a timer callback; the next
+        // interval retries the same rows.
       }
     };
     this.timer = setInterval(tick, intervalMs);
     this.timer.unref();
-    tick();
+    // Defer the backfill so boot is not blocked by a multi-second first sweep.
+    setTimeout(tick, 0).unref();
     return this;
   }
 
@@ -608,8 +645,8 @@ export function evalExperienceSummary(
   const clauses: string[] = [];
   const args: string[] = [];
   if (options.repositoryId) { clauses.push('repository_id=?'); args.push(options.repositoryId); }
-  if (options.since) { clauses.push('recorded_at>=?'); args.push(options.since); }
-  if (options.until) { clauses.push('recorded_at<=?'); args.push(options.until); }
+  if (options.since) { clauses.push('coalesce(ended_at, started_at, recorded_at)>=?'); args.push(options.since); }
+  if (options.until) { clauses.push('coalesce(ended_at, started_at, recorded_at)<=?'); args.push(options.until); }
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
   const byOutcome: Record<string, number> = {};
   for (const row of store.all(`SELECT outcome,count(*) n FROM eval_experiences ${where} GROUP BY outcome`, ...args)) {
@@ -641,7 +678,7 @@ export function evalExperienceSummary(
     ...args,
   ).map(row => ({ model: row.model == null ? null : String(row.model), total: Number(row.total), delivered: Number(row.delivered), failed: Number(row.failed) }));
   const bounds = store.get(
-    `SELECT count(*) total, min(recorded_at) "from", max(recorded_at) "to" FROM eval_experiences ${where}`,
+    `SELECT count(*) total, min(coalesce(ended_at, started_at, recorded_at)) "from", max(coalesce(ended_at, started_at, recorded_at)) "to" FROM eval_experiences ${where}`,
     ...args,
   );
   return {

@@ -199,8 +199,9 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 - 只存计数、时间、布尔事实和引用，不存 finding 正文、评论正文或模型输出。
 - 机器人自己的评论通过 `github_actors` 的登录名排除，人类更新单独计数。
-- Review 经验记录 finding 数（inline / discussion / 需人工决策）、已解决评论数、人类评论与评审数、review 后 head 移动次数、对象是否关闭与合并。
+- Review 经验记录 finding 数（inline / discussion / 需人工决策）、已解决评论数、人类评论与评审数、review 后 head 移动次数、对象是否关闭与合并。`role:`/`system` 的协调消息不计入人类活动。
 - Development 经验记录 bot PR 编号、PR 状态与是否合并；Request 经验记录人工修订请求数。
+- `subject_merge_known` / `merged_known` 区分「观察到未合并」与「没有状态来源」：缺失时布尔值为 `false`、已知标记为 `false`，下游不得把它当作确定的未合并。
 - 账本不解锁任何写权限，也不改变任务状态；它只是 RSI 的只读证据层。
 
 ## 与 CO-RSI 的对应关系
