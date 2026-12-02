@@ -58,10 +58,13 @@ export interface EvalExperienceSignals {
   head_moves_after_review?: number;
   subject_closed?: boolean;
   subject_merged?: boolean;
+  /** Whether `subject_merged` is observed (bot PRs) or merely unknown for this object. */
+  subject_merge_known?: boolean;
   /** Development episodes: the pull request the task opened. */
   pr_number?: number | null;
   pr_state?: string | null;
   merged?: boolean;
+  merged_known?: boolean;
   /** Request episodes: how many revision requests a human raised. */
   revision_requests?: number;
 }
@@ -319,6 +322,7 @@ function reviewEvidence(
       head_moves_after_review: headMoves,
       subject_closed: closed?.closed_at != null,
       subject_merged: Number(botPr?.merged ?? 0) === 1,
+      subject_merge_known: botPr != null,
     },
     reviewHistoryId,
     latestUpdateId,
@@ -331,6 +335,7 @@ function developmentSignals(store: Store, task: Row): EvalExperienceSignals {
   let prNumber: number | null = null;
   let prState: string | null = null;
   let merged = false;
+  let mergedKnown = false;
   if (store.hasTable('bot_pull_requests')) {
     const owned = store.get('SELECT number FROM bot_pull_requests WHERE repository_id=? AND source_task_id=? ORDER BY number DESC LIMIT 1', repositoryId, taskId);
     if (owned?.number != null) prNumber = Number(owned.number);
@@ -339,10 +344,14 @@ function developmentSignals(store: Store, task: Row): EvalExperienceSignals {
     const state = store.get('SELECT state,merged FROM bot_pr_states WHERE repository_id=? AND number=?', repositoryId, prNumber);
     prState = state?.state == null ? null : String(state.state);
     merged = Number(state?.merged ?? 0) === 1;
+    mergedKnown = state != null;
   }
   if (prNumber != null && store.hasTable('task_merge_requests')) {
     const request = store.get("SELECT state FROM task_merge_requests WHERE task_id=? AND state='merged'", taskId);
-    if (request) merged = true;
+    if (request) {
+      merged = true;
+      mergedKnown = true;
+    }
   }
   const input = jsonObject(task.input);
   const revisionRequests = Array.isArray(input.revision?.requests) ? input.revision.requests.length : 0;
@@ -353,6 +362,7 @@ function developmentSignals(store: Store, task: Row): EvalExperienceSignals {
     pr_number: prNumber,
     pr_state: prState,
     merged,
+    merged_known: mergedKnown,
     revision_requests: revisionRequests,
   };
 }
