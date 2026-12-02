@@ -227,9 +227,11 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 创建时强制三道约束：
 
-1. **只读角色**：角色的 `kind` 必须是 `observer` 或 `evaluator`。实验只能改变措辞与判断，不能改变平台写能力；Reviewer 自进化正是这一类。
-2. **控制组就是生产现状**：从项目角色配置解析该技能在角色 bundle 中的版本，必须等于 `control_version`；否则两组跑的是同一个工件，实验没有意义。
-3. **同一范围同时只有一个 active 实验**：由部分唯一索引保证。
+1. **只读角色**：先用 `roleConfiguration` 解析**含默认值的有效配置**，角色必须存在且 `kind` 是 `observer` 或 `evaluator`。未知角色直接拒绝（`eval_cohort_role_unknown`），不会默认成只读；实验只能改变措辞与判断，不能改变平台写能力。
+2. **控制组就是生产现状**：从同一份有效配置解析该技能在角色 bundle 中的版本，必须等于 `control_version`。技能没有被角色绑定、或绑定版本不同，都分别以 `eval_cohort_skill_not_bound` / `eval_cohort_control_mismatch` 拒绝；`follows_default` 且没有项目级 console 技能绑定的项目同样会被挡住。
+3. **同一范围同时只有一个 active 实验**：部分唯一索引的键是 `repository_id + work + role`，不包含 `skill_id`。同一角色换一个技能再开实验会得到 `eval_cohort_conflict`，避免旧实验永远分不到任务。
+
+任务入组时还会按它**实际运行的配置**复核：若任务冻结了旧 revision 且该 revision 绑定的控制版本与 cohort 不一致，任务不会入组，也不会应用候选覆盖。
 
 ### 分组与固定
 

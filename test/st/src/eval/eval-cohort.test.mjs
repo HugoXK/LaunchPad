@@ -67,6 +67,30 @@ function cohort(store, skill, overrides = {}) {
   }, 'admin');
 }
 
+function roleConfig(skills, { version = 1, includeDev = false } = {}) {
+  const items = (Array.isArray(skills) ? skills : [skills]).map(skill => ({ skill_id: skill.id, version }));
+  return {
+    schema: 2, revision: 1, enabled: true,
+    controller: { role: 'manager', entries: { development: true, request: true, review: true, actions: true } },
+    roles: [
+      { role_id: 'manager', kind: 'controller', enabled: true, name: 'Manager', responsibility: 'Manage', persona_prompt: 'Manage.', skill_bundle_refs: [] },
+      ...(includeDev ? [{ role_id: 'dev', kind: 'writer', enabled: true, name: 'Dev', responsibility: 'Build', persona_prompt: 'Build.', skill_bundle_refs: [] }] : []),
+      {
+        role_id: 'reviewer', kind: 'observer', enabled: true, name: 'Reviewer', responsibility: 'Review', persona_prompt: 'Review.',
+        skill_bundle_refs: [{ id: 'bundle-1', revision: 1, content_hash: 'bundle-hash' }],
+      },
+    ],
+    skills: [{
+      id: 'bundle-1', revision: 1, content_hash: 'bundle-hash',
+      source: { type: 'library', items }, files: [],
+    }],
+  };
+}
+
+function seedRoles(store, skills, options = {}) {
+  store.run('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', 'roles:repo-1', JSON.stringify(roleConfig(skills, options)));
+}
+
 test('arm assignment is deterministic per task and independent of order', () => {
   const first = evalCohortArm('cohort-1', 'task-1', 5_000);
   assert.equal(evalCohortArm('cohort-1', 'task-1', 5_000), first);
@@ -81,6 +105,7 @@ test('a read-only role can be experimented on and the control must be the live v
   const store = fixtureStore(database(t), randomBytes(32));
   t.after(() => store.close());
   const skill = seed(store);
+  seedRoles(store, skill, { includeDev: true });
 
   assert.throws(() => cohort(store, skill, { role: 'dev' }), /eval_cohort_role_not_read_only/);
   assert.throws(() => cohort(store, skill, { control_version: 1, candidate_version: 1 }), /eval_cohort_same_version/);
@@ -99,29 +124,81 @@ test('an experiment whose skill is not bound to the role is rejected', t => {
   const store = fixtureStore(database(t), randomBytes(32));
   t.after(() => store.close());
   const skill = seed(store);
-  store.run('INSERT INTO settings(key,value) VALUES(?,?)', 'roles:repo-1', JSON.stringify({
-    roles: [{ role_id: 'reviewer', kind: 'observer', skill_bundle_refs: [{ id: 'bundle-1', revision: 1, content_hash: 'x' }] }],
-    skills: [{ id: 'bundle-1', revision: 1, source: { type: 'library', items: [{ skill_id: 'another-skill', version: 1 }] } }],
+  const writeConfig = items => store.run('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', 'roles:repo-1', JSON.stringify({
+    schema: 2, revision: 1, enabled: true,
+    controller: { role: 'manager', entries: { development: true, request: true, review: true, actions: true } },
+    roles: [{ role_id: 'reviewer', kind: 'observer', enabled: true, name: 'Reviewer', responsibility: 'Review', persona_prompt: 'Review.', skill_bundle_refs: [{ id: 'bundle-1', revision: 1, content_hash: 'bundle-hash' }] }],
+    skills: [{ id: 'bundle-1', revision: 1, content_hash: 'bundle-hash', source: { type: 'library', items } }],
   }));
+  writeConfig([{ skill_id: 'another-skill', version: 1 }]);
   assert.throws(() => cohort(store, skill), /eval_cohort_skill_not_bound/);
 
-  store.run("UPDATE settings SET value=? WHERE key='roles:repo-1'", JSON.stringify({
-    roles: [{ role_id: 'reviewer', kind: 'observer', skill_bundle_refs: [{ id: 'bundle-1', revision: 1, content_hash: 'x' }] }],
-    skills: [{ id: 'bundle-1', revision: 1, source: { type: 'library', items: [{ skill_id: skill.id, version: 2 }] } }],
-  }));
+  writeConfig([{ skill_id: skill.id, version: 2 }]);
   assert.throws(() => cohort(store, skill), /eval_cohort_control_mismatch/);
 
-  store.run("UPDATE settings SET value=? WHERE key='roles:repo-1'", JSON.stringify({
-    roles: [{ role_id: 'reviewer', kind: 'observer', skill_bundle_refs: [{ id: 'bundle-1', revision: 1, content_hash: 'x' }] }],
-    skills: [{ id: 'bundle-1', revision: 1, source: { type: 'library', items: [{ skill_id: skill.id, version: 1 }] } }],
-  }));
+  writeConfig([{ skill_id: skill.id, version: 1 }]);
   assert.equal(cohort(store, skill).control_version, 1);
+});
+
+test('a project that follows the defaults has no binding for a console skill', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const skill = seed(store);
+  // No roles:<repo> row at all: the default reviewer bundle contains only builtin skills.
+  assert.throws(() => cohort(store, skill), /eval_cohort_skill_not_bound/);
+});
+
+test('an unknown role is rejected instead of defaulting to read-only', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const skill = seed(store);
+  seedRoles(store, skill);
+  assert.throws(() => cohort(store, skill, { role: 'ghost' }), /eval_cohort_role_unknown/);
+});
+
+test('a second active cohort for the same role is rejected even for another skill', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const skill = seed(store);
+  const other = createConsoleSkill(store, 'repo-1', {
+    slug: 'other-triage',
+    files: [{ path: 'SKILL.md', content: skillMd('# Other\n\nSecond checklist.') }],
+  }, 'admin').skill;
+  updateConsoleSkill(store, 'repo-1', other.id, {
+    expected_version: 1,
+    files: [{ path: 'SKILL.md', content: skillMd('# Other\n\nSecond checklist, revised.') }],
+  }, 'admin');
+  seedRoles(store, [skill, other]);
+  cohort(store, skill);
+  assert.throws(() => cohort(store, other), /eval_cohort_conflict/);
+});
+
+test('a task frozen on another control version is not enrolled', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const skill = seed(store);
+  seedRoles(store, skill);
+  const created = cohort(store, skill);
+  seedTask(store, 'task-1');
+  const frozen = version => JSON.stringify({ roles: roleConfig(skill, { version }) });
+  store.run(
+    'INSERT INTO task_execution_configs(task_id,revision,snapshot,created_at) VALUES(?,?,?,?)',
+    'task-1', 1, frozen(2), new Date().toISOString(),
+  );
+  const task = store.get("SELECT * FROM tasks WHERE id='task-1'");
+  assert.equal(assignEvalCohort(store, task, 'reviewer'), null);
+  assert.equal(evalCohortSkillOverrides(store, task, 'reviewer'), undefined);
+
+  store.run("UPDATE task_execution_configs SET snapshot=? WHERE task_id='task-1'", frozen(1));
+  const enrolled = assignEvalCohort(store, store.get("SELECT * FROM tasks WHERE id='task-1'"), 'reviewer');
+  assert.equal(enrolled.cohort_id, created.id);
 });
 
 test('a task keeps its arm after the cohort stops, and new tasks stop enrolling', t => {
   const store = fixtureStore(database(t), randomBytes(32));
   t.after(() => store.close());
   const skill = seed(store);
+  seedRoles(store, skill);
   const created = cohort(store, skill);
 
   let candidateTask = null;
@@ -149,6 +226,7 @@ test('a different role in the same task never inherits the experiment arm', t =>
   const store = fixtureStore(database(t), randomBytes(32));
   t.after(() => store.close());
   const skill = seed(store);
+  seedRoles(store, skill);
   const created = cohort(store, skill);
   seedTask(store, 'task-1');
   const task = store.get("SELECT * FROM tasks WHERE id='task-1'");
@@ -161,6 +239,7 @@ test('the report compares observed outcomes and review signals per arm', t => {
   const store = fixtureStore(database(t), randomBytes(32));
   t.after(() => store.close());
   const skill = seed(store);
+  seedRoles(store, skill);
   const created = cohort(store, skill);
 
   const tasks = [];
@@ -205,6 +284,16 @@ test('a role bundle can run a different immutable version of one library skill',
     }],
   };
   const definition = { skill_bundle_refs: [{ id: 'bundle-1', revision: 1, content_hash: 'bundle-hash' }] };
+
+  // A saved project bundle normally has a pinned revision row. Without the override guard, resolution would
+  // replay these control bytes for the candidate arm too.
+  const controlContent = skillMd('# Checklist\n\nReport every defect.');
+  store.run(
+    'INSERT INTO skill_bundle_revisions VALUES(?,?,?,?,?,?,?)',
+    'repo-1', 'bundle-1', 1, JSON.stringify(config.skills[0].source),
+    JSON.stringify([{ path: 'review-triage/SKILL.md', content: controlContent, sha256: 'stored-hash', bytes: controlContent.length }]),
+    'bundle-hash', new Date().toISOString(),
+  );
 
   const control = resolveRoleBoundBundles(store, 'repo-1', config, definition);
   assert.equal(control.length, 1);

@@ -287,8 +287,9 @@ export function evalStorage(store: Store): void {
       stopped_at TEXT,
       stop_reason TEXT
     );
+    DROP INDEX IF EXISTS eval_cohorts_active_scope;
     CREATE UNIQUE INDEX IF NOT EXISTS eval_cohorts_active_scope
-      ON eval_cohorts(repository_id, work, role, skill_id) WHERE status='active';
+      ON eval_cohorts(repository_id, work, role) WHERE status='active';
     CREATE INDEX IF NOT EXISTS eval_cohorts_repository ON eval_cohorts(repository_id, created_at);
     CREATE TABLE IF NOT EXISTS eval_cohort_assignments(
       id TEXT PRIMARY KEY,

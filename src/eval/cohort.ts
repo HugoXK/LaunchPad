@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Row, Store } from '../storage/database.js';
 import { fail, randomId } from '../core/security.js';
+import { roleConfiguration, type RoleConfiguration } from '../roles/definition.js';
 import type { EvalExperienceSignals } from './experience.js';
 import { evalWorkOfTask, toEvalExperienceView } from './experience.js';
 import {
@@ -139,48 +140,20 @@ export function evalCohortArm(cohortId: string, unit: string, trafficBps: number
   return bucket < trafficBps ? 'candidate' : 'control';
 }
 
-function roleKindOf(store: Store, repositoryId: string, role: string): string {
-  const raw = store.get('SELECT value FROM settings WHERE key=?', 'roles:' + repositoryId)?.value;
-  if (typeof raw === 'string' && raw) {
-    try {
-      const config = JSON.parse(raw);
-      const definition = Array.isArray(config?.roles)
-        ? config.roles.find((item: any) => item && (item.role_id === role || item.id === role))
-        : null;
-      if (definition && typeof definition.kind === 'string') return definition.kind;
-    } catch {
-      // A malformed settings row is reported below as an unknown role, never guessed.
-    }
-  }
-  // Built-in roles keep their catalog kind even when the project never saved a configuration.
-  const kind = ROLE_KINDS[role];
-  return kind ?? 'observer';
-}
-
-// Mirrors src/roles/catalog.ts. Duplicated as data to keep this module free of role-runtime imports,
-// which would close a module cycle: roles/run -> eval/cohort -> roles/definition.
-const ROLE_KINDS: Record<string, string> = { manager: 'controller', dev: 'writer', test: 'observer', reviewer: 'observer', ux: 'observer', qa: 'evaluator' };
 const READ_ONLY_KINDS = new Set(['observer', 'evaluator']);
 
 /**
- * The versions of `skillId` the role's own bundles currently reference. Used to reject an experiment whose
- * control arm is not the version production actually runs: otherwise both arms would be the same artifact
- * and the result would be a false negative. `known:false` means the project has no readable V2 config and
- * the check is skipped rather than guessed.
+ * The versions of `skillId` the role's bundles reference in a resolved configuration. Used to reject an
+ * experiment whose control arm is not the version production actually runs: otherwise both arms would be
+ * the same artifact and the result would be a false negative.
  */
-function roleBindingVersion(store: Store, repositoryId: string, role: string, skillId: string): { versions: number[]; known: boolean } {
-  const raw = store.get('SELECT value FROM settings WHERE key=?', 'roles:' + repositoryId)?.value;
-  if (typeof raw !== 'string' || !raw) return { versions: [], known: false };
-  let config: any;
-  try { config = JSON.parse(raw); } catch { return { versions: [], known: false }; }
-  const definition = Array.isArray(config?.roles)
-    ? config.roles.find((item: any) => item && (item.role_id === role || item.id === role))
-    : null;
-  if (!definition) return { versions: [], known: false };
+function roleBindingVersions(config: RoleConfiguration, role: string, skillId: string): number[] {
+  const definition = config.roles.find(item => item.role_id === role);
+  if (!definition) return [];
   const refs = Array.isArray(definition.skill_bundle_refs)
     ? definition.skill_bundle_refs
     : definition.skill_bundle_ref ? [definition.skill_bundle_ref] : [];
-  const bundles = Array.isArray(config?.skills) ? config.skills : [];
+  const bundles = Array.isArray(config.skills) ? config.skills : [];
   const versions: number[] = [];
   for (const ref of refs) {
     const bundle = bundles.find((item: any) => item?.id === ref?.id && item?.revision === ref?.revision)
@@ -190,7 +163,21 @@ function roleBindingVersion(store: Store, repositoryId: string, role: string, sk
       if (item?.skill_id === skillId) versions.push(Number(item.version));
     }
   }
-  return { versions, known: true };
+  return versions;
+}
+
+/** A task may run a configuration revision frozen when it started; assignment must validate against that. */
+function frozenRoleConfiguration(store: Store, task: Row): RoleConfiguration | null {
+  if (!task.id) return null;
+  const row = store.get('SELECT snapshot FROM task_execution_configs WHERE task_id=?', task.id);
+  if (!row) return null;
+  try {
+    const snapshot = JSON.parse(String(row.snapshot));
+    const config = snapshot?.roles;
+    return config && Array.isArray(config.roles) && Array.isArray(config.skills) ? config as RoleConfiguration : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface EvalCohortInput {
@@ -226,9 +213,11 @@ export function createEvalCohort(store: Store, input: EvalCohortInput, actor: st
   const work = requiredText(input.work, 'work', 40) as EvalExperienceWork;
   if (!['review', 'development', 'request', 'other'].includes(work)) fail(400, 'eval_invalid_work', 'work');
   const role = requiredText(input.role, 'role', 120);
-  const kind = roleKindOf(store, repositoryId, role);
-  if (!READ_ONLY_KINDS.has(kind)) {
-    fail(400, 'eval_cohort_role_not_read_only', 'role', { role, kind });
+  const config = roleConfiguration(store, repositoryId);
+  const definition = config.roles.find(item => item.role_id === role);
+  if (!definition) fail(400, 'eval_cohort_role_unknown', 'role', { role });
+  if (!READ_ONLY_KINDS.has(definition!.kind)) {
+    fail(400, 'eval_cohort_role_not_read_only', 'role', { role, kind: definition!.kind });
   }
   const skillId = requiredText(input.skill_id, 'skill_id', 120);
   const skill = store.get('SELECT latest_version FROM skills WHERE id=? AND repository_id=?', skillId, repositoryId);
@@ -241,12 +230,12 @@ export function createEvalCohort(store: Store, input: EvalCohortInput, actor: st
     if (!row) fail(404, 'skill_version_not_found', field);
   }
   const candidateHash = store.get('SELECT content_hash FROM skill_versions WHERE skill_id=? AND version=?', skillId, candidateVersion)?.content_hash;
-  const binding = roleBindingVersion(store, repositoryId, role, skillId);
-  if (binding.known) {
-    if (!binding.versions.length) fail(400, 'eval_cohort_skill_not_bound', 'skill_id', { role, skill_id: skillId });
-    if (binding.versions.some(version => version !== controlVersion)) {
-      fail(400, 'eval_cohort_control_mismatch', 'control_version', { bound: binding.versions, control_version: controlVersion });
-    }
+  // Resolve the effective configuration, including built-in defaults: a project that never saved roles
+  // still has a real binding, and a console skill cannot enter it unnoticed.
+  const bound = roleBindingVersions(config, role, skillId);
+  if (!bound.length) fail(400, 'eval_cohort_skill_not_bound', 'skill_id', { role, skill_id: skillId });
+  if (bound.some(version => version !== controlVersion)) {
+    fail(400, 'eval_cohort_control_mismatch', 'control_version', { bound, control_version: controlVersion });
   }
   const traffic = input.traffic_bps === undefined ? 500 : Number(input.traffic_bps);
   if (!Number.isSafeInteger(traffic) || traffic < 1 || traffic > EVAL_COHORT_MAX_TRAFFIC_BPS) {
@@ -259,8 +248,8 @@ export function createEvalCohort(store: Store, input: EvalCohortInput, actor: st
     }
     rationale = (input.rationale as string).trim();
   }
-  if (store.get("SELECT 1 FROM eval_cohorts WHERE repository_id=? AND work=? AND role=? AND skill_id=? AND status='active'", repositoryId, work, role, skillId)) {
-    fail(409, 'eval_cohort_conflict', 'skill_id', { work, role, skill_id: skillId });
+  if (store.get("SELECT 1 FROM eval_cohorts WHERE repository_id=? AND work=? AND role=? AND status='active'", repositoryId, work, role)) {
+    fail(409, 'eval_cohort_conflict', 'role', { work, role });
   }
 
   const id = randomId();
@@ -364,6 +353,11 @@ export function assignEvalCohort(store: Store, task: Row, role: string): EvalCoh
     repositoryId, work, role,
   );
   if (!cohort) return null;
+  // Validate against the configuration this task will actually run: a frozen revision may bind a
+  // different control version than the current saved configuration.
+  const taskConfig = frozenRoleConfiguration(store, task) ?? roleConfiguration(store, repositoryId);
+  const bound = roleBindingVersions(taskConfig, role, String(cohort.skill_id));
+  if (!bound.length || bound.some(version => version !== Number(cohort.control_version))) return null;
 
   const cohortId = String(cohort.id), skillId = String(cohort.skill_id);
   const controlVersion = Number(cohort.control_version), candidateVersion = Number(cohort.candidate_version);
