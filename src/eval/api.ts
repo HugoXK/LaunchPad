@@ -57,6 +57,7 @@ import {
   sweepEvalCanaries,
   type EvalCanaryPolicy,
 } from './canary.js';
+import { authorEvalCandidate, getEvalAuthoringRun, listEvalAuthoringRuns, type EvalAuthorInput } from './author.js';
 import {
   evalExperienceSummary,
   getEvalExperience,
@@ -65,6 +66,7 @@ import {
   sweepEvalExperiences,
 } from './experience.js';
 import {
+  EVAL_AUTHORING_STATUSES,
   EVAL_CANDIDATE_STATUSES,
   EVAL_EXPERIENCE_OUTCOMES,
   EVAL_EXPERIENCE_WORK,
@@ -97,6 +99,7 @@ const experienceRoute = /^\/api\/eval\/experiences\/([A-Za-z0-9_-]{1,120})$/;
 const cohortRoute = /^\/api\/eval\/cohorts\/([A-Za-z0-9_-]{1,120})$/;
 const cohortActionRoute = /^\/api\/eval\/cohorts\/([A-Za-z0-9_-]{1,120})\/(report|assignments|pause|stop|canary|canaries)$/;
 const canaryApplyRoute = /^\/api\/eval\/canaries\/([A-Za-z0-9_-]{1,120})\/apply$/;
+const authorRoute = /^\/api\/eval\/authors\/([A-Za-z0-9_-]{1,120})$/;
 
 /** Injected in tests; production uses the pinned CO-RSI sidecar on the control plane's PATH. */
 export interface EvalApiOptions {
@@ -164,6 +167,7 @@ export async function evalApi(
   input: Json,
   options: EvalApiOptions = {},
 ): Promise<Json | undefined> {
+
   const path = url.pathname;
   if (path !== '/api/eval' && !path.startsWith('/api/eval/')) return undefined;
   superAdmin(user);
@@ -402,6 +406,28 @@ export async function evalApi(
   if (experience) {
     if (method !== 'GET') return fail(405, 'method_not_allowed');
     return getEvalExperience(store, experience[1]!) as unknown as Json;
+  }
+
+  if (path === '/api/eval/authors') {
+    if (method === 'GET') {
+      const status = url.searchParams.get('status');
+      if (status && !(EVAL_AUTHORING_STATUSES as readonly string[]).includes(status)) fail(400, 'eval_invalid_status', 'status');
+      return listEvalAuthoringRuns(store, {
+        repositoryId: url.searchParams.get('repository_id') ?? undefined,
+        skillId: url.searchParams.get('skill_id') ?? undefined,
+        status: status ?? undefined,
+        offset: page(url.searchParams.get('offset'), 0, 1_000_000),
+        limit: page(url.searchParams.get('limit'), 50, 200),
+      }) as unknown as Json;
+    }
+    if (method === 'POST') return authorEvalCandidate(store, input as unknown as EvalAuthorInput, user.id) as unknown as Promise<Json>;
+    return fail(405, 'method_not_allowed');
+  }
+
+  const author = authorRoute.exec(path);
+  if (author) {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return getEvalAuthoringRun(store, author[1]!) as unknown as Json;
   }
 
   if (path === '/api/eval/cohorts/sweep') {

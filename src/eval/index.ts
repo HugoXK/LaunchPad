@@ -9,4 +9,5 @@ export * from './experience.js';
 export * from './cohort.js';
 export * from './diagnose.js';
 export * from './canary.js';
+export * from './author.js';
 export * from './api.js';

@@ -176,6 +176,9 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `POST /api/eval/cohorts/:id/canary` | 用经验账本裁决（可选 `apply`） |
 | `POST /api/eval/canaries/:id/apply` | 应用已记录的 `promote` / `rollback` |
 | `POST /api/eval/cohorts/sweep` | 扫描全部 active 实验，自动应用安全回滚 |
+| `POST /api/eval/authors` | 从失败簇自写作一个新的技能版本（可选同时开 cohort） |
+| `GET /api/eval/authors?repository_id=&skill_id=&status=` | 列出候选自写作运行 |
+| `GET /api/eval/authors/:id` | 读取一次自写作运行的输入归属、版本与结果 |
 
 
 ## 经验账本与工件归因
@@ -302,7 +305,7 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 `EvalCanarySweep` 周期性扫描 `active` 实验：对 `rollback` 自动执行应用（停止新入组），对 `promote` 只记录不应用。这样“候选变坏”可以在无人值守时自动止损，而“候选变好”仍然需要一次显式的提升动作，符合只读角色也仍是生产流量的边界。
 
-## 失败簇诊断
+## 候选自写作\n\n诊断只回答“哪类问题在重复”，金丝雀只回答“某个候选是否更好”。中间还缺一个把诊断变成新工件的步骤。`src/eval/author.ts` 让一次失败簇驱动一次受控改写：\n\n1. **选定证据**：按仓库、工作类型、角色和一个 `signature` 或完整 `cluster_key` 找到失败簇。\n2. **只给必要输入**：提示词只含失败簇的统计（签名、样本数、错误码、arm 分布、示例引用）和当前技能的完整文本。评论正文、finding 正文、仓库文件和其他项目内容都不会进入提示词。\n3. **单一输出契约**：模型必须返回 `{ rationale, files[] }`，其中 `files[]` 是每个已存在路径的完整替换文本，不是 diff。\n4. **写入前校验**：路径集合必须与当前版本完全一致（不新增、不删除、不改名）；单文件与总大小沿用技能库上限；禁止 NUL；至少一个文件真的变化。\n5. **不可变版本**：通过 `updateConsoleSkill` 生成新版本，复用它的文件校验与版本冲突保护。\n6. **原子闭环**：`start_cohort: true` 时，新版本与 cohort 在同一事务内创建；cohort 拒绝（角色不是只读、控制版本漂移、已有 active 实验）会连同新版本一起回滚。\n\n模型调用走 `requestModel`，和平台其他模型请求共用凭据边界与用量账本；凭证不进入提示词，原始补全也不落库。\n\n### 运行记录\n\n`eval_authoring_runs` 在模型调用前写入 `running`，随后收敛到 `succeeded`、`no_change` 或 `failed`：\n\n| 列 | 说明 |\n| --- | --- |\n| `cluster_key` / `signature` | 这次改写依据的失败簇 |\n| `skill_id` / `parent_version` / `candidate_version` | 目标技能与产生的不可变版本 |\n| `model_id` / `model_name` | 实际使用的模型 |\n| `rationale` | 模型给出的改写理由，已通过长度与控制字符校验 |\n| `files` | 每个文件的路径、sha256 与字节数；正文留在 `skill_versions` |\n| `status` / `error_code` | 运行结果与失败码 |\n| `cohort_id` | 同事务创建的实验 |\n\n失败不会修改技能：模型错误、非法 JSON、路径变化、空改写或 cohort 拒绝都会留下一条 `failed` 记录，技能仍停在父版本。自写作只产出候选，是否上线仍由金丝雀裁决和一次显式 apply 决定。\n\n## 失败簇诊断
 
 `src/eval/diagnose.ts` 把经验账本聚合成**可观测的失败簇**。它不调用模型、不修改任何工件、不宣称根因；签名只是“值得看一眼”的假设。
 
@@ -346,7 +349,7 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | Rollout 的执行单元 | 一个生产任务及其角色运行，不再额外 replay |
 | Rollout 的随机分流 | `eval_cohorts` + `eval_cohort_assignments` 的任务级 arm |
 | 失败归因 / credit assignment | `src/eval/diagnose.ts` 的签名聚类与 arm 分布 |
-| Rollout 的选择与停止 | `eval_canary_decisions` 的 `promote` / `hold` / `rollback` |
+| Rollout 的选择与停止 | `eval_canary_decisions` 的 `promote` / `hold` / `rollback` |\n| 候选生成 / 自写作 | `src/eval/author.ts` + `eval_authoring_runs` |
 
 ## 评分协议（L1 + L2）
 
@@ -382,4 +385,6 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 6. ~~在线 cohort 分流（只读角色、任务级随机 arm、按 arm 汇总）。~~
 7. ~~失败簇诊断（可观测签名、arm 分布、示例引用）。~~
 8. ~~金丝雀裁决（主指标 + 安全护栏、自动回滚、人工提升）。~~
-9. 候选 patch 生成：把诊断簇交给受控作者，产出新的不可变技能版本并自动开 cohort。
+9. ~~候选自写作：把失败簇交给受控作者，产出新的不可变技能版本，并可原子地开 cohort。~~
+10. 自进化循环编排：按诊断优先级自动触发自写作 → cohort → 金丝雀裁决，并保留人工晋升闸门。
+11. 回归题库：把晋升或回滚后的关键失败簇固化为长期回归题，防止同类退化。

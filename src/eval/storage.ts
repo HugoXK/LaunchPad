@@ -76,6 +76,10 @@ export type EvalCanaryDecisionValue = typeof EVAL_CANARY_DECISIONS[number];
 
 export const EVAL_CANARY_DEFAULT_MIN_SAMPLES = 30;
 
+/** One authoring run moves through `running` to exactly one terminal state. */
+export const EVAL_AUTHORING_STATUSES = ['running', 'succeeded', 'no_change', 'failed'] as const;
+export type EvalAuthoringStatus = typeof EVAL_AUTHORING_STATUSES[number];
+
 export const EVAL_SET_NAME_MAX = 120;
 export const EVAL_SET_DESCRIPTION_MAX = 2_000;
 export const EVAL_TASK_TITLE_MAX = 200;
@@ -333,6 +337,29 @@ export function evalStorage(store: Store): void {
       created_by TEXT
     );
     CREATE INDEX IF NOT EXISTS eval_canary_decisions_cohort ON eval_canary_decisions(cohort_id, created_at);
+    CREATE TABLE IF NOT EXISTS eval_authoring_runs(
+      id TEXT PRIMARY KEY,
+      repository_id TEXT NOT NULL,
+      skill_id TEXT NOT NULL,
+      work TEXT NOT NULL,
+      role TEXT NOT NULL,
+      signature TEXT,
+      cluster_key TEXT NOT NULL,
+      evidence TEXT NOT NULL DEFAULT '{}',
+      parent_version INTEGER NOT NULL,
+      candidate_version INTEGER,
+      status TEXT NOT NULL CHECK(status IN ('running','succeeded','no_change','failed')),
+      model_id TEXT,
+      model_name TEXT,
+      rationale TEXT,
+      files TEXT NOT NULL DEFAULT '[]',
+      error_code TEXT,
+      cohort_id TEXT,
+      created_at TEXT NOT NULL,
+      created_by TEXT
+    );
+    CREATE INDEX IF NOT EXISTS eval_authoring_runs_skill ON eval_authoring_runs(repository_id, skill_id, created_at);
+    CREATE INDEX IF NOT EXISTS eval_authoring_runs_status ON eval_authoring_runs(status, created_at);
     CREATE INDEX IF NOT EXISTS tasks_updated ON tasks(updated_at, id);
   `);
   // Additive migrations for databases created by an earlier evaluation module.
