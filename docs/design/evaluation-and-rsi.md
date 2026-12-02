@@ -171,6 +171,7 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `POST /api/eval/cohorts/:id/stop` | 永久停止新任务入组 |
 | `GET /api/eval/cohorts/:id/assignments?arm=` | 列出任务分组 |
 | `GET /api/eval/cohorts/:id/report` | 按 arm 汇总结果、交付率/失败率、错误与信号均值 |
+| `GET /api/eval/diagnoses?repository_id=&work=&role=&since=&until=&min_count=&limit=&scan_limit=` | 把经验账本聚合成可观测的失败簇 |
 
 
 ## 经验账本与工件归因
@@ -249,6 +250,33 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 `evalCohortReport` 以 assignment 为左表连接 `eval_experiences`，按 arm 输出：入组数、已记录数、结果分布、交付率与失败率、错误码分布，以及 finding 数、人类评论/评审数、review 后 head 移动次数等信号的均值（缺失值不按 0 计）。它只呈现观测，不给出裁决；阈值仍由门禁负责。
 
+## 失败簇诊断
+
+`src/eval/diagnose.ts` 把经验账本聚合成**可观测的失败簇**。它不调用模型、不修改任何工件、不宣称根因；签名只是“值得看一眼”的假设。
+
+| 签名 | 触发条件 |
+| --- | --- |
+| `task_failed[:code]` | 任务终态为 `failed`，带错误码 |
+| `review_missed_human_activity` | 人类有评论或评审，但 reviewer 没有给出 finding |
+| `review_findings_without_followup` | 有 finding，但既没有人类回应，也没有 review 后的 head 移动 |
+| `review_subject_closed_unmerged` | reviewer 检视过的 bot PR 关闭且未合并（仅在被观测到时） |
+| `development_no_pull_request` | 开发任务已交付，但没有关联 PR |
+| `development_pr_closed_unmerged` | bot PR 关闭且未合并（仅在被观测到时） |
+
+合并/关闭类规则要求 `subject_merge_known` 或 `merged_known` 为真；状态未知时绝不当作“未合并”。
+
+### 聚类与归因
+
+簇的键是 `work:role:signature`。每个簇记录：
+
+- 发生次数、涉及仓库数、首次/最近时间；
+- 错误码分布；
+- **arm 分布**：连接 `eval_cohort_assignments`，区分 control / candidate / 未入组，直接回答“候选版本是否让这类失败变多”；
+- 主要技能版本与模型；
+- 最多 5 个示例经验引用（任务、对象、head、结果）。
+
+查询支持按仓库、工作类型、角色、时间过滤，以及 `min_count`（最少发生次数）、`limit` 和 `scan_limit`（单次扫描上限）。结果显式返回 `scanned`、`failures` 和 `truncated`，避免把“截断后的空结果”误读成“没有失败”。
+
 ## 与 CO-RSI 的对应关系
 
 | CO-RSI 概念 | 本模块 |
@@ -261,9 +289,41 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `per_task[].status` / `scores` | `eval_results.status` / `scores` |
 | `coverage` / `valid` / 报告状态 | run 汇总与 `failure_reason` |
 | Experience 的经验与结果 | `eval_experiences` 从生产任务派生，含工件归因 |
+| Rollout 的执行单元 | 一个生产任务及其角色运行，不再额外 replay |
+| Rollout 的随机分流 | `eval_cohorts` + `eval_cohort_assignments` 的任务级 arm |
+| 失败归因 / credit assignment | `src/eval/diagnose.ts` 的签名聚类与 arm 分布 |
+
+## 评分协议（L1 + L2）
+
+评分器 `src/eval/scoring.ts` 是纯函数：同样的 `spec + signals` 永远得到同样的结果，不读时钟、不读环境变量、不调模型。
+
+| 层 | 信号 | 判定 |
+| --- | --- | --- |
+| L1 执行 | `exit_code`、`checks[]` | 退出码必须是数字 `0`；只认 `ok === true`，同名检查任一次失败即失败 |
+| L2 结构 | `changed_paths` + `allowed_paths` | 任何越界改动的路径直接判 0，与 L1 无关；未声明路径视为不允许改动，放开需显式 `["**"]` |
+
+失败码是闭集，按固定顺序输出：
+
+| 失败码 | 含义 |
+| --- | --- |
+| `scope_violation` | 改动越出允许路径 |
+| `timeout` | 执行超时 |
+| `nonzero_exit` | 进程非零退出 |
+| `missing_check` | 声明的检查没有出现在证据里 |
+| `check_failed` | 检查存在但未通过 |
+| `missing_signal` | 没有可判分的执行信号，或缺少 token 计量 |
+
+`zero_is_failure` 默认开启：缺少 token 计量按失败计，而不是静默给 0 分。声明了 `allowed_paths` 却没有 `changed_paths` 证据同样记 `missing_signal`，避免把"没采到证据"当成"没有越界"。只有 `correct` 是晋升判据；`tokens` 只用于后续的成本比。
+
+路径匹配与 Scope 共用 `src/eval/paths.ts`：`*` 匹配单个路径段，`**` 匹配零个或多个完整段，大小写敏感。
+
 ## 演进计划
 
-1. ~~生产经验账本与工件归因（终态任务增量扫描、角色/技能/模型版本）。~~
-2. ~~在线 cohort 分流（只读角色、任务级随机 arm、按 arm 汇总）。~~
-3. 失败簇诊断与候选 patch 生成（复用 Scope 与候选表）。
-4. 以 `mode: evolve` 生成候选，串起生产经验、候选、评测、门禁与金丝雀（后续版本）。
+1. ~~确定性评分器（分层信号、`zero_is_failure`）。~~
+2. ~~评测运行与独立用量账本（不写生产 `model_requests`）。~~
+3. ~~技能候选与 Scope 校验（`Editable` / `Readonly` / `NoAccess`）。~~
+4. ~~对照评测门禁与晋升回滚（严格提升 + retention + 成本比）。~~
+5. ~~生产经验账本与工件归因（终态任务增量扫描、角色/技能/模型版本）。~~
+6. ~~在线 cohort 分流（只读角色、任务级随机 arm、按 arm 汇总）。~~
+7. ~~失败簇诊断（可观测签名、arm 分布、示例引用）。~~
+8. 候选 patch 生成与 canary 发布/自动回滚（把诊断接到现有候选与门禁）。

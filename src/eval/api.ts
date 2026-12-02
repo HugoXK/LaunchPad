@@ -49,6 +49,7 @@ import {
   listEvalCohorts,
   setEvalCohortStatus,
 } from './cohort.js';
+import { diagnoseEvalExperiences } from './diagnose.js';
 import {
   evalExperienceSummary,
   getEvalExperience,
@@ -439,6 +440,20 @@ export async function evalApi(
   if (cohort) {
     if (method !== 'GET') return fail(405, 'method_not_allowed');
     return getEvalCohort(store, cohort[1]!) as unknown as Json;
+  }
+
+  if (path === '/api/eval/diagnoses') {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return diagnoseEvalExperiences(store, {
+      repositoryId: url.searchParams.get('repository_id') ?? undefined,
+      work: experienceWorkParam(url.searchParams.get('work')),
+      role: url.searchParams.get('role') ?? undefined,
+      since: url.searchParams.get('since') ?? undefined,
+      until: url.searchParams.get('until') ?? undefined,
+      minCount: url.searchParams.has('min_count') ? page(url.searchParams.get('min_count'), 1, 10_000) : undefined,
+      limit: page(url.searchParams.get('limit'), 50, 200),
+      scanLimit: url.searchParams.has('scan_limit') ? page(url.searchParams.get('scan_limit'), 5_000, 20_000) : undefined,
+    }) as unknown as Json;
   }
 
   return fail(404, 'not_found');
