@@ -273,6 +273,49 @@ test('a revision round keeps the PR linkage from its input', t => {
   assert.equal(experience.signals.merged_known, true);
 });
 
+test('a development task follows its bot PR number, not the Issue number, when the PR merges', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  // The Issue is #51, but the bot opened PR #52 and that is the row that changes when it merges.
+  seedTask(store, {
+    kind: 'development.issue', object_number: 51,
+    input: JSON.stringify({ bot_pr: { number: 52 } }),
+  });
+  seedRuns(store);
+  store.run('INSERT INTO bot_pr_states(repository_id,number,state,draft,merged,updated_at) VALUES(?,?,?,?,?,?)', 'repo-1', 52, 'open', 0, 0, '2026-01-01T00:00:00.000Z');
+  const first = recordEvalExperience(store, 'task-1');
+  assert.equal(first.signals.pr_number, 52);
+  assert.equal(first.signals.merged, false);
+
+  store.run("UPDATE bot_pr_states SET merged=1,state='closed',updated_at=? WHERE repository_id='repo-1' AND number=52", '2099-01-02T00:00:00.000Z');
+  const swept = sweepEvalExperiences(store, { limit: 10 });
+  assert.equal(swept.recorded, 1);
+  const rerecorded = getEvalExperience(store, first.id);
+  assert.equal(rerecorded.signals.pr_number, 52);
+  assert.equal(rerecorded.signals.merged, true);
+});
+
+test('a target-only review resolves the target number with no tasks.object_number', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store, {
+    kind: 'task.request', object_number: null, head_sha: null,
+    input: JSON.stringify({ target: { type: 'issue', number: 33 } }),
+  });
+  store.run("UPDATE task_records SET contract=json_set(contract,'$.endpoint','review') WHERE task_id='task-1'");
+  seedRuns(store);
+  store.run('INSERT INTO task_history(task_id,type,data,created_at) VALUES(?,?,?,?)', 'task-1', 'role_result',
+    JSON.stringify({ role: 'reviewer', result: { summary: 'ok', findings: [], resolved_comments: [] } }), '2026-01-01T00:01:00.000Z');
+  store.run('INSERT INTO review_objects(repository_id,kind,object_number,closed_at) VALUES(?,?,?,?)', 'repo-1', 'review.issue', 33, 456);
+
+  const experience = recordEvalExperience(store, 'task-1');
+  assert.equal(experience.subject_kind, 'issue');
+  assert.equal(experience.subject_number, 33);
+  assert.equal(experience.signals.subject_closed, true);
+});
+
 test('a later merge or head move re-records the same episode', t => {
   const store = fixtureStore(database(t), randomBytes(32));
   t.after(() => store.close());

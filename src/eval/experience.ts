@@ -249,10 +249,11 @@ function reviewEvidence(
   const taskId = String(task.id);
   const repositoryId = String(task.repository_id);
   const headSha = task.head_sha == null ? null : String(task.head_sha);
-  const objectNumber = task.object_number == null ? null : Number(task.object_number);
   // A generic `task.request` review keeps its target in `input.target`; deriving the kind from `kind`
   // would treat every Issue review as a PR and read the wrong `review_objects` row.
   const resolved = resolveSubject(task);
+  // The resolved number is authoritative: a target-only review has no `tasks.object_number`.
+  const objectNumber = resolved.number;
   const subjectKind = resolved.kind === 'issue' ? 'issue' : resolved.kind === 'pull_request' ? 'pr'
     : String(task.kind).endsWith('.issue') ? 'issue' : 'pr';
 
@@ -409,15 +410,18 @@ export function experienceSignals(store: Store, task: Row, work: EvalExperienceW
 
 function resolveSubject(task: Row): { kind: string | null; number: number | null } {
   const kind = String(task.kind);
-  const number = task.object_number == null ? null : Number(task.object_number);
-  if (kind.endsWith('.pr')) return { kind: 'pull_request', number };
-  if (kind.endsWith('.issue')) return { kind: 'issue', number };
   const input = jsonObject(task.input);
   const target = input.target && typeof input.target === 'object' ? input.target : null;
-  const type = target?.type === 'pr' ? 'pull_request' : target?.type === 'issue' ? 'issue' : null;
-  if (number != null) return { kind: type, number };
+  const targetType = target?.type === 'pr' ? 'pull_request' : target?.type === 'issue' ? 'issue' : null;
+  // A generic request can carry its only subject in `input.target`, so a target number must win over the
+  // (absent) `object_number`; `bot_pr` stays the last fallback for development revision rounds.
+  const targetNumber = target?.number == null ? null : Number(target.number);
   const botPr = input.bot_pr && typeof input.bot_pr === 'object' ? input.bot_pr : null;
-  return { kind: type, number: botPr?.number == null ? null : Number(botPr.number) };
+  const number = targetNumber ?? (task.object_number == null ? null : Number(task.object_number))
+    ?? (botPr?.number == null ? null : Number(botPr.number));
+  if (kind.endsWith('.pr')) return { kind: 'pull_request', number };
+  if (kind.endsWith('.issue')) return { kind: 'issue', number };
+  return { kind: targetType, number };
 }
 
 function contractEndpoint(store: Store, taskId: string): string | null {
@@ -579,8 +583,19 @@ export function sweepEvalExperiences(
   // keep claiming `merged:false` forever.
   const mergedLater = store.hasTable('task_merge_requests')
     ? ' OR EXISTS (SELECT 1 FROM task_merge_requests m WHERE m.task_id=t.id AND m.updated_at > e.recorded_at)' : '';
+  // `tasks.object_number` is the Issue for a development task, not the bot PR it opened. Follow the
+  // owned PR row and the revision round's `input.bot_pr` so a later merge of the actual PR re-records.
   const stateLater = store.hasTable('bot_pr_states')
-    ? ' OR EXISTS (SELECT 1 FROM bot_pr_states s WHERE s.repository_id=t.repository_id AND s.number=t.object_number AND s.updated_at > e.recorded_at)' : '';
+    ? ` OR EXISTS (
+        SELECT 1 FROM bot_pr_states s
+        WHERE s.repository_id=t.repository_id AND s.updated_at > e.recorded_at
+          AND (
+            (t.kind LIKE '%.pr' AND s.number=t.object_number)
+            OR s.number=(CASE WHEN json_valid(t.input) THEN json_extract(t.input,'$.bot_pr.number') END)
+            OR EXISTS (SELECT 1 FROM bot_pull_requests b
+                       WHERE b.repository_id=t.repository_id AND b.source_task_id=t.id AND b.number=s.number)
+          )
+      )` : '';
   const rows = store.all(
     `SELECT t.id FROM tasks t LEFT JOIN eval_experiences e ON e.task_id=t.id
      WHERE t.status IN (${statuses})
