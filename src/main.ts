@@ -18,6 +18,7 @@ import { ReleaseService } from './releases/service.js';
 import { ActionsFailures } from './actions/service.js';
 import { EvalExperienceSweep } from './eval/experience.js';
 import { EvalCanarySweep } from './eval/canary.js';
+import { EvalLoopSweep } from './eval/loop.js';
 import { GitHubLogin } from './identity/github-login.js';
 import { GitHubRefresh } from './identity/github-refresh.js';
 import { deploymentBoardOrigin, deploymentOrigin, loginCallbackPath } from './onboarding/public-url.js';
@@ -92,6 +93,12 @@ const patrolIntervalMs = (() => {
   return value;
 })();
 const patrolCooldownMs = count('BOT_PR_PATROL_COOLDOWN_MS', 24 * 60 * 60 * 1000, 60_000);
+// The self-improvement loop is opt-in: 0 (the default) keeps authoring entirely manual.
+const evalLoopMs = (() => {
+  const value = count('BOT_EVAL_LOOP_MS', 0, 0);
+  if (value > 0 && value < 60_000) { console.error(`BOT_EVAL_LOOP_MS must be 0 or >= 60000, got ${value}`); process.exit(1); }
+  return value;
+})();
 const publicBoardCooldownMs = (() => {
   try { return resolveBoardCooldownMs(); }
   catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); }
@@ -107,6 +114,8 @@ engine.botPrWake.start(60_000, { intervalMs: patrolIntervalMs, cooldownMs: patro
 new EvalExperienceSweep(store).start(count('BOT_EVAL_EXPERIENCE_SWEEP_MS', 10 * 60_000, 60_000));
 // Active cohorts are scored against production evidence; safety rollbacks stop new enrolment, promotion stays manual.
 new EvalCanarySweep(store).start(count('BOT_EVAL_CANARY_SWEEP_MS', 30 * 60_000, 60_000));
+// Authoring is capped per cycle and per day; a cycle only proposes candidates and cohorts, never promotions.
+if (evalLoopMs > 0) new EvalLoopSweep(store).start(evalLoopMs);
 const external=new ExternalService(store,{githubUrl:process.env.BOT_GITHUB_API_URL,privateHosts:(process.env.BOT_FORWARD_PRIVATE_HOSTS||'').split(',').map(v=>v.trim().toLowerCase()).filter(Boolean)});external.forwarder.start();
 // Fail closed on saved project_environments before starting TaskEngine immediately, then reconcile in the background
 // so slow pending operations never delay engine startup and manager_not_ready never clears the startup gate.

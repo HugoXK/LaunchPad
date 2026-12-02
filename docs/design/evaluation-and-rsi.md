@@ -179,6 +179,7 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `POST /api/eval/authors` | 从失败簇自写作一个新的技能版本（可选同时开 cohort） |
 | `GET /api/eval/authors?repository_id=&skill_id=&status=` | 列出候选自写作运行 |
 | `GET /api/eval/authors/:id` | 读取一次自写作运行的输入归属、版本与结果 |
+| `POST /api/eval/loop/run` | 手动触发一个有界的自进化周期 |
 
 
 ## 经验账本与工件归因
@@ -334,6 +335,21 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 失败不会修改技能：模型错误、非法 JSON、路径变化或 cohort 拒绝都会留下一条 `failed` 记录，技能仍停在父版本；没有真实差异的改写留下 `no_change`，同样不产生版本。自写作只产出候选，是否上线仍由金丝雀裁决和一次显式 apply 决定。
 
+## 自进化循环编排
+
+诊断、自写作和金丝雀裁决各自可用后，`src/eval/loop.ts` 提供一个有界的循环，把“诊断 → 自写作 → cohort → 裁决”串起来：
+
+- 按仓库读取失败簇，按 episode 数从高到低尝试。
+- 只处理角色只读、技能是当前项目的 console 技能、技能确实绑定在该角色上、且绑定版本等于技能最新版本的簇。
+- 每个跳过都有可解释原因：`role_missing`、`role_not_read_only`、`no_console_skill`、`skill_not_bound`、`skill_version_mismatch`、`active_cohort`、`cooldown`、`daily_cap`、`skill_already_authored`、`authoring_failed:<code>`。
+- 每个周期最多处理 `max` 个候选（默认 1），每个仓库每天最多 `max_per_day`（默认 3），同一簇在冷却窗口（默认 24 小时）内不重复改写，同一周期内同一技能只改写一次。
+- 成功时复用自写作的原子路径：新版本和 `loop:<signature>` cohort 在同一事务里创建。
+- 单个簇失败只记录跳过原因，不中断后续簇。
+
+循环只提出候选并开始测量，不做晋升；提升仍由金丝雀裁决后的显式 apply 决定。
+
+`POST /api/eval/loop/run` 手动触发一次。后台 runner 由 `BOT_EVAL_LOOP_MS` 显式开启，默认关闭，且同一时刻只运行一个周期。
+
 ## 失败簇诊断
 
 `src/eval/diagnose.ts` 把经验账本聚合成**可观测的失败簇**。它不调用模型、不修改任何工件、不宣称根因；签名只是“值得看一眼”的假设。
@@ -416,5 +432,6 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 7. ~~失败簇诊断（可观测签名、arm 分布、示例引用）。~~
 8. ~~金丝雀裁决（主指标 + 安全护栏、自动回滚、人工提升）。~~
 9. ~~候选自写作：把失败簇交给受控作者，产出新的不可变技能版本，并可原子地开 cohort。~~
-10. 自进化循环编排：按诊断优先级自动触发自写作 → cohort → 金丝雀裁决，并保留人工晋升闸门。
+10. ~~自进化循环编排：按诊断优先级自动触发自写作 → cohort → 金丝雀裁决，并保留人工晋升闸门。~~
 11. 回归题库：把晋升或回滚后的关键失败簇固化为长期回归题，防止同类退化。
+12. 循环观测：把每个周期的候选、跳过原因与裁决结果呈现在控制台。

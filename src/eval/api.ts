@@ -58,6 +58,7 @@ import {
   type EvalCanaryPolicy,
 } from './canary.js';
 import { authorEvalCandidate, getEvalAuthoringRun, listEvalAuthoringRuns, type EvalAuthorInput } from './author.js';
+import { runEvalLoopCycle } from './loop.js';
 import {
   evalExperienceSummary,
   getEvalExperience,
@@ -428,6 +429,19 @@ export async function evalApi(
   if (author) {
     if (method !== 'GET') return fail(405, 'method_not_allowed');
     return getEvalAuthoringRun(store, author[1]!) as unknown as Json;
+  }
+
+  if (path === '/api/eval/loop/run') {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    const body = input as Record<string, unknown>;
+    return runEvalLoopCycle(store, {
+      repositoryId: typeof body.repository_id === 'string' ? String(body.repository_id) : undefined,
+      max: typeof body.max === 'number' ? Number(body.max) : undefined,
+      minEpisodes: typeof body.min_episodes === 'number' ? Number(body.min_episodes) : undefined,
+      maxPerDay: typeof body.max_per_day === 'number' ? Number(body.max_per_day) : undefined,
+      trafficBps: typeof body.traffic_bps === 'number' ? Number(body.traffic_bps) : undefined,
+      actor: user.id,
+    }) as unknown as Promise<Json>;
   }
 
   if (path === '/api/eval/cohorts/sweep') {

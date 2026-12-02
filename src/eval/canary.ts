@@ -573,6 +573,12 @@ export class EvalCanarySweep {
   }
 }
 
+/** Versions of one library skill currently bound to a role. Used by the loop to avoid authoring a candidate
+ * for a role that would not be able to run the resulting cohort. */
+export function evalRoleBoundLibraryVersions(store: Store, repositoryId: string, roleId: string, skillId: string): number[] {
+  return boundLibraryVersions(roleConfiguration(store, repositoryId), roleId, skillId);
+}
+
 export function isEvalCanaryDecision(value: unknown): value is EvalCanaryDecisionValue {
   return typeof value === 'string' && (EVAL_CANARY_DECISIONS as readonly string[]).includes(value);
 }
