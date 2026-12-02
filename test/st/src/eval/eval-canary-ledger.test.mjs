@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixtureStore } from '../../../fixtures/database-fixture.mjs';
 import { createConsoleSkill, updateConsoleSkill } from '../../../../dist/roles/skill-library.js';
-import { roleConfiguration } from '../../../../dist/roles/definition.js';
+import { roleConfiguration, saveConfiguration } from '../../../../dist/roles/definition.js';
 import { createEvalCohort, getEvalCohort } from '../../../../dist/eval/cohort.js';
 import {
   applyEvalCanaryDecision,
@@ -171,6 +171,42 @@ test('a winning reviewer candidate is promoted under a new configuration revisio
   // The other role never inherits the experiment: it still points at the original bundle and control version.
   assert.equal(dev.skill_bundle_refs[0].id, 'bundle-1');
   assert.equal(config.skills.find(bundle => bundle.id === 'bundle-1').source.items[0].version, 1);
+});
+
+test('a promotion changes only the bundle refs and keeps the role’s configured fields', t => {
+  const { store, skills } = fresh(t);
+  saveConfiguration(store, 'repo-1', {
+    expected_revision: roleConfiguration(store, 'repo-1').revision,
+    roles: [{
+      role_id: 'reviewer',
+      enabled: false,
+      name: 'Custom Reviewer',
+      responsibility: 'Custom responsibility',
+      persona_prompt: 'Custom persona.',
+      budget_policy_ref: { id: 'bounded', max_turns: 12 },
+    }],
+  }, 'admin');
+
+  const cohort = createCohort(store, skills[0]);
+  seedArm(store, cohort, 'control', 40, 20);
+  seedArm(store, cohort, 'candidate', 40, 8);
+  const decision = decideAndRecordEvalCanary(store, cohort.id, {}, 'admin');
+  assert.equal(decision.decision, 'promote');
+
+  const before = roleConfiguration(store, 'repo-1').roles.find(role => role.role_id === 'reviewer');
+  assert.equal(before.enabled, false);
+  assert.equal(before.name, 'Custom Reviewer');
+
+  applyEvalCanaryDecision(store, decision.id, 'admin');
+
+  const after = roleConfiguration(store, 'repo-1').roles.find(role => role.role_id === 'reviewer');
+  assert.equal(after.enabled, false);
+  assert.equal(after.name, 'Custom Reviewer');
+  assert.equal(after.responsibility, 'Custom responsibility');
+  assert.equal(after.persona_prompt, 'Custom persona.');
+  assert.equal(after.budget_policy_ref.id, 'bounded');
+  assert.equal(after.budget_policy_ref.max_turns, 12);
+  assert.match(after.skill_bundle_refs[0].id, /^canary-/);
 });
 
 test('a regression stops new enrolment but leaves in-flight work on its arm and changes no configuration', t => {

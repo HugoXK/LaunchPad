@@ -439,9 +439,24 @@ function bindCanaryVersion(store: Store, cohort: EvalCohortView, version: number
     });
   }
 
+  // A supplied role is authoritative in `normalizeConfiguration`, so echo every editable field of the
+  // current definition. Only the bundle refs change; persona, budget and enabled state must survive.
   const saved = saveConfiguration(store, cohort.repository_id, {
     expected_revision: config.revision,
-    roles: [{ role_id: cohort.role, skill_bundle_refs: originals.map(ref => clones.has(ref.id) ? { id: clones.get(ref.id)! } : ref) }],
+    roles: [{
+      role_id: role!.role_id,
+      enabled: role!.enabled,
+      name: role!.name,
+      responsibility: role!.responsibility,
+      persona_prompt: role!.persona_prompt,
+      ...(role!.model_profile_ref ? { model_profile_ref: role!.model_profile_ref } : {}),
+      harness_ref: role!.harness_ref,
+      permissions: role!.permissions,
+      environment_profile_ref: role!.environment_profile_ref,
+      budget_policy_ref: role!.budget_policy_ref,
+      output_schema_ref: role!.output_schema_ref,
+      skill_bundle_refs: originals.map(ref => clones.has(ref.id) ? { id: clones.get(ref.id)! } : ref),
+    }],
     skills,
   }, actor);
   const after = boundLibraryVersions(saved, cohort.role, cohort.skill_id);
