@@ -221,6 +221,33 @@ test('repeated identical evidence is recorded once', t => {
   assert.equal(listEvalCanaryDecisions(store, cohort.id).total, 1);
 });
 
+test('a stale promote cannot reverse a newer rollback verdict', t => {
+  const { store, skills } = fresh(t);
+  const cohort = createCohort(store, skills[0]);
+  seedArm(store, cohort, 'control', 40, 20);
+  seedArm(store, cohort, 'candidate', 40, 8);
+
+  const promote = decideAndRecordEvalCanary(store, cohort.id, {}, 'admin');
+  assert.equal(promote.decision, 'promote');
+
+  seedArm(store, cohort, 'candidate', 10, 0, 10);
+  const rollback = decideAndRecordEvalCanary(store, cohort.id, {}, 'admin');
+  assert.equal(rollback.decision, 'rollback');
+  assert.ok(rollback.reasons.includes('failure_regression'));
+
+  assert.throws(
+    () => applyEvalCanaryDecision(store, promote.id, 'admin'),
+    /eval_canary_stale_decision/,
+  );
+  assert.equal(getEvalCohort(store, cohort.id).status, 'active');
+  const before = roleConfiguration(store, 'repo-1');
+  assert.equal(before.roles.find(role => role.role_id === 'reviewer').skill_bundle_refs[0].id, 'bundle-1');
+
+  const applied = applyEvalCanaryDecision(store, rollback.id, 'admin');
+  assert.equal(applied.applied_action, 'cohort_stopped');
+  assert.equal(getEvalCohort(store, cohort.id).status, 'stopped');
+});
+
 test('a hold verdict cannot be applied', t => {
   const { store, skills } = fresh(t);
   const cohort = createCohort(store, skills[0]);

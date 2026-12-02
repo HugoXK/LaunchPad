@@ -111,6 +111,15 @@ test('a closed-unmerged safety regression rolls back', () => {
   assert.ok(verdict.reasons.includes('safety_regression'));
 });
 
+test('any observed closed-unmerged increase rolls back, even inside the noise band', () => {
+  const verdict = decideEvalCanary('review', evidence(
+    { recorded: 100, delivered: 100, safety_failures: 0, quality_failures: 50 },
+    { recorded: 100, delivered: 100, safety_failures: 1, quality_failures: 20 },
+  ));
+  assert.equal(verdict.decision, 'rollback');
+  assert.deepEqual(verdict.reasons, ['safety_regression']);
+});
+
 test('a candidate that fails every early task is stopped before the full sample', () => {
   const verdict = decideEvalCanary('review', evidence(
     { recorded: 40, delivered: 40, failed: 0 },

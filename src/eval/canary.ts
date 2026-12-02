@@ -220,7 +220,7 @@ export function decideEvalCanary(
   const reasons: string[] = [];
   if (candidateFailure - controlFailure > (policy.max_failure_increase as number)) reasons.push('failure_regression');
   if (controlDelivery - candidateDelivery > (policy.max_delivery_drop as number)) reasons.push('delivery_regression');
-  if (candidateSafety - controlSafety > (policy.noise_band as number)) reasons.push('safety_regression');
+  if (candidateSafety > controlSafety) reasons.push('safety_regression');
   for (const [code, count] of Object.entries(candidate.errors)) {
     if (count >= (policy.min_new_error_count as number) && !(control.errors[code] ?? 0)) reasons.push('new_error_code:' + code);
   }
@@ -296,7 +296,7 @@ export function decideAndRecordEvalCanary(
   const policy = evalCanaryPolicy(input);
   const verdict = decideEvalCanary(cohort.work, evalCanaryEvidence(store, cohortId), policy);
   const hash = evidenceHash(verdict, policy);
-  const latest = store.get('SELECT * FROM eval_canary_decisions WHERE cohort_id=? ORDER BY created_at DESC, id DESC LIMIT 1', cohortId);
+  const latest = store.get('SELECT * FROM eval_canary_decisions WHERE cohort_id=? ORDER BY rowid DESC LIMIT 1', cohortId);
   if (latest && String(latest.evidence_hash) === hash && String(latest.decision) === verdict.decision) {
     return toEvalCanaryDecisionView(latest);
   }
@@ -466,8 +466,17 @@ export function applyEvalCanaryDecision(store: Store, decisionId: string, actor:
       fail(409, 'eval_canary_not_actionable', 'id', { decision: decision.decision });
     }
     const cohort = getEvalCohort(store, decision.cohort_id);
+    // Applying a decision that a later scan already superseded would reverse a newer safety verdict.
+    const latest = store.get(
+      'SELECT id FROM eval_canary_decisions WHERE cohort_id=? ORDER BY rowid DESC LIMIT 1',
+      decision.cohort_id,
+    );
+    if (!latest || String(latest.id) !== decisionId) {
+      fail(409, 'eval_canary_stale_decision', 'id', { latest: latest ? String(latest.id) : null });
+    }
     const now = nowIso();
     if (decision.decision === 'promote') {
+      if (cohort.status === 'stopped') fail(409, 'eval_canary_cohort_stopped', 'id', { cohort: cohort.id });
       const rebound = bindCanaryVersion(store, cohort, cohort.candidate_version, actor);
       if (cohort.status !== 'stopped') setEvalCohortStatus(store, cohort.id, 'stopped', actor, 'canary_promoted');
       store.run(
@@ -511,7 +520,7 @@ export function sweepEvalCanaries(
   for (const cohort of cohorts) {
     // Reuse the policy the operator last judged this cohort with, so a manual verdict and the unattended
     // sweeper never disagree about the same evidence.
-    const latest = store.get('SELECT policy FROM eval_canary_decisions WHERE cohort_id=? ORDER BY created_at DESC, id DESC LIMIT 1', cohort.id);
+    const latest = store.get('SELECT policy FROM eval_canary_decisions WHERE cohort_id=? ORDER BY rowid DESC LIMIT 1', cohort.id);
     const policy = latest ? parseJson(latest.policy) as EvalCanaryPolicy : {};
     let decision = decideAndRecordEvalCanary(store, cohort.id, policy, actor);
     if (decision.decision === 'promote' && !decision.applied_at) promotionsRecorded += 1;
