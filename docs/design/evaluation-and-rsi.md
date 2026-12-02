@@ -170,7 +170,7 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `POST /api/eval/cohorts/:id/pause` | 暂停新任务入组 |
 | `POST /api/eval/cohorts/:id/stop` | 永久停止新任务入组 |
 | `GET /api/eval/cohorts/:id/assignments?arm=` | 列出任务分组 |
-| `GET /api/eval/cohorts/:id/report` | 按 arm 汇总结果、错误与信号均值 |
+| `GET /api/eval/cohorts/:id/report` | 按 arm 汇总结果、交付率/失败率、错误与信号均值 |
 
 
 ## 经验账本与工件归因
@@ -245,7 +245,7 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 ### 结果汇总
 
-`evalCohortReport` 以 assignment 为左表连接 `eval_experiences`，按 arm 输出：入组数、已记录数、结果分布、错误码分布，以及 finding 数、人类评论/评审数、review 后 head 移动次数等信号的均值（缺失值不按 0 计）。它只呈现观测，不给出裁决；阈值仍由门禁负责。
+`evalCohortReport` 以 assignment 为左表连接 `eval_experiences`，按 arm 输出：入组数、已记录数、结果分布、交付率与失败率、错误码分布，以及 finding 数、人类评论/评审数、review 后 head 移动次数等信号的均值（缺失值不按 0 计）。它只呈现观测，不给出裁决；阈值仍由门禁负责。
 
 ## 与 CO-RSI 的对应关系
 

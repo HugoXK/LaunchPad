@@ -180,6 +180,11 @@ test('the report compares observed outcomes and review signals per arm', t => {
   const failed = (report.control.outcomes.failed ?? 0) + (report.candidate.outcomes.failed ?? 0);
   assert.equal(failed, 1);
   assert.ok(report.control.assignments === 0 || report.control.metrics.findings.n === report.control.recorded);
+  const controlRecorded = report.control.recorded, candidateRecorded = report.candidate.recorded;
+  assert.equal(report.control.failure_rate, controlRecorded ? (report.control.outcomes.failed ?? 0) / controlRecorded : 0);
+  assert.equal(report.candidate.failure_rate, candidateRecorded ? (report.candidate.outcomes.failed ?? 0) / candidateRecorded : 0);
+  assert.equal(report.control.delivery_rate, controlRecorded ? ((report.control.outcomes.delivered ?? 0) + (report.control.outcomes.pr_opened ?? 0)) / controlRecorded : 0);
+  assert.equal(report.candidate.delivery_rate, candidateRecorded ? ((report.candidate.outcomes.delivered ?? 0) + (report.candidate.outcomes.pr_opened ?? 0)) / candidateRecorded : 0);
 
   const assignments = listEvalCohortAssignments(store, created.id, {});
   assert.equal(assignments.total, 4);

@@ -62,6 +62,10 @@ export interface EvalCohortArmReport {
   recorded: number;
   outcomes: Record<string, number>;
   errors: Record<string, number>;
+  /** Share of recorded episodes that delivered or opened a pull request. */
+  delivery_rate: number;
+  /** Share of recorded episodes that failed. */
+  failure_rate: number;
   metrics: Record<string, EvalCohortMetric>;
 }
 
@@ -437,7 +441,7 @@ export function listEvalCohortAssignments(
 function emptyArm(arm: EvalCohortArm): EvalCohortArmReport {
   const metrics: Record<string, EvalCohortMetric> = {};
   for (const key of COHORT_METRICS) metrics[String(key)] = { n: 0, mean: 0 };
-  return { arm, assignments: 0, recorded: 0, outcomes: {}, errors: {}, metrics };
+  return { arm, assignments: 0, recorded: 0, outcomes: {}, errors: {}, delivery_rate: 0, failure_rate: 0, metrics };
 }
 
 function mean(map: Map<string, { sum: number; n: number }>, key: string): EvalCohortMetric {
@@ -483,6 +487,12 @@ export function evalCohortReport(store: Store, cohortId: string): EvalCohortRepo
   }
   for (const arm of ['control', 'candidate'] as const) {
     for (const key of COHORT_METRICS) arms[arm].metrics[String(key)] = mean(sums[arm], String(key));
+    const report = arms[arm];
+    if (report.recorded) {
+      const delivered = (report.outcomes.delivered ?? 0) + (report.outcomes.pr_opened ?? 0);
+      report.delivery_rate = delivered / report.recorded;
+      report.failure_rate = (report.outcomes.failed ?? 0) / report.recorded;
+    }
   }
   return { cohort, control: arms.control, candidate: arms.candidate, unrecorded };
 }
