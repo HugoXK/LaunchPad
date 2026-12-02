@@ -132,10 +132,14 @@ export function evalTags(value: unknown): string[] {
   return [...seen];
 }
 
-/** Stable identity for deduplication: an explicit source reference, else the prompt content. */
-export function evalTaskKey(prompt: string, sourceRef: string | null | undefined): string {
-  if (typeof sourceRef === 'string' && sourceRef) return 'ref:' + sourceRef;
-  return 'prompt:' + createHash('sha256').update(prompt).digest('hex');
+/**
+ * Stable identity for deduplication. Always keyed on the prompt itself, never on the source reference:
+ * the same prompt imported from history and typed by hand must collide inside one set, otherwise the same
+ * question could be filed in both `validation` and `test` and leak the answer between splits. `source_ref`
+ * stays on the row for provenance only.
+ */
+export function evalTaskKey(prompt: string): string {
+  return 'prompt:' + createHash('sha256').update(prompt.trim().replace(/\r\n/g, '\n')).digest('hex');
 }
 
 function parseJsonColumn(value: unknown): Json {

@@ -10,10 +10,11 @@ import {
   toEvalTaskSummary,
 } from '../../../../dist/eval/storage.js';
 
-test('evalTaskKey is stable and separates prompts', () => {
+test('evalTaskKey is stable, trims, and separates prompts', () => {
   assert.equal(evalTaskKey('fix the build'), evalTaskKey('fix the build'));
+  assert.equal(evalTaskKey('  fix the build  '), evalTaskKey('fix the build'));
+  assert.equal(evalTaskKey('line one\r\nline two'), evalTaskKey('line one\nline two'));
   assert.notEqual(evalTaskKey('fix the build'), evalTaskKey('fix the test'));
-  assert.equal(evalTaskKey('anything', 'tasks:123'), 'ref:tasks:123');
 });
 
 test('parseEvalSplit only accepts declared splits', () => {

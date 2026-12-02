@@ -14,6 +14,7 @@ import {
   listEvalSets,
   listEvalTasks,
   retireEvalTask,
+  updateEvalTask,
 } from '../../../../dist/eval/service.js';
 
 function database(t) {
@@ -121,4 +122,71 @@ test('imports a completed task as one human-verified benchmark item', t => {
     () => importEvalTaskFromHistory(store, { set_id: set.id, split: 'test', task_id: 'task-1', expected: {} }, 'admin'),
     /eval_task_exists/,
   );
+});
+
+test('an imported task can be completed and corrected after import', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const repositoryId = seedRepository(store);
+  const set = createEvalSet(store, { repository_id: repositoryId, name: 'Bank' }, 'admin');
+  store.run('INSERT INTO tasks(id,repository_id,kind,status,summary) VALUES(?,?,?,?,?)',
+    'task-1', repositoryId, 'task.request', 'completed', 'Fix the failing build');
+
+  const imported = importEvalTaskFromHistory(store, { set_id: set.id, split: 'validation', task_id: 'task-1' }, 'admin');
+  assert.deepEqual(imported.expected, {});
+
+  const updated = updateEvalTask(store, imported.id, {
+    expected: { tests: ['npm run check'] },
+    title: 'Fix build (verified)',
+    tags: ['ci'],
+  }, 'admin');
+  assert.deepEqual(updated.expected, { tests: ['npm run check'] });
+  assert.equal(updated.title, 'Fix build (verified)');
+  assert.deepEqual(updated.tags, ['ci']);
+  assert.deepEqual(getEvalTask(store, imported.id).expected, { tests: ['npm run check'] });
+  assert.equal('expected' in listEvalTasks(store, set.id).tasks[0], false);
+});
+
+test('editing a prompt cannot smuggle the same question into another split', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const repositoryId = seedRepository(store);
+  const set = createEvalSet(store, { repository_id: repositoryId, name: 'Bank' }, 'admin');
+  const validation = createEvalTask(store, set.id, { split: 'validation', title: 'A', prompt: 'same prompt' }, 'admin');
+  const test = createEvalTask(store, set.id, { split: 'test', title: 'B', prompt: 'other prompt' }, 'admin');
+
+  assert.throws(() => updateEvalTask(store, test.id, { prompt: 'same prompt' }, 'admin'), /eval_task_exists/);
+  assert.equal(getEvalTask(store, test.id).prompt, 'other prompt');
+  assert.equal(updateEvalTask(store, validation.id, { prompt: 'refined prompt' }, 'admin').prompt, 'refined prompt');
+});
+
+test('the same prompt from history and from hand entry is one identity', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const repositoryId = seedRepository(store);
+  const set = createEvalSet(store, { repository_id: repositoryId, name: 'Bank' }, 'admin');
+  store.run('INSERT INTO tasks(id,repository_id,kind,status,summary) VALUES(?,?,?,?,?)',
+    'task-1', repositoryId, 'task.request', 'completed', 'Fix the failing build');
+  store.run('INSERT INTO tasks(id,repository_id,kind,status,summary) VALUES(?,?,?,?,?)',
+    'task-2', repositoryId, 'task.request', 'completed', 'Fix the failing build');
+
+  importEvalTaskFromHistory(store, { set_id: set.id, split: 'validation', task_id: 'task-1', prompt: 'same prompt' }, 'admin');
+  assert.throws(
+    () => importEvalTaskFromHistory(store, { set_id: set.id, split: 'test', task_id: 'task-2', prompt: 'same prompt' }, 'admin'),
+    /eval_task_exists/,
+  );
+  assert.throws(
+    () => createEvalTask(store, set.id, { split: 'test', title: 'Manual', prompt: 'same prompt' }, 'admin'),
+    /eval_task_exists/,
+  );
+});
+
+test('a retired task cannot be edited back into the bank', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const repositoryId = seedRepository(store);
+  const set = createEvalSet(store, { repository_id: repositoryId, name: 'Bank' }, 'admin');
+  const task = createEvalTask(store, set.id, { split: 'train', title: 'A', prompt: 'p' }, 'admin');
+  retireEvalTask(store, task.id, 'admin');
+  assert.throws(() => updateEvalTask(store, task.id, { expected: { ok: true } }, 'admin'), /eval_task_retired/);
 });

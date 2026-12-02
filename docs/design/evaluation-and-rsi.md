@@ -27,7 +27,7 @@
 | `validation` | 晋升门禁 | 比较父版本与候选，决定是否晋升 |
 | `test` | 最终复核 | 不向候选反馈 |
 
-`task_key` 由显式 `source_ref`（如 `tasks:<id>`）或题面哈希生成，并在 set 内唯一。因此同一道题不可能同时出现在 validation 与 test，避免答案经训练切分泄漏到测试切分。
+`task_key` 始终由规范化题面（去首尾空白、统一换行）的哈希生成，`source_ref` 只做来源溯源，不参与唯一性。因此同一题面无论是手工录入、从历史任务导入还是来自不同任务，都只能占一个切分，避免答案经训练切分泄漏到测试切分。
 
 ## 来源
 
@@ -51,6 +51,7 @@
 | `GET /api/eval/sets/:id/tasks?split=&status=` | 列出题目（不含 `expected`） |
 | `POST /api/eval/sets/:id/tasks` | 新建题目 |
 | `POST /api/eval/tasks/import` | 从 `tasks` 导入一条题目 |
+| `PATCH /api/eval/tasks/:id` | 修订题面、标题、上下文、标签与 `expected`；题面变化会重算 `task_key`，切分不可改 |
 | `GET /api/eval/tasks/:id` | 读取题目详情（含 `expected`） |
 | `POST /api/eval/tasks/:id/retire` | 退役题目（保留历史，不再计入活跃题数） |
 

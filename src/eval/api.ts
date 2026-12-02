@@ -10,6 +10,7 @@ import {
   listEvalSets,
   listEvalTasks,
   retireEvalTask,
+  updateEvalTask,
 } from './service.js';
 import { EVAL_SPLITS, EVAL_TASK_STATUSES, type EvalSplit, type EvalTaskStatus } from './storage.js';
 
@@ -94,8 +95,9 @@ export function evalApi(store: Store, user: Actor, method: string, url: URL, inp
 
   const task = taskRoute.exec(path);
   if (task) {
-    if (method !== 'GET') return fail(405, 'method_not_allowed');
-    return getEvalTask(store, task[1]!) as unknown as Json;
+    if (method === 'GET') return getEvalTask(store, task[1]!) as unknown as Json;
+    if (method === 'PATCH') return updateEvalTask(store, task[1]!, input as Record<string, unknown>, user.id) as unknown as Json;
+    return fail(405, 'method_not_allowed');
   }
 
   return fail(404, 'not_found');

@@ -82,7 +82,7 @@ function insertTask(
   actor: string,
 ): string {
   const id = randomId();
-  const key = evalTaskKey(input.prompt, input.sourceRef);
+  const key = evalTaskKey(input.prompt);
   if (store.get('SELECT 1 FROM eval_tasks WHERE set_id=? AND task_key=?', set.id, key)) fail(409, 'eval_task_exists', 'prompt');
   store.run(
     `INSERT INTO eval_tasks(id,set_id,repository_id,split,task_key,title,prompt,context,expected,source,source_ref,tags,status,created_at,created_by)
@@ -158,6 +158,53 @@ export function retireEvalTask(store: Store, id: string, actor: string): EvalTas
     });
   }
   return toEvalTaskSummary(store.get('SELECT * FROM eval_tasks WHERE id=?', id)!);
+}
+
+/**
+ * Edits the benchmark-private parts of a task. Imported history copies only what happened, so this is the
+ * one path that lets a human complete or correct `expected`. The split is fixed: moving a task between
+ * splits would leak a validation prompt into the test set. A changed prompt recomputes the content key so
+ * the set-wide one-prompt-one-split invariant still holds.
+ */
+export function updateEvalTask(
+  store: Store,
+  id: string,
+  input: { title?: unknown; prompt?: unknown; context?: unknown; expected?: unknown; tags?: unknown },
+  actor: string,
+): EvalTaskDetail {
+  const row = store.get('SELECT * FROM eval_tasks WHERE id=?', id);
+  if (!row) fail(404, 'eval_task_not_found', 'id');
+  if (String(row!.status) !== 'active') fail(409, 'eval_task_retired', 'id');
+  const title = input.title === undefined ? String(row!.title) : evalText(input.title, 'title', EVAL_TASK_TITLE_MAX);
+  const prompt = input.prompt === undefined ? String(row!.prompt) : evalText(input.prompt, 'prompt', EVAL_TASK_PROMPT_MAX);
+  const context = input.context === undefined
+    ? parseStoredJson(String(row!.context ?? '{}'))
+    : evalJsonObject(input.context, 'context', EVAL_TASK_CONTEXT_MAX_BYTES);
+  const expected = input.expected === undefined
+    ? parseStoredJson(String(row!.expected ?? '{}'))
+    : evalJsonObject(input.expected, 'expected', EVAL_TASK_EXPECTED_MAX_BYTES);
+  const tags = input.tags === undefined ? JSON.parse(String(row!.tags ?? '[]')) as string[] : evalTags(input.tags);
+  const key = evalTaskKey(prompt);
+  if (key !== String(row!.task_key) && store.get('SELECT 1 FROM eval_tasks WHERE set_id=? AND task_key=? AND id<>?', String(row!.set_id), key, id)) {
+    fail(409, 'eval_task_exists', 'prompt');
+  }
+  store.transaction(() => {
+    store.run(
+      'UPDATE eval_tasks SET task_key=?,title=?,prompt=?,context=?,expected=?,tags=? WHERE id=?',
+      key, title, prompt, JSON.stringify(context), JSON.stringify(expected), JSON.stringify(tags), id,
+    );
+    store.audit(actor, 'eval.task_updated', id, String(row!.repository_id));
+  });
+  return getEvalTask(store, id);
+}
+
+function parseStoredJson(value: string): Json {
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
