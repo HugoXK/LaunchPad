@@ -3,6 +3,7 @@ import type { Row, Store } from '../storage/database.js';
 import { fail, fields, HttpError, randomId } from '../core/security.js';
 import { registeredRedactor } from '../core/redaction.js';
 import { requestModel, type AgentModel } from '../agent/gateway.js';
+import { TaskError } from '../agent/common.js';
 import { openModel, selectedModel, visibleModel } from '../agent/model.js';
 import { SKILL_MAX_FILE_BYTES, SKILL_MAX_TOTAL_BYTES, updateConsoleSkill } from '../roles/skill-library.js';
 import { createEvalCohort, type EvalCohortView } from './cohort.js';
@@ -12,7 +13,7 @@ import type { EvalAuthoringStatus, EvalExperienceWork } from './storage.js';
 const nowIso = () => new Date().toISOString();
 
 /** A skill larger than this is not sent to a model: the authoring contract is a rewrite, not a bulk migration. */
-export const EVAL_AUTHOR_MAX_INPUT_BYTES = 256 * 1024;
+export const EVAL_AUTHOR_MAX_INPUT_BYTES = 48 * 1024;
 export const EVAL_AUTHOR_RATIONALE_MAX = 4_000;
 export const EVAL_AUTHOR_INSTRUCTIONS_MAX = 2_000;
 
@@ -29,6 +30,8 @@ export interface EvalAuthoredFile {
 export interface EvalAuthorProposal {
   rationale: string;
   files: EvalAuthoredFile[];
+  /** False when every file matches the parent byte for byte; an unchanged rewrite is a no-op, not a failure. */
+  changed: boolean;
 }
 
 export interface EvalAuthoringRunView {
@@ -227,8 +230,8 @@ export function parseEvalAuthorOutput(raw: string, allowed: EvalAuthoredFile[]):
   files.sort((a, b) => allowed.findIndex(file => file.path === a.path) - allowed.findIndex(file => file.path === b.path));
   const totalBytes = files.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0);
   if (totalBytes > SKILL_MAX_TOTAL_BYTES) fail(422, 'eval_author_total_too_large');
-  if (files.every(file => file.content === byPath.get(file.path))) fail(409, 'eval_author_no_change');
-  return { rationale: parsed.rationale.trim(), files };
+  const changed = files.some(file => file.content !== byPath.get(file.path));
+  return { rationale: parsed.rationale.trim(), files, changed };
 }
 
 /**
@@ -261,6 +264,7 @@ async function completeEvalAuthor(
     },
     requestId: randomId(),
     maxOutputTokens: 16_000,
+    persistSnapshots: false,
     guard: async () => {},
   });
   const content = value?.choices?.[0]?.message?.content;
@@ -314,6 +318,7 @@ function fileSummaries(files: EvalAuthoredFile[]): { path: string; sha256: strin
 
 function errorCode(error: unknown): string {
   if (error instanceof HttpError) return error.code;
+  if (error instanceof TaskError) return error.code;
   return 'eval_author_failed';
 }
 
@@ -396,6 +401,17 @@ export async function authorEvalCandidate(
   } catch (error) {
     markFailed(errorCode(error));
     throw error;
+  }
+
+  if (!proposal.changed) {
+    store.run(
+      "UPDATE eval_authoring_runs SET status='no_change',rationale=?,files=? WHERE id=? AND status='running'",
+      proposal.rationale, JSON.stringify(fileSummaries(proposal.files)), runId,
+    );
+    return {
+      run: toEvalAuthoringRunView(store.get('SELECT * FROM eval_authoring_runs WHERE id=?', runId)!),
+      cohort: null,
+    };
   }
 
   let updated: { cohort: EvalCohortView | null };

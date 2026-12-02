@@ -71,9 +71,11 @@ test('a duplicate path is rejected', () => {
   assert.throws(() => parseEvalAuthorOutput(JSON.stringify(duplicate), allowed), /eval_author_paths_changed|eval_author_duplicate_path/);
 });
 
-test('a no-op rewrite is rejected', () => {
+test('a no-op rewrite is reported as unchanged', () => {
   const same = { rationale: 'No real change.', files: allowed };
-  assert.throws(() => parseEvalAuthorOutput(JSON.stringify(same), allowed), /eval_author_no_change/);
+  const parsed = parseEvalAuthorOutput(JSON.stringify(same), allowed);
+  assert.equal(parsed.changed, false);
+  assert.deepEqual(parsed.files, allowed);
 });
 
 test('NUL bytes, oversized files and unknown fields are rejected', () => {

@@ -52,6 +52,8 @@ export interface ModelRequest {
   requestId: string;
   guard?: () => Promise<void>;
   maxOutputTokens?: number;
+  /** Evaluation authoring opts out: the request and completion stay out of the ledger by contract. */
+  persistSnapshots?: boolean;
   onToken?: (delta?: ModelDelta) => Promise<void>;
   onFinish?: (reason: string) => Promise<void>;
   executionSignal?: AbortSignal;
@@ -111,12 +113,16 @@ export async function requestModel(input: ModelRequest): Promise<{ value: any; s
   // Bodies go to the trajectory file of the run (or conversation turn, or dispatch): a request as the messages added
   // since the previous one. The row keeps refs. Without a file to put them in, the row keeps snapshots as before.
   const scope=store.trajectories.scopeOf(task);
+  const persistSnapshots = input.persistSnapshots !== false;
   const snapshot=(value:unknown,part:string)=>task.conversation_id?store.secrets.seal({snapshot:traceSnapshot(value)},'conversation-model-'+part+':'+requestLog):traceSnapshot(value);
   const recordRequest=(value:Record<string,any>)=>{
+    // Evaluation authoring opts out: keep the request auditable by row id but never persist its body.
+    if(!persistSnapshots)return store.run('UPDATE model_requests SET run_id=? WHERE id=?',task.trace_run_id??null,requestLog);
     if(scope)store.run('UPDATE model_requests SET run_id=?,request_ref=? WHERE id=?',task.trace_run_id??null,store.trajectories.appendModelRequest(scope,requestLog,value),requestLog);
     else store.run('UPDATE model_requests SET run_id=?,request_snapshot=? WHERE id=?',task.trace_run_id??null,snapshot(value,'request'),requestLog);
   };
   const respond=(value:unknown)=>{
+    if(!persistSnapshots)return;
     if(scope)store.run('UPDATE model_requests SET response_ref=? WHERE id=?',store.trajectories.appendModelResponse(scope,requestLog,value),requestLog);
     else store.run('UPDATE model_requests SET response_snapshot=? WHERE id=?',snapshot(value,'response'),requestLog);
   };

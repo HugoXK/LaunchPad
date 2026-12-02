@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixtureStore } from '../../../fixtures/database-fixture.mjs';
 import { createConsoleSkill } from '../../../../dist/roles/skill-library.js';
+import { TaskError } from '../../../../dist/agent/common.js';
+import { deleteProjectRecords } from '../../../../dist/projects/removal.js';
 import { roleConfiguration } from '../../../../dist/roles/definition.js';
 import { getEvalCohort } from '../../../../dist/eval/cohort.js';
 import {
@@ -154,15 +156,18 @@ test('an out-of-contract rewrite fails the run and leaves the skill untouched', 
   assert.equal(run.candidate_version, null);
 });
 
-test('a no-op rewrite is recorded as no_change', async t => {
+test('a no-op rewrite is recorded as no_change without a version', async t => {
   const { store, skill } = fresh(t);
   const files = JSON.parse(store.get('SELECT files FROM skill_versions WHERE skill_id=? AND version=1', skill.id).files)
     .map(file => ({ path: file.path, content: file.content }));
-  await assert.rejects(() => authorEvalCandidate(store, input(skill), 'admin', {
+  const result = await authorEvalCandidate(store, input(skill), 'admin', {
     complete: async () => JSON.stringify({ rationale: 'No change.', files }),
-  }), /eval_author_no_change/);
+  });
+  assert.equal(result.run.status, 'no_change');
+  assert.equal(result.run.candidate_version, null);
+  assert.equal(result.cohort, null);
   assert.equal(store.get('SELECT latest_version FROM skills WHERE id=?', skill.id).latest_version, 1);
-  assert.equal(listEvalAuthoringRuns(store, { repositoryId: 'repo-1' }).runs[0].error_code, 'eval_author_no_change');
+  assert.equal(listEvalAuthoringRuns(store, { repositoryId: 'repo-1' }).runs[0].status, 'no_change');
 });
 
 test('a model failure is recorded without a version', async t => {
@@ -174,6 +179,44 @@ test('a model failure is recorded without a version', async t => {
   assert.equal(run.status, 'failed');
   assert.equal(run.error_code, 'eval_author_failed');
   assert.equal(store.get('SELECT latest_version FROM skills WHERE id=?', skill.id).latest_version, 1);
+});
+
+test('a task error keeps its own code in the run record', async t => {
+  const { store, skill } = fresh(t);
+  await assert.rejects(() => authorEvalCandidate(store, input(skill), 'admin', {
+    complete: async () => { throw new TaskError('model_authentication_failed'); },
+  }), /model_authentication_failed/);
+  const run = listEvalAuthoringRuns(store, { repositoryId: 'repo-1' }).runs[0];
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error_code, 'model_authentication_failed');
+});
+
+test('a skill too large to rewrite is rejected before any model call', async t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  const skill = createConsoleSkill(store, 'repo-1', {
+    slug: 'big-skill',
+    files: [{ path: 'SKILL.md', content: skillMd('x'.repeat(49 * 1024)) }],
+  }, 'admin').skill;
+  seedRoles(store, skill);
+  seedReviewEpisode(store);
+  let calls = 0;
+  await assert.rejects(() => authorEvalCandidate(store, input(skill), 'admin', {
+    complete: async () => { calls += 1; return answer(); },
+  }), /eval_author_skill_too_large/);
+  assert.equal(calls, 0);
+  assert.equal(store.get('SELECT latest_version FROM skills WHERE id=?', skill.id).latest_version, 1);
+});
+
+test('deleting a repository removes its authoring runs', async t => {
+  const { store, skill } = fresh(t);
+  await authorEvalCandidate(store, input(skill), 'admin', {
+    complete: async () => answer(),
+  });
+  assert.equal(store.get('SELECT count(*) n FROM eval_authoring_runs').n, 1);
+  deleteProjectRecords(store, 'repo-1');
+  assert.equal(store.get('SELECT count(*) n FROM eval_authoring_runs').n, 0);
 });
 
 test('a cohort rejection rolls the new version back with the run', async t => {

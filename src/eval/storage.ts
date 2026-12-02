@@ -339,8 +339,8 @@ export function evalStorage(store: Store): void {
     CREATE INDEX IF NOT EXISTS eval_canary_decisions_cohort ON eval_canary_decisions(cohort_id, created_at);
     CREATE TABLE IF NOT EXISTS eval_authoring_runs(
       id TEXT PRIMARY KEY,
-      repository_id TEXT NOT NULL,
-      skill_id TEXT NOT NULL,
+      repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+      skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
       work TEXT NOT NULL,
       role TEXT NOT NULL,
       signature TEXT,
@@ -354,7 +354,7 @@ export function evalStorage(store: Store): void {
       rationale TEXT,
       files TEXT NOT NULL DEFAULT '[]',
       error_code TEXT,
-      cohort_id TEXT,
+      cohort_id TEXT REFERENCES eval_cohorts(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL,
       created_by TEXT
     );
