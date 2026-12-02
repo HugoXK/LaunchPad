@@ -263,17 +263,19 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `development_no_pull_request` | 开发任务已交付，但没有关联 PR |
 | `development_pr_closed_unmerged` | bot PR 关闭且未合并（仅在被观测到时） |
 
-合并/关闭类规则要求 `subject_merge_known` 或 `merged_known` 为真；状态未知时绝不当作“未合并”。
+合并/关闭类规则要求 `subject_merge_known` 或 `merged_known` 为真；状态未知时绝不当作“未合并”。Development 任务先按自身 subject 解析 PR（`target.type='pr'`、`bot_pr.number`、`object_number`），因此修订已有 bot PR 的后续任务不会被误判为“没有 PR”。
 
 ### 聚类与归因
 
-簇的键是 `work:role:signature`。每个簇记录：
+簇的键是 `work:role:signature`；没有角色时用 `unknown` 作为显示与过滤共用的哨兵，`role=unknown` 精确匹配 `role IS NULL`，空 `role` 直接返回 `eval_invalid_role`，不会静默放宽为全量。每个簇记录：
 
 - 发生次数、涉及仓库数、首次/最近时间；
 - 错误码分布；
 - **arm 分布**：连接 `eval_cohort_assignments`，区分 control / candidate / 未入组，直接回答“候选版本是否让这类失败变多”；
 - 主要技能版本与模型；
 - 最多 5 个示例经验引用（任务、对象、head、结果）。
+
+时间窗口和首次/最近时间使用**任务结束时间**（`ended_at`，缺失时回退 `started_at`，再回退 `recorded_at`），而不是账本重写时间 `recorded_at`；重放或补录旧任务不会把旧 episode 伪装成新数据。
 
 查询支持按仓库、工作类型、角色、时间过滤，以及 `min_count`（最少发生次数）、`limit` 和 `scan_limit`（单次扫描上限）。结果显式返回 `scanned`、`failures` 和 `truncated`，避免把“截断后的空结果”误读成“没有失败”。
 

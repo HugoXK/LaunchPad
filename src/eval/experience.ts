@@ -358,7 +358,11 @@ function developmentSignals(store: Store, task: Row): EvalExperienceSignals {
   let prState: string | null = null;
   let merged = false;
   let mergedKnown = false;
-  if (store.hasTable('bot_pull_requests')) {
+  // A revision task points at an existing PR instead of owning it through source_task_id. Resolve the
+  // subject first so "no pull request" only fires when the task really has no PR.
+  const subject = resolveSubject(task);
+  if (subject.kind === 'pull_request' && subject.number != null) prNumber = subject.number;
+  if (prNumber == null && store.hasTable('bot_pull_requests')) {
     const owned = store.get('SELECT number FROM bot_pull_requests WHERE repository_id=? AND source_task_id=? ORDER BY number DESC LIMIT 1', repositoryId, taskId);
     if (owned?.number != null) prNumber = Number(owned.number);
   }

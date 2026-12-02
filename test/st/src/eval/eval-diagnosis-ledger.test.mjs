@@ -137,3 +137,64 @@ test('filters, thresholds and scan limits stay explicit', t => {
   assert.equal(limited.truncated, true);
   assert.equal(limited.scanned, 2);
 });
+
+test('role=unknown selects the missing-role cluster and an empty role is rejected', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seed(store);
+  seedTask(store, 'task-1');
+  store.run("DELETE FROM task_runs WHERE task_id='task-1'");
+  seedReviewResult(store, 'task-1', 1);
+  recordEvalExperience(store, 'task-1');
+
+  const report = diagnoseEvalExperiences(store, { repositoryId: 'repo-1', role: 'unknown' });
+  assert.equal(report.clusters.length, 1);
+  assert.equal(report.clusters[0].role, null);
+  assert.equal(report.clusters[0].key, 'review:unknown:review_findings_without_followup');
+  assert.equal(diagnoseEvalExperiences(store, { repositoryId: 'repo-1', role: 'reviewer' }).clusters.length, 0);
+  assert.throws(() => diagnoseEvalExperiences(store, { repositoryId: 'repo-1', role: '' }), /eval_invalid_role/);
+});
+
+test('time filters use episode end instead of ledger rewrite time', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seed(store);
+  seedTask(store, 'old', { at: '2026-01-01T00:00:00.000Z' });
+  seedReviewResult(store, 'old', 1);
+  recordEvalExperience(store, 'old');
+  seedTask(store, 'new', { at: '2026-02-01T00:00:00.000Z' });
+  seedReviewResult(store, 'new', 1);
+  recordEvalExperience(store, 'new');
+  // Re-ingesting the old episode rewrites recorded_at but must not move the episode into a recent window.
+  store.run("UPDATE eval_experiences SET recorded_at='2026-03-01T00:00:00.000Z' WHERE task_id='old'");
+
+  const recent = diagnoseEvalExperiences(store, { repositoryId: 'repo-1', since: '2026-01-15T00:00:00.000Z' });
+  assert.equal(recent.clusters[0].episodes, 1);
+  assert.equal(recent.clusters[0].first_seen, '2026-02-01T00:00:00.000Z');
+  const early = diagnoseEvalExperiences(store, { repositoryId: 'repo-1', until: '2026-01-15T00:00:00.000Z' });
+  assert.equal(early.clusters[0].episodes, 1);
+  assert.equal(early.clusters[0].last_seen, '2026-01-01T00:00:00.000Z');
+});
+
+test('a revision task that targets an existing bot PR is not reported as missing a PR', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seed(store);
+  store.run(
+    "INSERT INTO bot_pr_states(repository_id,number,state,merged,updated_at) VALUES('repo-1',12,'open',0,'2026-01-01T00:00:00.000Z')",
+  );
+  store.run(
+    `INSERT INTO tasks(id,repository_id,kind,status,summary,object_number,head_sha,input,phase,attempt,created_at,updated_at)
+     VALUES('revision-1','repo-1','task.request','succeeded','Revise',12,?,?,'done',1,'2026-01-01T00:00:00.000Z','2026-01-01T00:01:00.000Z')`,
+    HEAD, JSON.stringify({ target: { type: 'pr', number: 12 } }),
+  );
+  store.run(
+    "INSERT INTO task_records(task_id,contract) VALUES('revision-1',?) ON CONFLICT(task_id) DO UPDATE SET contract=excluded.contract",
+    JSON.stringify({ endpoint: 'reviewable_pull_request' }),
+  );
+  recordEvalExperience(store, 'revision-1');
+
+  const report = diagnoseEvalExperiences(store, { repositoryId: 'repo-1' });
+  assert.equal(report.failures, 0);
+  assert.ok(!report.clusters.some(cluster => cluster.signature === 'development_no_pull_request'));
+});

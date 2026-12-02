@@ -1,4 +1,5 @@
 import type { Store } from '../storage/database.js';
+import { fail } from '../core/security.js';
 import {
   toEvalExperienceView,
   type EvalExperienceSignals,
@@ -139,15 +140,25 @@ export function diagnoseEvalExperiences(
   const args: string[] = [];
   if (options.repositoryId) { clauses.push('e.repository_id=?'); args.push(options.repositoryId); }
   if (options.work) { clauses.push('e.work=?'); args.push(options.work); }
-  if (options.role) { clauses.push("coalesce(e.role,'')=?"); args.push(options.role); }
-  if (options.since) { clauses.push('e.recorded_at>=?'); args.push(options.since); }
-  if (options.until) { clauses.push('e.recorded_at<=?'); args.push(options.until); }
+  if (options.role !== undefined) {
+    const role = options.role.trim();
+    if (!role) fail(400, 'eval_invalid_role', 'role');
+    // `unknown` is the sentinel used in cluster keys for episodes with no role; a real role named
+    // `unknown` is not addressable, which keeps the filter and the displayed key identical.
+    if (role === 'unknown') clauses.push('e.role IS NULL');
+    else { clauses.push('e.role=?'); args.push(role); }
+  }
+  // `recorded_at` is the ledger write time and moves on re-record. Episode time is when the task actually
+  // ended, falling back to when it started and only then to ingestion.
+  const episodeTime = 'coalesce(e.ended_at,e.started_at,e.recorded_at)';
+  if (options.since) { clauses.push(`${episodeTime}>=?`); args.push(options.since); }
+  if (options.until) { clauses.push(`${episodeTime}<=?`); args.push(options.until); }
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
   const scanLimit = Math.min(20_000, Math.max(1, Number.isSafeInteger(options.scanLimit) ? Number(options.scanLimit) : 5_000));
   const rows = store.all(
     `SELECT e.*, a.arm cohort_arm FROM eval_experiences e
      LEFT JOIN eval_cohort_assignments a ON a.task_id=e.task_id
-     ${where} ORDER BY e.recorded_at DESC, e.id DESC LIMIT ?`,
+     ${where} ORDER BY ${episodeTime} DESC, e.id DESC LIMIT ?`,
     ...args, scanLimit + 1,
   );
   const truncated = rows.length > scanLimit;
@@ -180,8 +191,9 @@ export function diagnoseEvalExperiences(
       cluster.episodes += 1;
       cluster.arms[arm] += 1;
       cluster.repositories.add(view.repository_id);
-      if (cluster.first_seen === null || view.recorded_at < cluster.first_seen) cluster.first_seen = view.recorded_at;
-      if (cluster.last_seen === null || view.recorded_at > cluster.last_seen) cluster.last_seen = view.recorded_at;
+      const episodeAt = view.ended_at ?? view.started_at ?? view.recorded_at;
+      if (cluster.first_seen === null || episodeAt < cluster.first_seen) cluster.first_seen = episodeAt;
+      if (cluster.last_seen === null || episodeAt > cluster.last_seen) cluster.last_seen = episodeAt;
       if (view.error_code) cluster.errors[view.error_code] = (cluster.errors[view.error_code] ?? 0) + 1;
       for (const skill of primarySkills(view)) {
         const skillKey = `${skill.id}@${skill.revision ?? '?'}`;
