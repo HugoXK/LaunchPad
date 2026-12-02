@@ -66,6 +66,16 @@ export const EVAL_COHORT_MAX_TRAFFIC_BPS = 5_000;
 export const EVAL_COHORT_NAME_MAX = 120;
 export const EVAL_COHORT_RATIONALE_MAX = 2_000;
 
+/**
+ * Canary vocabulary. A cohort accumulates production evidence; a canary decision turns that evidence into
+ * `promote`, `hold`, `rollback` or `insufficient`. Only `promote` and `rollback` are actionable, and only
+ * after the policy has enough samples: `insufficient` is never read as a rejection.
+ */
+export const EVAL_CANARY_DECISIONS = ['promote', 'hold', 'rollback', 'insufficient'] as const;
+export type EvalCanaryDecisionValue = typeof EVAL_CANARY_DECISIONS[number];
+
+export const EVAL_CANARY_DEFAULT_MIN_SAMPLES = 30;
+
 export const EVAL_SET_NAME_MAX = 120;
 export const EVAL_SET_DESCRIPTION_MAX = 2_000;
 export const EVAL_TASK_TITLE_MAX = 200;
@@ -305,6 +315,24 @@ export function evalStorage(store: Store): void {
     );
     CREATE INDEX IF NOT EXISTS eval_cohort_assignments_cohort ON eval_cohort_assignments(cohort_id, created_at);
     CREATE INDEX IF NOT EXISTS eval_cohort_assignments_task ON eval_cohort_assignments(task_id);
+    CREATE TABLE IF NOT EXISTS eval_canary_decisions(
+      id TEXT PRIMARY KEY,
+      cohort_id TEXT NOT NULL REFERENCES eval_cohorts(id) ON DELETE CASCADE,
+      decision TEXT NOT NULL CHECK(decision IN ('promote','hold','rollback','insufficient')),
+      reasons TEXT NOT NULL DEFAULT '[]',
+      policy TEXT NOT NULL DEFAULT '{}',
+      primary TEXT NOT NULL DEFAULT '{}',
+      evidence TEXT NOT NULL DEFAULT '{}',
+      evidence_hash TEXT NOT NULL,
+      required_delta REAL NOT NULL DEFAULT 0,
+      applied_action TEXT,
+      applied_at TEXT,
+      applied_version INTEGER,
+      applied_config_revision INTEGER,
+      created_at TEXT NOT NULL,
+      created_by TEXT
+    );
+    CREATE INDEX IF NOT EXISTS eval_canary_decisions_cohort ON eval_canary_decisions(cohort_id, created_at);
     CREATE INDEX IF NOT EXISTS tasks_updated ON tasks(updated_at, id);
   `);
   // Additive migrations for databases created by an earlier evaluation module.

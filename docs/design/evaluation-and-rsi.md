@@ -172,6 +172,10 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `GET /api/eval/cohorts/:id/assignments?arm=` | 列出任务分组 |
 | `GET /api/eval/cohorts/:id/report` | 按 arm 汇总结果、交付率/失败率、错误与信号均值 |
 | `GET /api/eval/diagnoses?repository_id=&work=&role=&since=&until=&min_count=&limit=&scan_limit=` | 把经验账本聚合成可观测的失败簇 |
+| `GET /api/eval/cohorts/:id/canaries?offset=&limit=` | 列出该实验的历史裁决 |
+| `POST /api/eval/cohorts/:id/canary` | 用经验账本裁决（可选 `apply`） |
+| `POST /api/eval/canaries/:id/apply` | 应用已记录的 `promote` / `rollback` |
+| `POST /api/eval/cohorts/sweep` | 扫描全部 active 实验，自动应用安全回滚 |
 
 
 ## 经验账本与工件归因
@@ -250,6 +254,54 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 `evalCohortReport` 以 assignment 为左表连接 `eval_experiences`，按 arm 输出：入组数、已记录数、结果分布、交付率与失败率、错误码分布，以及 finding 数、人类评论/评审数、review 后 head 移动次数等信号的均值（缺失值不按 0 计）。它只呈现观测，不给出裁决；阈值仍由门禁负责。
 
+## 金丝雀裁决与安全回滚
+
+`evalCohortReport` 只描述观测。`src/eval/canary.ts` 把观测变成可执行的裁决：`promote`、`hold`、`rollback` 或 `insufficient`。判决写入 `eval_canary_decisions`，同一份证据只记一次。
+
+### 证据
+
+每个 arm 从 `eval_experiences` 聚合：
+
+- 入组数、已记录数、交付数、失败数；
+- 错误码分布；
+- **质量失败**：review 中“人类有动作但 reviewer 没有 finding”或“有 finding 但无人回应、代码也未再更新”的经验数；
+- **安全失败**：对象关闭且未合并、且状态确实被观测到的经验数；
+- 每个可观测签名的计数（与失败诊断共用 `classifyEvalExperienceFailure`）。
+
+任何候选分配因版本缺失回退到控制组时，实验被标记为 `contaminated`，判决为 `insufficient`，因为两组已不再是两个不同的工件。
+
+### 判决规则
+
+默认策略：每臂至少 30 条已记录经验；`min_delta = 0.05`；`noise_band = 0.05`；失败率允许上升 0.02；交付率允许下降 0.05；候选独有错误码出现 3 次即触发回滚。
+
+1. **样本不足** → `insufficient`（`not_enough_samples`）。没有证据不等于候选不好，绝不写成 `hold` 或 `rollback`。
+2. **提前熔断**：候选已记录数达到早期样本量且全部失败，而控制组失败率低于 50% → `rollback`（`catastrophic_failure`）。不需要等满样本。
+3. **安全回滚**（优先于任何提升）：
+   - 失败率上升超过 `max_failure_increase`；
+   - 交付率下降超过 `max_delivery_drop`；
+   - 观测到的关闭未合并率上升超过 `noise_band`；
+   - 候选独有错误码达到 `min_new_error_count`。
+4. **提升**：主指标的改善严格大于 `max(min_delta, noise_band)`。
+5. 否则 → `hold`。
+
+主指标按工作类型选择：
+
+| work | 主指标 | 方向 |
+| --- | --- | --- |
+| `review` | 质量失败率（被忽略的 finding 或未被回应的人类动作） | 越低越好 |
+| `development` | 交付率 | 越高越好 |
+| `request` / `other` | 失败率 | 越低越好 |
+
+### 应用裁决
+
+- `rollback`：只停止**新任务**入组。控制组本来就是生产配置，所以不需要改任何角色；已入组的在途任务继续使用它开始时拿到的版本。
+- `promote`：为实验角色克隆一个**专属 bundle**，只把该 bundle 中的目标技能指向候选版本，然后把该角色的引用切到克隆 bundle。共享 bundle 保持原样，其他角色不会被动升级；整个变更走 `saveConfiguration`，产生新的配置 revision，在途任务继续使用旧快照。
+- 应用前重新校验角色仍是只读、技能仍绑定在控制版本；任一漂移都会拒绝（`eval_canary_control_drifted`），避免覆盖别人已经改过的配置。
+
+### 自动回滚、人工提升
+
+`EvalCanarySweep` 周期性扫描 `active` 实验：对 `rollback` 自动执行应用（停止新入组），对 `promote` 只记录不应用。这样“候选变坏”可以在无人值守时自动止损，而“候选变好”仍然需要一次显式的提升动作，符合只读角色也仍是生产流量的边界。
+
 ## 失败簇诊断
 
 `src/eval/diagnose.ts` 把经验账本聚合成**可观测的失败簇**。它不调用模型、不修改任何工件、不宣称根因；签名只是“值得看一眼”的假设。
@@ -294,6 +346,7 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | Rollout 的执行单元 | 一个生产任务及其角色运行，不再额外 replay |
 | Rollout 的随机分流 | `eval_cohorts` + `eval_cohort_assignments` 的任务级 arm |
 | 失败归因 / credit assignment | `src/eval/diagnose.ts` 的签名聚类与 arm 分布 |
+| Rollout 的选择与停止 | `eval_canary_decisions` 的 `promote` / `hold` / `rollback` |
 
 ## 评分协议（L1 + L2）
 
@@ -328,4 +381,5 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 5. ~~生产经验账本与工件归因（终态任务增量扫描、角色/技能/模型版本）。~~
 6. ~~在线 cohort 分流（只读角色、任务级随机 arm、按 arm 汇总）。~~
 7. ~~失败簇诊断（可观测签名、arm 分布、示例引用）。~~
-8. 候选 patch 生成与 canary 发布/自动回滚（把诊断接到现有候选与门禁）。
+8. ~~金丝雀裁决（主指标 + 安全护栏、自动回滚、人工提升）。~~
+9. 候选 patch 生成：把诊断簇交给受控作者，产出新的不可变技能版本并自动开 cohort。

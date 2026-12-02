@@ -51,6 +51,13 @@ import {
 } from './cohort.js';
 import { diagnoseEvalExperiences } from './diagnose.js';
 import {
+  applyEvalCanaryDecision,
+  decideAndRecordEvalCanary,
+  listEvalCanaryDecisions,
+  sweepEvalCanaries,
+  type EvalCanaryPolicy,
+} from './canary.js';
+import {
   evalExperienceSummary,
   getEvalExperience,
   listEvalExperiences,
@@ -88,7 +95,8 @@ const runUsageRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/usage$/;
 const budgetRoute = /^\/api\/eval\/budgets\/([A-Za-z0-9_-]{1,120})$/;
 const experienceRoute = /^\/api\/eval\/experiences\/([A-Za-z0-9_-]{1,120})$/;
 const cohortRoute = /^\/api\/eval\/cohorts\/([A-Za-z0-9_-]{1,120})$/;
-const cohortActionRoute = /^\/api\/eval\/cohorts\/([A-Za-z0-9_-]{1,120})\/(report|assignments|pause|stop)$/;
+const cohortActionRoute = /^\/api\/eval\/cohorts\/([A-Za-z0-9_-]{1,120})\/(report|assignments|pause|stop|canary|canaries)$/;
+const canaryApplyRoute = /^\/api\/eval\/canaries\/([A-Za-z0-9_-]{1,120})\/apply$/;
 
 /** Injected in tests; production uses the pinned CO-RSI sidecar on the control plane's PATH. */
 export interface EvalApiOptions {
@@ -396,6 +404,16 @@ export async function evalApi(
     return getEvalExperience(store, experience[1]!) as unknown as Json;
   }
 
+  if (path === '/api/eval/cohorts/sweep') {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    const body = input as Record<string, unknown>;
+    return sweepEvalCanaries(store, {
+      repositoryId: typeof body.repository_id === 'string' ? String(body.repository_id) : undefined,
+      limit: typeof body.limit === 'number' ? Number(body.limit) : undefined,
+      actor: user.id,
+    }) as unknown as Json;
+  }
+
   if (path === '/api/eval/cohorts') {
     if (method === 'GET') {
       const status = url.searchParams.get('status');
@@ -431,9 +449,39 @@ export async function evalApi(
         limit: page(url.searchParams.get('limit'), 50, 200),
       }) as unknown as Json;
     }
+    if (action === 'canaries') {
+      if (method !== 'GET') return fail(405, 'method_not_allowed');
+      return listEvalCanaryDecisions(store, id, {
+        offset: page(url.searchParams.get('offset'), 0, 1_000_000),
+        limit: page(url.searchParams.get('limit'), 50, 200),
+      }) as unknown as Json;
+    }
+    if (action === 'canary') {
+      if (method !== 'POST') return fail(405, 'method_not_allowed');
+      const body = input as Record<string, unknown>;
+      const policy: EvalCanaryPolicy = {
+        min_samples: body.min_samples as number | undefined,
+        min_delta: body.min_delta as number | undefined,
+        noise_band: body.noise_band as number | undefined,
+        max_failure_increase: body.max_failure_increase as number | undefined,
+        max_delivery_drop: body.max_delivery_drop as number | undefined,
+        min_new_error_count: body.min_new_error_count as number | undefined,
+      };
+      const decision = decideAndRecordEvalCanary(store, id, policy, user.id);
+      const applied = body.apply === true && !decision.applied_at && (decision.decision === 'promote' || decision.decision === 'rollback')
+        ? applyEvalCanaryDecision(store, decision.id, user.id)
+        : null;
+      return { decision, applied } as unknown as Json;
+    }
     if (method !== 'POST') return fail(405, 'method_not_allowed');
     const body = input as Record<string, unknown>;
     return setEvalCohortStatus(store, id, action === 'pause' ? 'paused' : 'stopped', user.id, body.reason) as unknown as Json;
+  }
+
+  const canaryApply = canaryApplyRoute.exec(path);
+  if (canaryApply) {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    return applyEvalCanaryDecision(store, canaryApply[1]!, user.id) as unknown as Json;
   }
 
   const cohort = cohortRoute.exec(path);

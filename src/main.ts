@@ -17,6 +17,7 @@ import { resolveBoardCooldownMs, resolveBoardReconcileMs } from './public-board/
 import { ReleaseService } from './releases/service.js';
 import { ActionsFailures } from './actions/service.js';
 import { EvalExperienceSweep } from './eval/experience.js';
+import { EvalCanarySweep } from './eval/canary.js';
 import { GitHubLogin } from './identity/github-login.js';
 import { GitHubRefresh } from './identity/github-refresh.js';
 import { deploymentBoardOrigin, deploymentOrigin, loginCallbackPath } from './onboarding/public-url.js';
@@ -104,6 +105,8 @@ engine.obsolete.start();
 engine.botPrWake.start(60_000, { intervalMs: patrolIntervalMs, cooldownMs: patrolCooldownMs });
 // The RSI experience ledger materialises finished tasks; it reads the trace and never runs a model.
 new EvalExperienceSweep(store).start(count('BOT_EVAL_EXPERIENCE_SWEEP_MS', 10 * 60_000, 60_000));
+// Active cohorts are scored against production evidence; safety rollbacks stop new enrolment, promotion stays manual.
+new EvalCanarySweep(store).start(count('BOT_EVAL_CANARY_SWEEP_MS', 30 * 60_000, 60_000));
 const external=new ExternalService(store,{githubUrl:process.env.BOT_GITHUB_API_URL,privateHosts:(process.env.BOT_FORWARD_PRIVATE_HOSTS||'').split(',').map(v=>v.trim().toLowerCase()).filter(Boolean)});external.forwarder.start();
 // Fail closed on saved project_environments before starting TaskEngine immediately, then reconcile in the background
 // so slow pending operations never delay engine startup and manager_not_ready never clears the startup gate.
