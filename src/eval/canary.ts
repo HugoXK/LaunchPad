@@ -252,7 +252,7 @@ function parseStringArray(value: unknown): string[] {
 
 export function toEvalCanaryDecisionView(row: Row): EvalCanaryDecisionView {
   const evidence = parseJson(row.evidence) as unknown as EvalCanaryEvidence;
-  const primary = parseJson(row.primary) as unknown as EvalCanaryPrimary;
+  const primary = parseJson(row.primary_metric) as unknown as EvalCanaryPrimary;
   return {
     id: String(row.id),
     cohort_id: String(row.cohort_id),
@@ -305,7 +305,7 @@ export function decideAndRecordEvalCanary(
   const now = nowIso();
   store.transaction(() => {
     store.run(
-      `INSERT INTO eval_canary_decisions(id,cohort_id,decision,reasons,policy,primary,evidence,evidence_hash,required_delta,created_at,created_by)
+      `INSERT INTO eval_canary_decisions(id,cohort_id,decision,reasons,policy,primary_metric,evidence,evidence_hash,required_delta,created_at,created_by)
        VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
       id, cohortId, verdict.decision, JSON.stringify(verdict.reasons), JSON.stringify(policy),
       JSON.stringify(verdict.primary), JSON.stringify(verdict.evidence), hash, verdict.required_delta, now, actor,

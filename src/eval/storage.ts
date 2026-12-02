@@ -321,7 +321,7 @@ export function evalStorage(store: Store): void {
       decision TEXT NOT NULL CHECK(decision IN ('promote','hold','rollback','insufficient')),
       reasons TEXT NOT NULL DEFAULT '[]',
       policy TEXT NOT NULL DEFAULT '{}',
-      primary TEXT NOT NULL DEFAULT '{}',
+      primary_metric TEXT NOT NULL DEFAULT '{}',
       evidence TEXT NOT NULL DEFAULT '{}',
       evidence_hash TEXT NOT NULL,
       required_delta REAL NOT NULL DEFAULT 0,
