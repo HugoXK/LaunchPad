@@ -279,7 +279,7 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 3. **安全回滚**（优先于任何提升）：
    - 失败率上升超过 `max_failure_increase`；
    - 交付率下降超过 `max_delivery_drop`；
-   - 观测到的关闭未合并率上升超过 `noise_band`；
+   - 观测到的关闭未合并率出现任何上升（`candidate > control`，不给噪声带豁免）；
    - 候选独有错误码达到 `min_new_error_count`。
 4. **提升**：主指标的改善严格大于 `max(min_delta, noise_band)`。
 5. 否则 → `hold`。
