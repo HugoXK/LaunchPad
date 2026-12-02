@@ -341,7 +341,7 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 - 按仓库读取失败簇，按 episode 数从高到低尝试；仓库发现按经验时间走 `eval_experiences(recorded_at, repository_id)` 索引。
 - 只处理角色只读、技能是当前项目的 console 技能、技能确实绑定在该角色上、且绑定版本等于技能最新版本的簇。
-- 每个跳过都有可解释原因：`role_missing`、`role_not_read_only`、`no_console_skill`、`skill_not_bound`、`skill_version_mismatch`、`active_cohort`、`cooldown`、`daily_cap`、`skill_already_authored`、`authoring_failed:<code>`。达到周期上限后，剩余簇不再计入 `considered`，因此始终满足 `considered = authored + skipped`。
+- 每个跳过都有可解释原因：`role_missing`、`role_not_read_only`、`no_console_skill`、`skill_not_bound`、`skill_version_mismatch`、`active_cohort`、`cooldown`、`daily_cap`、`skill_already_authored`、`no_change`、`authoring_failed:<code>`。`no_change` 表示模型给出的文件与父版本完全相同：它不产生新版本、不创建 cohort、不占用本周期同一技能的改写名额，但仍按一次尝试计入当日额度。达到周期上限后，剩余簇不再计入 `considered`，因此始终满足 `considered = authored + skipped`。
 - 每个周期最多处理 `max` 个候选（默认 1），每个仓库每天最多 `max_per_day`（默认 3），同一簇在冷却窗口（默认 24 小时）内不重复改写，同一周期内同一技能只改写一次。每日额度按仓库独立计算，先处理的仓库不会占用其他仓库的额度。
 - 进程内用互斥锁串行化“读用量 → 检查 → 写入”；手动触发与后台周期同时到来时，后到者收到 `409 eval_loop_running`，不会双写突破额度。
 - 成功时复用自写作的原子路径：新版本和 `loop:<signature>` cohort 在同一事务里创建。
