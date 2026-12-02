@@ -436,10 +436,11 @@ export async function evalApi(
     const body = input as Record<string, unknown>;
     return runEvalLoopCycle(store, {
       repositoryId: typeof body.repository_id === 'string' ? String(body.repository_id) : undefined,
-      max: typeof body.max === 'number' ? Number(body.max) : undefined,
-      minEpisodes: typeof body.min_episodes === 'number' ? Number(body.min_episodes) : undefined,
-      maxPerDay: typeof body.max_per_day === 'number' ? Number(body.max_per_day) : undefined,
-      trafficBps: typeof body.traffic_bps === 'number' ? Number(body.traffic_bps) : undefined,
+      // Hand the raw value to bounded(): a string number is a client error, not a silent fallback to defaults.
+      max: body.max as number | undefined,
+      minEpisodes: body.min_episodes as number | undefined,
+      maxPerDay: body.max_per_day as number | undefined,
+      trafficBps: body.traffic_bps as number | undefined,
       actor: user.id,
     }) as unknown as Promise<Json>;
   }

@@ -1,7 +1,7 @@
 import type { Store } from '../storage/database.js';
 import { fail } from '../core/security.js';
 import { roleConfiguration } from '../roles/definition.js';
-import { authorEvalCandidate, type EvalAuthorDeps, type EvalAuthoringRunView } from './author.js';
+import { authorEvalCandidate, evalAuthorErrorCode, type EvalAuthorDeps, type EvalAuthoringRunView } from './author.js';
 import { evalRoleBoundLibraryVersions } from './canary.js';
 import type { EvalCohortView } from './cohort.js';
 import { diagnoseEvalExperiences } from './diagnose.js';
@@ -60,6 +60,20 @@ interface CandidateCluster {
  * action, so an unattended loop can never widen a live role by itself.
  */
 export async function runEvalLoopCycle(store: Store, options: EvalLoopOptions = {}): Promise<EvalLoopResult> {
+  // The background runner and a manual POST share this guard, so two cycles can never read the same daily
+  // usage and then both write past the cap.
+  if (activeLoops.has(store)) fail(409, 'eval_loop_running');
+  activeLoops.add(store);
+  try {
+    return await runEvalLoopCycleInner(store, options);
+  } finally {
+    activeLoops.delete(store);
+  }
+}
+
+const activeLoops = new WeakSet<Store>();
+
+async function runEvalLoopCycleInner(store: Store, options: EvalLoopOptions): Promise<EvalLoopResult> {
   const nowMs = options.now ?? Date.now();
   const max = bounded(options.max, 1, 1, 10);
   const minEpisodes = bounded(options.minEpisodes, 5, 1, 100_000);
@@ -81,6 +95,7 @@ export async function runEvalLoopCycle(store: Store, options: EvalLoopOptions = 
 
   const result: EvalLoopResult = { considered: 0, authored: [], skipped: [] };
   const authoredSkills = new Set<string>();
+  const authoredByRepository = new Map<string, number>();
 
   for (const repositoryId of repositories) {
     if (result.authored.length >= max) break;
@@ -103,14 +118,16 @@ export async function runEvalLoopCycle(store: Store, options: EvalLoopOptions = 
     }
 
     for (const { cluster, evaluation } of candidates) {
-      result.considered += 1;
       if (result.authored.length >= max) break;
+      result.considered += 1;
       if (!evaluation.candidate) {
         result.skipped.push(skipCluster(repositoryId, cluster, evaluation.reason));
         continue;
       }
       const candidate = evaluation.candidate;
-      if (daily + result.authored.length >= maxPerDay) {
+      // The day cap is per repository: work already authored for another project in this cycle must not
+      // consume this project's remaining budget.
+      if (daily + (authoredByRepository.get(repositoryId) ?? 0) >= maxPerDay) {
         result.skipped.push(skipCluster(repositoryId, cluster, 'daily_cap'));
         continue;
       }
@@ -135,6 +152,7 @@ export async function runEvalLoopCycle(store: Store, options: EvalLoopOptions = 
           cohort_name: `loop:${candidate.signature}`.slice(0, 120),
         }, actor, options.deps);
         authoredSkills.add(candidate.skillId);
+        authoredByRepository.set(repositoryId, (authoredByRepository.get(repositoryId) ?? 0) + 1);
         result.authored.push({
           repository_id: repositoryId,
           cluster_key: candidate.clusterKey,
@@ -142,7 +160,7 @@ export async function runEvalLoopCycle(store: Store, options: EvalLoopOptions = 
           cohort: authored.cohort,
         });
       } catch (error) {
-        result.skipped.push(skipCluster(repositoryId, cluster, 'authoring_failed:' + (error as any)?.code));
+        result.skipped.push(skipCluster(repositoryId, cluster, 'authoring_failed:' + evalAuthorErrorCode(error)));
       }
     }
   }
@@ -150,7 +168,7 @@ export async function runEvalLoopCycle(store: Store, options: EvalLoopOptions = 
 }
 
 function bounded(value: unknown, fallback: number, min: number, max: number): number {
-  if (value === undefined || value === null) return fallback;
+  if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || Number(value) < min || Number(value) > max) fail(400, 'eval_invalid_loop_option');
   return Number(value);
 }
@@ -251,6 +269,7 @@ export class EvalLoopSweep {
       if (this.running) return;
       this.running = true;
       void this.cycle(this.store, this.options)
+        .then(result => this.record(result))
         .catch(error => console.error('[eval] loop cycle failed:', error instanceof Error ? error.message : String(error)))
         .finally(() => { this.running = false; });
     };
@@ -258,6 +277,22 @@ export class EvalLoopSweep {
     this.timer.unref();
     tick();
     return this;
+  }
+
+  /** An unattended cycle must leave an explanation even when it authors nothing. */
+  private record(result: EvalLoopResult): void {
+    const reasons: Record<string, number> = {};
+    for (const skip of result.skipped) reasons[skip.reason] = (reasons[skip.reason] ?? 0) + 1;
+    const summary = {
+      considered: result.considered,
+      authored: result.authored.length,
+      skipped: result.skipped.length,
+      reasons,
+    };
+    console.log('[eval] loop cycle ' + JSON.stringify(summary));
+    if (result.considered > 0) {
+      this.store.audit(this.options.actor ?? 'system', 'eval.loop_cycle', JSON.stringify(summary));
+    }
   }
 
   stop(): void {

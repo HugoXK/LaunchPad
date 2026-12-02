@@ -339,16 +339,17 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 诊断、自写作和金丝雀裁决各自可用后，`src/eval/loop.ts` 提供一个有界的循环，把“诊断 → 自写作 → cohort → 裁决”串起来：
 
-- 按仓库读取失败簇，按 episode 数从高到低尝试。
+- 按仓库读取失败簇，按 episode 数从高到低尝试；仓库发现按经验时间走 `eval_experiences(recorded_at, repository_id)` 索引。
 - 只处理角色只读、技能是当前项目的 console 技能、技能确实绑定在该角色上、且绑定版本等于技能最新版本的簇。
-- 每个跳过都有可解释原因：`role_missing`、`role_not_read_only`、`no_console_skill`、`skill_not_bound`、`skill_version_mismatch`、`active_cohort`、`cooldown`、`daily_cap`、`skill_already_authored`、`authoring_failed:<code>`。
-- 每个周期最多处理 `max` 个候选（默认 1），每个仓库每天最多 `max_per_day`（默认 3），同一簇在冷却窗口（默认 24 小时）内不重复改写，同一周期内同一技能只改写一次。
+- 每个跳过都有可解释原因：`role_missing`、`role_not_read_only`、`no_console_skill`、`skill_not_bound`、`skill_version_mismatch`、`active_cohort`、`cooldown`、`daily_cap`、`skill_already_authored`、`authoring_failed:<code>`。达到周期上限后，剩余簇不再计入 `considered`，因此始终满足 `considered = authored + skipped`。
+- 每个周期最多处理 `max` 个候选（默认 1），每个仓库每天最多 `max_per_day`（默认 3），同一簇在冷却窗口（默认 24 小时）内不重复改写，同一周期内同一技能只改写一次。每日额度按仓库独立计算，先处理的仓库不会占用其他仓库的额度。
+- 进程内用互斥锁串行化“读用量 → 检查 → 写入”；手动触发与后台周期同时到来时，后到者收到 `409 eval_loop_running`，不会双写突破额度。
 - 成功时复用自写作的原子路径：新版本和 `loop:<signature>` cohort 在同一事务里创建。
 - 单个簇失败只记录跳过原因，不中断后续簇。
 
 循环只提出候选并开始测量，不做晋升；提升仍由金丝雀裁决后的显式 apply 决定。
 
-`POST /api/eval/loop/run` 手动触发一次。后台 runner 由 `BOT_EVAL_LOOP_MS` 显式开启，默认关闭，且同一时刻只运行一个周期。
+`POST /api/eval/loop/run` 手动触发一次；非数字或越界的选项由 `bounded()` 直接返回 `400 eval_invalid_loop_option`，不会静默回落默认值。后台 runner 由 `BOT_EVAL_LOOP_MS` 显式开启，默认关闭，且同一时刻只运行一个周期。每个后台周期都会输出一行结构化摘要；只要该周期考虑过簇，还会写入一条 `eval.loop_cycle` 审计，记录 `considered`、`authored`、`skipped` 与跳过原因分布，使“这一轮为什么什么都没写”在无人值守时仍可回答。
 
 ## 失败簇诊断
 

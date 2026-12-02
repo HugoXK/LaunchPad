@@ -316,7 +316,8 @@ function fileSummaries(files: EvalAuthoredFile[]): { path: string; sha256: strin
   return files.map(file => ({ path: file.path, sha256: sha256(file.content), bytes: Buffer.byteLength(file.content) }));
 }
 
-function errorCode(error: unknown): string {
+/** Stable failure code for a run row or a loop skip, so both views agree on what went wrong. */
+export function evalAuthorErrorCode(error: unknown): string {
   if (error instanceof HttpError) return error.code;
   if (error instanceof TaskError) return error.code;
   return 'eval_author_failed';
@@ -390,7 +391,7 @@ export async function authorEvalCandidate(
       modelName = completed.model_name;
     }
   } catch (error) {
-    markFailed(errorCode(error));
+    markFailed(evalAuthorErrorCode(error));
     throw error;
   }
   store.run('UPDATE eval_authoring_runs SET model_id=?,model_name=? WHERE id=?', modelId, modelName, runId);
@@ -399,7 +400,7 @@ export async function authorEvalCandidate(
   try {
     proposal = parseEvalAuthorOutput(raw, files);
   } catch (error) {
-    markFailed(errorCode(error));
+    markFailed(evalAuthorErrorCode(error));
     throw error;
   }
 
@@ -457,7 +458,7 @@ export async function authorEvalCandidate(
       return { cohort };
     });
   } catch (error) {
-    markFailed(errorCode(error));
+    markFailed(evalAuthorErrorCode(error));
     throw error;
   }
 

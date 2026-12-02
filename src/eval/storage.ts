@@ -280,6 +280,7 @@ export function evalStorage(store: Store): void {
       recorded_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS eval_experiences_repository ON eval_experiences(repository_id, recorded_at);
+    CREATE INDEX IF NOT EXISTS eval_experiences_recorded ON eval_experiences(recorded_at, repository_id);
     CREATE INDEX IF NOT EXISTS eval_experiences_work ON eval_experiences(repository_id, work, outcome);
     CREATE INDEX IF NOT EXISTS eval_experiences_role ON eval_experiences(repository_id, role, outcome);
     CREATE TABLE IF NOT EXISTS eval_cohorts(

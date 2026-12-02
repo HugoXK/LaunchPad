@@ -4,15 +4,20 @@ import { runEvalLoopCycle } from '../../../../dist/eval/loop.js';
 
 const store = {};
 
-test('out-of-range loop options are rejected before touching the store', async () => {
+test('out-of-range and non-numeric loop options are rejected before touching the store', async () => {
   for (const options of [
     { max: 0 },
     { max: 11 },
     { max: 2.5 },
+    { max: '3' },
+    { max: null },
+    { max: true },
     { minEpisodes: 0 },
     { maxPerDay: 0 },
+    { maxPerDay: '2' },
     { trafficBps: 0 },
     { trafficBps: 5_001 },
+    { trafficBps: NaN },
     { cooldownMs: -1 },
     { maxRepositories: 0 },
   ]) {
@@ -26,4 +31,3 @@ test('the default bounds accept a full set of explicit values', async () => {
     error => error instanceof TypeError,
   );
 });
-

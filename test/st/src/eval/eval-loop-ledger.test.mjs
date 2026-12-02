@@ -132,9 +132,11 @@ test('one cycle authors the highest-episode cluster and opens its cohort', async
   const { store, skill } = setup(t);
   const result = await author(store);
 
-  assert.equal(result.considered, 2);
+  // The second cluster is not "considered" because the per-cycle cap stopped the scan before evaluating it.
+  assert.equal(result.considered, 1);
   assert.equal(result.authored.length, 1);
   assert.equal(result.skipped.length, 0);
+  assert.equal(result.considered, result.authored.length + result.skipped.length);
   assert.equal(result.authored[0].run.status, 'succeeded');
   assert.equal(result.authored[0].run.cluster_key, 'review:reviewer:review_findings_without_followup');
   assert.equal(result.authored[0].run.parent_version, 1);
@@ -239,6 +241,35 @@ test('the per-day cap is enforced before any model call', async t => {
   assert.ok(result.skipped.every(skip => skip.reason === 'daily_cap'));
 });
 
+test('the daily cap is per repository, not shared across a multi-repository cycle', async t => {
+  const { store } = setup(t);
+  seedRepository(store, 'repo-2');
+  const other = seedSkill(store, 'repo-2', 'review-triage');
+  seedRoles(store, 'repo-2', [other.id]);
+  for (let index = 0; index < 6; index += 1) seedEpisode(store, 'repo-2', other.id, 'review_findings_without_followup');
+  for (let index = 0; index < 5; index += 1) seedEpisode(store, 'repo-2', other.id, 'review_missed_human_activity');
+
+  const result = await author(store, { repositoryId: undefined, max: 3, maxPerDay: 1 });
+  assert.equal(result.authored.length, 2);
+  assert.deepEqual(result.authored.map(item => item.repository_id).sort(), ['repo-1', 'repo-2']);
+  assert.equal(result.considered, result.authored.length + result.skipped.length);
+  assert.equal(Number(store.get("SELECT count(*) n FROM eval_authoring_runs WHERE repository_id='repo-2'").n), 1);
+});
+
+test('a concurrent cycle is rejected instead of double-spending the cap', async t => {
+  const { store } = setup(t);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const first = author(store, {
+    deps: { complete: async () => { await gate; return answer(); } },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(() => author(store), /eval_loop_running/);
+  release();
+  const result = await first;
+  assert.equal(result.authored.length, 1);
+});
+
 test('a failed authoring does not stop later clusters', async t => {
   const store = fixtureStore(database(t), randomBytes(32));
   t.after(() => store.close());
@@ -275,26 +306,34 @@ test('a failed authoring does not stop later clusters', async t => {
   });
   assert.equal(result.authored.length, 1);
   assert.equal(result.authored[0].run.skill_id, working.id);
-  assert.ok(result.skipped.some(skip => skip.reason.startsWith('authoring_failed')));
+  assert.ok(result.skipped.some(skip => skip.reason === 'authoring_failed:eval_author_failed'));
   assert.equal(listEvalAuthoringRuns(store, { repositoryId: 'repo-1' }).runs.filter(run => run.status === 'failed').length, 1);
 });
 
-test('the periodic runner is explicit and never overlaps itself', async t => {
+test('the periodic runner is explicit, records its result and never overlaps itself', async t => {
   const { store } = setup(t);
   let calls = 0;
   let release;
   const cycle = async () => {
     calls += 1;
     await new Promise(resolve => { release = resolve; });
-    return { considered: 0, authored: [], skipped: [] };
+    return {
+      considered: 1,
+      authored: [],
+      skipped: [{ repository_id: 'repo-1', cluster_key: 'k', signature: 's', reason: 'daily_cap' }],
+    };
   };
-  const sweep = new EvalLoopSweep(store, {}, cycle);
+  const sweep = new EvalLoopSweep(store, { actor: 'system' }, cycle);
   sweep.start(60_000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls, 1);
   sweep.start(60_000);
   assert.equal(calls, 1, 'a second start does not add a timer');
   release();
+  await new Promise(resolve => setImmediate(resolve));
+  const audit = store.get("SELECT * FROM audit WHERE action='eval.loop_cycle'");
+  assert.ok(audit, 'an unattended cycle leaves an audit row');
+  assert.match(String(audit.resource_id), /"daily_cap":1/);
   sweep.stop();
   sweep.stop();
 });
