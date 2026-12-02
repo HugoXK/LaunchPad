@@ -151,8 +151,13 @@ async function runEvalLoopCycleInner(store: Store, options: EvalLoopOptions): Pr
           traffic_bps: trafficBps,
           cohort_name: `loop:${candidate.signature}`.slice(0, 120),
         }, actor, options.deps);
+        // A no-op rewrite produced neither a version nor a cohort; it must not consume the cycle or block
+        // another cluster of the same skill.
+        if (authored.run.status === 'no_change') {
+          result.skipped.push(skipCluster(repositoryId, cluster, 'no_change'));
+          continue;
+        }
         authoredSkills.add(candidate.skillId);
-        authoredByRepository.set(repositoryId, (authoredByRepository.get(repositoryId) ?? 0) + 1);
         result.authored.push({
           repository_id: repositoryId,
           cluster_key: candidate.clusterKey,
@@ -161,6 +166,10 @@ async function runEvalLoopCycleInner(store: Store, options: EvalLoopOptions): Pr
         });
       } catch (error) {
         result.skipped.push(skipCluster(repositoryId, cluster, 'authoring_failed:' + evalAuthorErrorCode(error)));
+      } finally {
+        // Count the attempt, not the success: a provider or parse failure already wrote a run row and called
+        // the model, so it must consume the same per-repository daily budget.
+        authoredByRepository.set(repositoryId, (authoredByRepository.get(repositoryId) ?? 0) + 1);
       }
     }
   }
@@ -237,9 +246,12 @@ function evaluateCluster(
 }
 
 function skipReason(store: Store, repositoryId: string, candidate: CandidateCluster, cooldownCutoff: string): string | null {
+  // The uniqueness rule (and `createEvalCohort`) is one active cohort per (repository, work, role); asking
+  // with `skill_id` here would miss an active cohort on another skill of the same role and then fail after
+  // paying for a model call.
   const active = store.get(
-    "SELECT 1 FROM eval_cohorts WHERE repository_id=? AND work=? AND role=? AND skill_id=? AND status='active'",
-    repositoryId, candidate.work, candidate.role, candidate.skillId,
+    "SELECT 1 FROM eval_cohorts WHERE repository_id=? AND work=? AND role=? AND status='active'",
+    repositoryId, candidate.work, candidate.role,
   );
   if (active) return 'active_cohort';
   const recent = store.get(

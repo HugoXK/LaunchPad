@@ -337,3 +337,55 @@ test('the periodic runner is explicit, records its result and never overlaps its
   sweep.stop();
   sweep.stop();
 });
+
+test('a failed authoring attempt consumes the daily cap', async t => {
+  const { store } = setup(t);
+  let calls = 0;
+  const result = await author(store, {
+    maxPerDay: 1,
+    max: 2,
+    deps: { complete: async () => { calls += 1; throw new Error('provider down'); } },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.authored.length, 0);
+  assert.equal(result.skipped.filter(skip => skip.reason.startsWith('authoring_failed:')).length, 1);
+  assert.equal(result.skipped.filter(skip => skip.reason === 'daily_cap').length, 1);
+  assert.equal(listEvalAuthoringRuns(store, { repositoryId: 'repo-1' }).runs.length, 1);
+});
+
+test('an active cohort on another skill of the same role blocks before any model call', async t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store, 'repo-1');
+  const running = seedSkill(store, 'repo-1', 'running-skill');
+  const failing = seedSkill(store, 'repo-1', 'failing-skill');
+  seedRoles(store, 'repo-1', [running.id, failing.id]);
+  seedCohort(store, 'repo-1', running.id);
+  for (let index = 0; index < 5; index += 1) seedEpisode(store, 'repo-1', failing.id, 'review_missed_human_activity');
+
+  let calls = 0;
+  const result = await author(store, {
+    deps: { complete: async () => { calls += 1; return answer(); } },
+  });
+  assert.equal(calls, 0);
+  assert.equal(result.authored.length, 0);
+  assert.ok(result.skipped.every(skip => skip.reason === 'active_cohort'));
+});
+
+test('a no-op rewrite neither counts as authored nor ends the cycle', async t => {
+  const { store, skill } = setup(t);
+  const unchanged = JSON.stringify({
+    rationale: 'Nothing to change.',
+    files: [{ path: 'SKILL.md', content: skillMd('# Checklist\n\nReport every defect.') }],
+  });
+  const result = await author(store, {
+    max: 2,
+    deps: { complete: async () => unchanged },
+  });
+  assert.equal(result.authored.length, 0);
+  assert.ok(result.skipped.length >= 2);
+  assert.ok(result.skipped.every(skip => skip.reason === 'no_change'));
+  assert.equal(store.get('SELECT latest_version FROM skills WHERE id=?', skill.id).latest_version, 1);
+  assert.equal(listEvalCohorts(store, { repositoryId: 'repo-1' }).length, 0);
+  assert.equal(result.considered, result.skipped.length);
+});
