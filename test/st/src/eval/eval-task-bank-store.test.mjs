@@ -190,3 +190,52 @@ test('a retired task cannot be edited back into the bank', t => {
   retireEvalTask(store, task.id, 'admin');
   assert.throws(() => updateEvalTask(store, task.id, { expected: { ok: true } }, 'admin'), /eval_task_retired/);
 });
+
+test('a task carries the allowed paths and verification commands the grader runs', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const repositoryId = seedRepository(store);
+  const set = createEvalSet(store, { repository_id: repositoryId, name: 'Bank' }, 'admin');
+
+  const task = createEvalTask(store, set.id, {
+    split: 'validation',
+    title: 'Fix build',
+    prompt: 'Fix it',
+    allowed_paths: ['src/**', 'package.json'],
+    verify: [{ name: 'unit', command: 'npm test', timeout: 120 }],
+  }, 'admin');
+  const listed = listEvalTasks(store, set.id, { split: 'validation' }).tasks[0];
+  assert.deepEqual(listed.allowed_paths, ['src/**', 'package.json']);
+  assert.deepEqual(listed.verify, [{ name: 'unit', command: 'npm test', timeout: 120 }]);
+  assert.equal('expected' in listed, false);
+
+  const updated = updateEvalTask(store, task.id, {
+    allowed_paths: ['docs/**'],
+    verify: [{ name: 'lint', command: 'npm run lint' }],
+  }, 'admin');
+  assert.deepEqual(updated.allowed_paths, ['docs/**']);
+  assert.deepEqual(updated.verify, [{ name: 'lint', command: 'npm run lint', timeout: 300 }]);
+  assert.deepEqual(getEvalTask(store, task.id).verify, updated.verify);
+});
+
+test('a task rejects paths that could escape its workspace', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  const repositoryId = seedRepository(store);
+  const set = createEvalSet(store, { repository_id: repositoryId, name: 'Bank' }, 'admin');
+
+  for (const path of ['../AGENTS.md', '/etc/passwd', 'src//a.ts', 'src/./a.ts', 'src\\a.ts', '']) {
+    assert.throws(
+      () => createEvalTask(store, set.id, { split: 'validation', title: 'A', prompt: 'p', allowed_paths: [path] }, 'admin'),
+      /eval_invalid_allowed_paths/,
+    );
+  }
+  assert.throws(
+    () => createEvalTask(store, set.id, { split: 'validation', title: 'A', prompt: 'p', verify: [{ name: 'x', command: 'y', timeout: 0 }] }, 'admin'),
+    /eval_invalid_verify/,
+  );
+  assert.throws(
+    () => createEvalTask(store, set.id, { split: 'validation', title: 'A', prompt: 'p', verify: [{ name: 'x', command: 'y', extra: 1 }] }, 'admin'),
+    /eval_invalid_verify/,
+  );
+});
