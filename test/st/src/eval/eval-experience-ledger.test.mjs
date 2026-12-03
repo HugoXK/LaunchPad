@@ -347,14 +347,37 @@ test('a review object closing later re-records the episode', t => {
   store.run('INSERT INTO review_objects(repository_id,kind,object_number,closed_at) VALUES(?,?,?,?)', 'repo-1', 'review.pr', 7, null);
   const first = recordEvalExperience(store, 'task-1');
   assert.equal(getEvalExperience(store, first.id).subject_number, 7);
+  // Age the ledger row so a real closure is strictly newer than the first recording.
+  store.run("UPDATE eval_experiences SET recorded_at='2026-01-01T00:00:00.000Z' WHERE id=?", first.id);
 
   // Closing the reviewed object does not bump `tasks.updated_at`; the sweeper has to notice it directly.
   // `review_objects.closed_at` is epoch milliseconds, while `recorded_at` is an ISO string.
-  const closedAt = Date.parse('2099-01-02T00:00:00.000Z');
+  const closedAt = Date.now() - 1000;
   store.run('UPDATE review_objects SET closed_at=? WHERE repository_id=? AND object_number=7', closedAt, 'repo-1');
   const swept = sweepEvalExperiences(store, { limit: 10 });
   assert.equal(swept.recorded, 1);
+  const updated = getEvalExperience(store, first.id);
+  assert.equal(updated.signals.subject_closed, true);
   assert.equal(store.get("SELECT count(*) n FROM eval_experiences WHERE task_id='task-1'").n, 1);
+  // The rewrite records a later time, so the same closure must not select the episode again.
+  assert.equal(sweepEvalExperiences(store, { limit: 10 }).recorded, 0);
+});
+
+test('legacy ISO review closure text still converges after one sweep', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store);
+  seedRuns(store);
+  store.run('INSERT INTO review_objects(repository_id,kind,object_number,closed_at) VALUES(?,?,?,?)', 'repo-1', 'review.pr', 7, null);
+  const first = recordEvalExperience(store, 'task-1');
+  store.run("UPDATE eval_experiences SET recorded_at='2026-01-01T00:00:00.000Z' WHERE id=?", first.id);
+  // Older rows wrote an ISO string into the INTEGER-declared column.
+  store.run('UPDATE review_objects SET closed_at=? WHERE repository_id=? AND object_number=7',
+    new Date(Date.now() - 1000).toISOString(), 'repo-1');
+  assert.equal(sweepEvalExperiences(store, { limit: 10 }).recorded, 1);
+  assert.equal(getEvalExperience(store, first.id).signals.subject_closed, true);
+  assert.equal(sweepEvalExperiences(store, { limit: 10 }).recorded, 0);
 });
 
 test('a joined head move counts and platform coordination is not human activity', t => {

@@ -607,7 +607,11 @@ export function sweepEvalExperiences(
         SELECT 1 FROM review_objects o
         WHERE o.repository_id=t.repository_id
           AND o.closed_at IS NOT NULL
-          AND o.closed_at > CAST(strftime('%s', e.recorded_at) AS INTEGER) * 1000
+          AND (
+            (typeof(o.closed_at)='integer'
+              AND o.closed_at > (julianday(e.recorded_at) - 2440587.5) * 86400000)
+            OR (typeof(o.closed_at)='text' AND julianday(o.closed_at) > julianday(e.recorded_at))
+          )
           AND o.object_number = COALESCE(
             CASE WHEN json_valid(t.input) THEN json_extract(t.input,'$.target.number') END,
             t.object_number,

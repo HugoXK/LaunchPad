@@ -173,8 +173,10 @@ function cancelResidualTasksOnBotPrClosed(
   store.transaction(() => {
     if (store.hasTable('review_objects')) {
       store.run(
+        // `review_objects.closed_at` is epoch milliseconds; an ISO string here would be stored as TEXT
+        // and break the freshness comparison in the experience sweep.
         "UPDATE review_objects SET closed_at=COALESCE(closed_at,?) WHERE repository_id=? AND kind='review.pr' AND object_number=?",
-        now,
+        Date.now(),
         repositoryId,
         prNumber,
       );
