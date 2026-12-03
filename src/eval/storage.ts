@@ -48,8 +48,6 @@ export type EvalExperienceOutcome = typeof EVAL_EXPERIENCE_OUTCOMES[number];
 
 export const EVAL_EXPERIENCE_TERMINAL_STATUSES = ['succeeded', 'completed', 'pr_opened', 'failed', 'cancelled', 'superseded'] as const;
 
-export const EVAL_EXPERIENCE_ROLE_MAX = 120;
-export const EVAL_EXPERIENCE_ERROR_MAX = 120;
 
 export const EVAL_SET_NAME_MAX = 120;
 export const EVAL_SET_DESCRIPTION_MAX = 2_000;

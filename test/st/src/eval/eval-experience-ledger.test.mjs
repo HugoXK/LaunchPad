@@ -336,6 +336,24 @@ test('a later merge or head move re-records the same episode', t => {
   assert.equal(store.get("SELECT count(*) n FROM eval_experiences WHERE task_id='task-1'").n, 1);
 });
 
+test('a review object closing later re-records the episode', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store);
+  seedRuns(store);
+  // The review subject is still open when the episode is first written.
+  store.run('INSERT INTO review_objects(repository_id,kind,object_number,closed_at) VALUES(?,?,?,?)', 'repo-1', 'review.pr', 7, null);
+  const first = recordEvalExperience(store, 'task-1');
+  assert.equal(getEvalExperience(store, first.id).subject_number, 7);
+
+  // Closing the reviewed object does not bump `tasks.updated_at`; the sweeper has to notice it directly.
+  store.run("UPDATE review_objects SET closed_at='2099-01-02T00:00:00.000Z' WHERE repository_id='repo-1' AND object_number=7");
+  const swept = sweepEvalExperiences(store, { limit: 10 });
+  assert.equal(swept.recorded, 1);
+  assert.equal(store.get("SELECT count(*) n FROM eval_experiences WHERE task_id='task-1'").n, 1);
+});
+
 test('a joined head move counts and platform coordination is not human activity', t => {
   const store = fixtureStore(database(t), randomBytes(32));
   t.after(() => store.close());

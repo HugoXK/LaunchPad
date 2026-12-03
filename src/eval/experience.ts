@@ -596,10 +596,29 @@ export function sweepEvalExperiences(
                        WHERE b.repository_id=t.repository_id AND b.source_task_id=t.id AND b.number=s.number)
           )
       )` : '';
+  // A reviewed Issue/PR closes in `review_objects.closed_at`, which also does not bump `tasks.updated_at`.
+  // Resolve the same subject number/kind the evidence reader uses, including a target-only request.
+  const reviewLater = store.hasTable('review_objects')
+    ? ` OR EXISTS (
+        SELECT 1 FROM review_objects o
+        WHERE o.repository_id=t.repository_id
+          AND o.closed_at IS NOT NULL AND o.closed_at > e.recorded_at
+          AND o.object_number = COALESCE(
+            CASE WHEN json_valid(t.input) THEN json_extract(t.input,'$.target.number') END,
+            t.object_number,
+            CASE WHEN json_valid(t.input) THEN json_extract(t.input,'$.bot_pr.number') END
+          )
+          AND o.kind = CASE
+            WHEN t.kind LIKE '%.issue' THEN 'review.issue'
+            WHEN t.kind LIKE '%.pr' THEN 'review.pr'
+            WHEN json_valid(t.input) AND json_extract(t.input,'$.target.type')='issue' THEN 'review.issue'
+            ELSE 'review.pr'
+          END
+      )` : '';
   const rows = store.all(
     `SELECT t.id FROM tasks t LEFT JOIN eval_experiences e ON e.task_id=t.id
      WHERE t.status IN (${statuses})
-       AND (e.task_id IS NULL OR e.recorded_at < t.updated_at${mergedLater}${stateLater}) ${repository}
+       AND (e.task_id IS NULL OR e.recorded_at < t.updated_at${mergedLater}${stateLater}${reviewLater}) ${repository}
      ORDER BY t.updated_at, t.id LIMIT ?`,
     ...args, limit + 1,
   );
@@ -625,6 +644,7 @@ export function sweepEvalExperiences(
  */
 export class EvalExperienceSweep {
   private timer: ReturnType<typeof setInterval> | null = null;
+  private deferred: ReturnType<typeof setTimeout> | null = null;
   constructor(private readonly store: Store) {}
 
   start(intervalMs = 10 * 60_000, pages = 5): this {
@@ -635,21 +655,25 @@ export class EvalExperienceSweep {
           const result = sweepEvalExperiences(this.store, { limit: 200 });
           if (!result.has_more) break;
         }
-      } catch {
+      } catch (error) {
         // A busy or closing database must not take the process down from a timer callback; the next
-        // interval retries the same rows.
+        // interval retries the same rows, but the failure stays visible in the log.
+        console.error('[eval] experience sweep failed:', error);
       }
     };
     this.timer = setInterval(tick, intervalMs);
     this.timer.unref();
     // Defer the backfill so boot is not blocked by a multi-second first sweep.
-    setTimeout(tick, 0).unref();
+    this.deferred = setTimeout(tick, 0);
+    this.deferred.unref();
     return this;
   }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);
+    if (this.deferred) clearTimeout(this.deferred);
     this.timer = null;
+    this.deferred = null;
   }
 }
 
