@@ -136,6 +136,12 @@ test('filters, thresholds and scan limits stay explicit', t => {
   const limited = diagnoseEvalExperiences(store, { scanLimit: 2 });
   assert.equal(limited.truncated, true);
   assert.equal(limited.scanned, 2);
+
+  // A second failure signature gives the result limit something to truncate.
+  seedTask(store, 'task-dev', { kind: 'development.issue', status: 'failed', number: 51, at: '2026-01-02T00:00:00.000Z' });
+  recordEvalExperience(store, 'task-dev');
+  assert.equal(diagnoseEvalExperiences(store).clusters.length, 2);
+  assert.equal(diagnoseEvalExperiences(store, { limit: 1 }).clusters.length, 1);
 });
 
 test('role=unknown selects the missing-role cluster and an empty role is rejected', t => {
