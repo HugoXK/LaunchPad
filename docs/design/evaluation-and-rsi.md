@@ -191,9 +191,10 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 `sweepEvalExperiences` 只选择**终态任务**（`succeeded` / `completed` / `pr_opened` / `failed` / `cancelled` / `superseded`），并且满足：
 
 - 账本里还没有这条任务；或
-- 账本的 `recorded_at` 早于任务的 `updated_at`。
+- 账本的 `recorded_at` 早于任务的 `updated_at`；或
+- 任务的 merge/state 或所审对象在那之后才更新：`task_merge_requests`、`bot_pr_states`（按真实 bot PR 号，含 `input.bot_pr` 与 `bot_pull_requests` 链接）或 `review_objects.closed_at`（按解析出的对象类型与编号，含 target-only review）。`closed_at` 以毫秒存储，比较时显式换算。
 
-因此重复扫描是幂等的：任务后来从 `succeeded` 变成 `failed`，或 PR 后来合并，只会重写同一条经验，不会追加矛盾记录。单次扫描有数量上限并返回 `has_more`，调用方重复执行即可补齐。
+因此重复扫描是幂等的：任务后来从 `succeeded` 变成 `failed`、PR 后来合并或所审 Issue/PR 后来关闭，只会重写同一条经验，不会追加矛盾记录。单次扫描有数量上限并返回 `has_more`，调用方重复执行即可补齐。
 
 ### 证据边界
 

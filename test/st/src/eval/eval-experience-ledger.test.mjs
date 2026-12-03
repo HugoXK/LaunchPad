@@ -12,6 +12,7 @@ import {
   recordEvalExperience,
   sweepEvalExperiences,
 } from '../../../../dist/eval/experience.js';
+import { insertReviewUpdate } from '../../../../dist/storage/dispatch-payloads.js';
 
 const HEAD = 'a'.repeat(40);
 
@@ -374,6 +375,27 @@ test('a joined head move counts and platform coordination is not human activity'
   const experience = recordEvalExperience(store, 'task-1');
   assert.equal(experience.signals.human_updates, 0);
   assert.equal(experience.signals.head_moves_after_review, 1);
+});
+
+test('a large review update stored as a blob still counts as human activity', t => {
+  const store = fixtureStore(database(t), randomBytes(32));
+  t.after(() => store.close());
+  seedRepository(store);
+  seedTask(store);
+  seedRuns(store);
+  // Bodies over 2 KiB are written as `{"$reviewBody": <blob>}`; reading the row as plain JSON loses
+  // the actor/comment and would silently drop real human reviews.
+  const body = 'details '.repeat(600);
+  assert.ok(body.length > 2048);
+  insertReviewUpdate(store, 'task-1', 'repo-1', 'u-large', {
+    reason: 'issue_comment',
+    comment: { user: { login: 'alice' }, created_at: '2026-01-01T00:02:00.000Z', body },
+    at: '2026-01-01T00:02:00.000Z',
+  });
+  const experience = recordEvalExperience(store, 'task-1');
+  assert.equal(experience.signals.human_updates, 1);
+  assert.equal(experience.signals.human_comments, 1);
+  assert.equal(experience.signals.latest_human_update_at, '2026-01-01T00:02:00.000Z');
 });
 
 test('windows filter on episode time, not on the day the row was recorded', t => {

@@ -1,5 +1,6 @@
 import type { Row, Store } from '../storage/database.js';
 import { fail, randomId, type Json } from '../core/security.js';
+import { dispatchUpdateData } from '../storage/dispatch-payloads.js';
 import {
   EVAL_EXPERIENCE_OUTCOMES,
   EVAL_EXPERIENCE_TERMINAL_STATUSES,
@@ -104,6 +105,7 @@ export interface EvalExperienceSummary {
 }
 
 function jsonObject(value: unknown): Record<string, any> {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, any>;
   if (typeof value !== 'string' || !value) return {};
   try {
     const parsed = JSON.parse(value);
@@ -292,7 +294,9 @@ function reviewEvidence(
   let headMoves = 0;
   let latestUpdateId: number | null = null;
   for (const row of store.all('SELECT id,data FROM review_updates WHERE task_id=? ORDER BY id', taskId)) {
-    const data = jsonObject(row.data);
+    // Bodies over 2 KiB are stored as a trajectory blob (`$reviewBody`) and merged dispatches keep their
+    // payload in a reference; a plain JSON.parse would see neither and drop large human activity.
+    const data = jsonObject(dispatchUpdateData(store, row.data, () => null));
     const comment = data.comment && typeof data.comment === 'object' ? data.comment : null;
     const review = data.review && typeof data.review === 'object' ? data.review : null;
     const actor = String(comment?.user?.login ?? review?.user?.login ?? data.actor ?? '').toLowerCase() || null;
