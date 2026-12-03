@@ -46,11 +46,12 @@ const usage = (store, repo) => Object.fromEntries(store.all('SELECT kind,count,b
 
 test('settings default to keeping everything, validate their ranges per field, and every change is audited', t => {
   const { store } = fixture(t);
-  assert.deepEqual(retentionSettings(store), { trajectory_days: null, trajectory_days_by_project: {}, manager_payload_days: 2, workspace_finished_days: 1, workspace_failed_days: 7, webhook_payload_days: null, project_notes_keep_versions: 50, project_notes_keep_days: 30, feedback_days: null });
+  assert.deepEqual(retentionSettings(store), { trajectory_days: null, trajectory_days_by_project: {}, manager_payload_days: 2, workspace_finished_days: 1, workspace_failed_days: 7, webhook_payload_days: null, project_notes_keep_versions: 50, project_notes_keep_days: 30, feedback_days: null, eval_usage_days: 90 });
   const refused = (input, field) => assert.throws(() => saveRetention(store, 'admin', input), error => error.code === 'storage_retention_invalid' && error.field === field, JSON.stringify(input));
   refused({ trajectory_days: 0 }, 'trajectory_days'); refused({ trajectory_days: 3651 }, 'trajectory_days'); refused({ trajectory_days: 1.5 }, 'trajectory_days');
   refused({ manager_payload_days: null }, 'manager_payload_days'); refused({ webhook_payload_days: 6 }, 'webhook_payload_days');
   refused({ feedback_days: 0 }, 'feedback_days'); refused({ feedback_days: 3651 }, 'feedback_days');
+  refused({ eval_usage_days: 0 }, 'eval_usage_days'); refused({ eval_usage_days: null }, 'eval_usage_days');
   refused({ workspace_failed_days: '7' }, 'workspace_failed_days'); refused({ unknown: 1 }, 'unknown');
   refused({ trajectory_days_by_project: { 999: 5 } }, 'trajectory_days_by_project'); refused({ trajectory_days_by_project: { 101: 0 } }, 'trajectory_days_by_project');
   assert.throws(() => saveRetention(store, 'admin', {}), error => error.code === 'storage_retention_invalid');

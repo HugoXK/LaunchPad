@@ -19,6 +19,7 @@ import { pruneSyncData } from '../sync/storage.js';
 import { removeDeliveryBody } from './webhook-bodies.js';
 import { pruneWebhookInbox } from '../app/webhook-processor.js';
 import { retainDispatchDelivery } from './dispatch-payloads.js';
+import { pruneEvalUsage } from '../eval/runs.js';
 
 // Cleanup by days (#671). One set of settings for what the bot keeps and for how long, saved in settings.storage_retention
 // by platform administrators (audited) and applied by a daily background job in bounded batches. A cleanup removes
@@ -43,11 +44,13 @@ export interface RetentionSettings {
   project_notes_keep_versions: number | null;
   project_notes_keep_days: number | null;
   feedback_days: number | null;
+  eval_usage_days: number;
 }
 export const retentionDefaults: RetentionSettings = { trajectory_days: null, trajectory_days_by_project: {}, manager_payload_days: 2, workspace_finished_days: 1,
-  workspace_failed_days: 7, webhook_payload_days: null, project_notes_keep_versions: 50, project_notes_keep_days: 30, feedback_days: null };
+  workspace_failed_days: 7, webhook_payload_days: null, project_notes_keep_versions: 50, project_notes_keep_days: 30, feedback_days: null,
+  eval_usage_days: 90 };
 export const retentionBounds: Record<string, [number, number]> = { trajectory_days: [1, 3650], manager_payload_days: [1, 365], workspace_finished_days: [1, 365],
-  workspace_failed_days: [1, 365], webhook_payload_days: [7, 3650], project_notes_keep_versions: [1, 10000], project_notes_keep_days: [1, 3650], feedback_days: [1, 3650] };
+  workspace_failed_days: [1, 365], webhook_payload_days: [7, 3650], project_notes_keep_versions: [1, 10000], project_notes_keep_days: [1, 3650], feedback_days: [1, 3650], eval_usage_days: [1, 3650] };
 const nullable = new Set(['trajectory_days', 'webhook_payload_days', 'project_notes_keep_versions', 'project_notes_keep_days', 'feedback_days']);
 const day = 24 * 3600_000;
 // Statuses after which a task's files are not read again by its own execution (src/projects/workspace-cleanup.ts).
@@ -230,6 +233,16 @@ export class RetentionCleanup {
         }
       }
     } catch (error) { memoryConsolidationRuns.failed = 1; this.failure('memory_consolidation_runs', error); }
+    const evalUsage = { count: 0, failed: 0 };
+    try {
+      const before = new Date(this.now() - settings.eval_usage_days * day).toISOString();
+      while (!this.stopped) {
+        const removed = pruneEvalUsage(this.store, before);
+        evalUsage.count += removed;
+        if (removed < 500) break;
+        await this.pause(this.options.pauseMs ?? 20);
+      }
+    } catch (error) { evalUsage.failed = 1; this.failure('eval_usage', error); }
     const projectNotes = await this.projectNotesHistory(settings);
     const webhookInbox = { count: 0, failed: 0 };
     try {
@@ -242,7 +255,7 @@ export class RetentionCleanup {
       }
     } catch (error) { webhookInbox.failed = 1; this.failure('webhook_inbox', error); }
     if (this.stopped) return {};
-    return this.record({ started_at: started, finished_at: new Date(this.now()).toISOString(), trajectories, deliveries, evidence, channel_resources: channelResources, channel_cards: channelCards, feedback, skill_store: skillStore, sync, commit_checks: commitChecks, event_subscriptions: eventSubscriptions, dispatch_failures:dispatchFailures, dispatch_threads:dispatchThreads, memory_consolidation_runs: memoryConsolidationRuns, project_notes: projectNotes, webhook_inbox: webhookInbox, manager_window: manager, last_error: this.lastError });
+    return this.record({ started_at: started, finished_at: new Date(this.now()).toISOString(), trajectories, deliveries, evidence, channel_resources: channelResources, channel_cards: channelCards, feedback, skill_store: skillStore, sync, commit_checks: commitChecks, event_subscriptions: eventSubscriptions, eval_usage: evalUsage, dispatch_failures:dispatchFailures, dispatch_threads:dispatchThreads, memory_consolidation_runs: memoryConsolidationRuns, project_notes: projectNotes, webhook_inbox: webhookInbox, manager_window: manager, last_error: this.lastError });
   }
 
   private async projectNotesHistory(settings: RetentionSettings): Promise<Removed & { versions: number }> {
