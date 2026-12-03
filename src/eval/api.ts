@@ -12,12 +12,50 @@ import {
   retireEvalTask,
   updateEvalTask,
 } from './service.js';
+import {
+  createEvalRun,
+  evalBudgetLimits,
+  finalizeEvalRun,
+  getEvalRun,
+  listEvalRuns,
+  recordEvalResult,
+  recordEvalUsage,
+  setEvalBudgetLimits,
+} from './runs.js';
+import {
+  evalRunRoot,
+  evalTimeoutMs,
+  executeEvalRun,
+  sidecarRunner,
+  type EvalRunner,
+} from './rsi.js';
 import { EVAL_SPLITS, EVAL_TASK_STATUSES, type EvalSplit, type EvalTaskStatus } from './storage.js';
 
 const setRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})$/;
 const setTasksRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})\/tasks$/;
+const setRunsRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})\/runs$/;
 const taskRoute = /^\/api\/eval\/tasks\/([A-Za-z0-9_-]{1,120})$/;
 const taskRetireRoute = /^\/api\/eval\/tasks\/([A-Za-z0-9_-]{1,120})\/retire$/;
+const runRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})$/;
+const runResultsRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/results$/;
+const runFinalizeRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/finalize$/;
+const runExecuteRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/execute$/;
+const runUsageRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})\/usage$/;
+const budgetRoute = /^\/api\/eval\/budgets\/([A-Za-z0-9_-]{1,120})$/;
+
+/** Injected in tests; production uses the pinned CO-RSI sidecar on the control plane's PATH. */
+export interface EvalApiOptions {
+  runner?: EvalRunner;
+  root?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * Runs currently handed to the sidecar. Execution is a Docker-backed job that can take minutes, so
+ * the request only starts it and the caller polls `GET /api/eval/runs/:id`; a second start while the
+ * first is in flight is refused instead of silently racing two bundles into one ledger row.
+ */
+const running = new Map<string, Promise<unknown>>();
 
 function page(raw: string | null, fallback: number, max: number): number {
   if (raw === null || raw === '') return fallback;
@@ -40,10 +78,17 @@ function statusParam(raw: string | null): EvalTaskStatus | undefined {
 }
 
 /**
- * Super-admin API for the evaluation task bank. It is platform infrastructure for RSI, so it is
- * deliberately not exposed to project actors; project owners read results through the console later.
+ * Super-admin API for the evaluation task bank and runs. It is platform infrastructure for RSI, so it
+ * is deliberately not exposed to project actors; project owners read results through the console later.
  */
-export function evalApi(store: Store, user: Actor, method: string, url: URL, input: Json): Json | undefined {
+export async function evalApi(
+  store: Store,
+  user: Actor,
+  method: string,
+  url: URL,
+  input: Json,
+  options: EvalApiOptions = {},
+): Promise<Json | undefined> {
   const path = url.pathname;
   if (path !== '/api/eval' && !path.startsWith('/api/eval/')) return undefined;
   superAdmin(user);
@@ -76,10 +121,81 @@ export function evalApi(store: Store, user: Actor, method: string, url: URL, inp
     return fail(405, 'method_not_allowed');
   }
 
+  const setRuns = setRunsRoute.exec(path);
+  if (setRuns) {
+    if (method === 'GET') {
+      return listEvalRuns(store, {
+        setId: setRuns[1]!,
+        offset: page(url.searchParams.get('offset'), 0, 1_000_000),
+        limit: page(url.searchParams.get('limit'), 50, 100),
+      }) as unknown as Json;
+    }
+    if (method === 'POST') return createEvalRun(store, { ...(input as Record<string, unknown>), set_id: setRuns[1]! }, user.id) as unknown as Json;
+    return fail(405, 'method_not_allowed');
+  }
+
   const set = setRoute.exec(path);
   if (set) {
     if (method !== 'GET') return fail(405, 'method_not_allowed');
     return getEvalSet(store, set[1]!) as unknown as Json;
+  }
+
+  if (path === '/api/eval/runs') {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return listEvalRuns(store, {
+      repositoryId: url.searchParams.get('repository_id') ?? undefined,
+      offset: page(url.searchParams.get('offset'), 0, 1_000_000),
+      limit: page(url.searchParams.get('limit'), 50, 100),
+    }) as unknown as Json;
+  }
+
+  const runResults = runResultsRoute.exec(path);
+  if (runResults) {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    return recordEvalResult(store, runResults[1]!, input as Record<string, unknown>) as unknown as Json;
+  }
+
+  const runFinalize = runFinalizeRoute.exec(path);
+  if (runFinalize) {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    return finalizeEvalRun(store, runFinalize[1]!, (input as Record<string, unknown>).status, user.id) as unknown as Json;
+  }
+
+  const runExecute = runExecuteRoute.exec(path);
+  if (runExecute) {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    const runId = runExecute[1]!;
+    if (running.has(runId)) fail(409, 'eval_run_executing', 'id');
+    const execution = executeEvalRun(store, runId, {
+      root: options.root ?? evalRunRoot(store),
+      runner: options.runner ?? sidecarRunner(),
+      timeoutMs: options.timeoutMs ?? evalTimeoutMs(),
+    }).finally(() => running.delete(runId));
+    // A failed run is already recorded on the ledger row; the call itself must not reject the
+    // response that was sent before the sidecar finished.
+    execution.catch(() => {});
+    running.set(runId, execution);
+    return { started: true, run: getEvalRun(store, runId).run } as unknown as Json;
+  }
+
+  const runUsage = runUsageRoute.exec(path);
+  if (runUsage) {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    recordEvalUsage(store, runUsage[1]!, input as Record<string, unknown>);
+    return { ok: true } as Json;
+  }
+
+  const run = runRoute.exec(path);
+  if (run) {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return getEvalRun(store, run[1]!) as unknown as Json;
+  }
+
+  const budget = budgetRoute.exec(path);
+  if (budget) {
+    if (method === 'GET') return evalBudgetLimits(store, budget[1]!) as unknown as Json;
+    if (method === 'PUT') return setEvalBudgetLimits(store, budget[1]!, input as Record<string, unknown>, user.id) as unknown as Json;
+    return fail(405, 'method_not_allowed');
   }
 
   if (path === '/api/eval/tasks/import') {

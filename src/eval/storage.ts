@@ -18,6 +18,15 @@ export type EvalSource = typeof EVAL_SOURCES[number];
 export const EVAL_TASK_STATUSES = ['active', 'retired'] as const;
 export type EvalTaskStatus = typeof EVAL_TASK_STATUSES[number];
 
+export const EVAL_RUN_STATUSES = ['running', 'completed', 'failed', 'cancelled'] as const;
+export type EvalRunStatus = typeof EVAL_RUN_STATUSES[number];
+
+export const EVAL_RESULT_STATUSES = ['graded', 'failure', 'error', 'not_started', 'cancelled'] as const;
+export type EvalResultStatus = typeof EVAL_RESULT_STATUSES[number];
+
+export const EVAL_DEFAULT_DAILY_RUNS = 20;
+export const EVAL_DEFAULT_DAILY_TOKENS = 2_000_000;
+
 export const EVAL_SET_NAME_MAX = 120;
 export const EVAL_SET_DESCRIPTION_MAX = 2_000;
 export const EVAL_TASK_TITLE_MAX = 200;
@@ -26,6 +35,16 @@ export const EVAL_TASK_CONTEXT_MAX_BYTES = 256 * 1024;
 export const EVAL_TASK_EXPECTED_MAX_BYTES = 256 * 1024;
 export const EVAL_TASK_TAGS_MAX = 20;
 export const EVAL_TASK_TAG_MAX = 40;
+export const EVAL_TASK_PATHS_MAX = 32;
+export const EVAL_TASK_PATH_MAX = 400;
+export const EVAL_TASK_VERIFY_MAX = 16;
+export const EVAL_TASK_COMMAND_MAX = 2_000;
+export const EVAL_TASK_CHECK_NAME_MAX = 100;
+export const EVAL_TASK_CHECK_TIMEOUT_MAX = 1_800;
+/** A run's bundle is the role under test: `AGENTS.md` plus skill files. */
+export const EVAL_BUNDLE_MAX_FILES = 2_000;
+export const EVAL_BUNDLE_MAX_BYTES = 8 * 1024 * 1024;
+export const EVAL_BUNDLE_FILE_MAX_BYTES = 1024 * 1024;
 
 export interface EvalSetSummary {
   id: string;
@@ -46,12 +65,25 @@ export interface EvalTaskSummary {
   title: string;
   prompt: string;
   context: Json;
+  /**
+   * Where the agent may change files. CO-RSI's Scope and the grader both enforce this, so an empty
+   * list means "no change is acceptable", never "anything goes".
+   */
+  allowed_paths: string[];
+  /** Commands the benchmark runs itself; the agent's own claim is never a score. */
+  verify: EvalVerify[];
   source: EvalSource;
   source_ref: string | null;
   tags: string[];
   status: EvalTaskStatus;
   created_at: string;
   created_by: string | null;
+}
+
+export interface EvalVerify {
+  name: string;
+  command: string;
+  timeout: number;
 }
 
 /** Detail view used by the evaluation runner (PR3), never by the public list endpoints. */
@@ -90,7 +122,71 @@ export function evalStorage(store: Store): void {
     );
     CREATE INDEX IF NOT EXISTS eval_tasks_set_split ON eval_tasks(set_id, split, status);
     CREATE INDEX IF NOT EXISTS eval_tasks_repository ON eval_tasks(repository_id, status);
+    CREATE TABLE IF NOT EXISTS eval_runs(
+      id TEXT PRIMARY KEY,
+      set_id TEXT NOT NULL REFERENCES eval_sets(id) ON DELETE CASCADE,
+      repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+      split TEXT NOT NULL CHECK(split IN ('train','validation','test')),
+      target TEXT NOT NULL DEFAULT '{}',
+      planned_tasks TEXT,
+      status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','completed','failed','cancelled')),
+      rsi_run_id TEXT,
+      runtime_id TEXT,
+      failure_reason TEXT,
+      created_at TEXT NOT NULL,
+      completed_at TEXT,
+      created_by TEXT
+    );
+    CREATE INDEX IF NOT EXISTS eval_runs_set ON eval_runs(set_id, created_at);
+    CREATE INDEX IF NOT EXISTS eval_runs_repository ON eval_runs(repository_id, created_at);
+    CREATE TABLE IF NOT EXISTS eval_results(
+      run_id TEXT NOT NULL REFERENCES eval_runs(id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL REFERENCES eval_tasks(id) ON DELETE CASCADE,
+      repetition INTEGER NOT NULL DEFAULT 0,
+      split TEXT NOT NULL CHECK(split IN ('train','validation','test')),
+      status TEXT NOT NULL CHECK(status IN ('graded','failure','error','not_started','cancelled')),
+      scores TEXT NOT NULL DEFAULT '{}',
+      failures TEXT NOT NULL DEFAULT '[]',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(run_id, task_id, repetition)
+    );
+    CREATE TABLE IF NOT EXISTS eval_usage(
+      run_id TEXT NOT NULL REFERENCES eval_runs(id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL REFERENCES eval_tasks(id) ON DELETE CASCADE,
+      model_id TEXT NOT NULL,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      cost REAL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS eval_usage_run ON eval_usage(run_id);
+    CREATE TABLE IF NOT EXISTS eval_budgets(
+      repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+      day INTEGER NOT NULL,
+      runs INTEGER NOT NULL DEFAULT 0,
+      tokens INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(repository_id, day)
+    );
   `);
+  // Additive migrations for databases created by an earlier evaluation module.
+  addColumns(store, 'eval_tasks', {
+    allowed_paths: "TEXT NOT NULL DEFAULT '[]'",
+    verify: "TEXT NOT NULL DEFAULT '[]'",
+  });
+  addColumns(store, 'eval_runs', {
+    planned_tasks: 'TEXT',
+    rsi_run_id: 'TEXT',
+    runtime_id: 'TEXT',
+    failure_reason: 'TEXT',
+  });
+}
+
+function addColumns(store: Store, table: string, columns: Record<string, string>): void {
+  const existing = new Set(store.all(`PRAGMA table_info(${table})`).map(row => String(row.name)));
+  for (const [name, declaration] of Object.entries(columns)) {
+    if (!existing.has(name)) store.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${declaration}`);
+  }
 }
 
 export function parseEvalSplit(value: unknown): EvalSplit {
@@ -119,6 +215,47 @@ export function evalJsonObject(value: unknown, field: string, maxBytes: number):
   }
   if (Buffer.byteLength(serialized!) > maxBytes) fail(400, 'eval_invalid_' + field, field);
   return value as Json;
+}
+
+/** Reject a path that could escape the workspace or name a device. */
+export function isCanonicalBundlePath(path: string): boolean {
+  if (!path || path.length > EVAL_TASK_PATH_MAX || path.includes('\0') || path.includes('\\')) return false;
+  if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return false;
+  const segments = path.split('/');
+  return segments.every(segment => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+export function evalAllowedPaths(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > EVAL_TASK_PATHS_MAX) fail(400, 'eval_invalid_allowed_paths', 'allowed_paths');
+  const seen = new Set<string>();
+  for (const item of value as unknown[]) {
+    if (typeof item !== 'string' || !isCanonicalBundlePath(item)) fail(400, 'eval_invalid_allowed_paths', 'allowed_paths');
+    seen.add(item as string);
+  }
+  return [...seen];
+}
+
+export function evalVerify(value: unknown): EvalVerify[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > EVAL_TASK_VERIFY_MAX) fail(400, 'eval_invalid_verify', 'verify');
+  const result: EvalVerify[] = [];
+  const names = new Set<string>();
+  for (const entry of value as unknown[]) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail(400, 'eval_invalid_verify', 'verify');
+    const item = entry as Record<string, unknown>;
+    if (Object.keys(item).some(key => !['name', 'command', 'timeout'].includes(key))) fail(400, 'eval_invalid_verify', 'verify');
+    const name = evalText(item.name, 'check_name', EVAL_TASK_CHECK_NAME_MAX).trim();
+    if (names.has(name)) fail(400, 'eval_invalid_verify', 'verify');
+    const command = evalText(item.command, 'command', EVAL_TASK_COMMAND_MAX);
+    const timeout = item.timeout === undefined ? 300 : item.timeout;
+    if (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > EVAL_TASK_CHECK_TIMEOUT_MAX) {
+      fail(400, 'eval_invalid_verify', 'verify');
+    }
+    names.add(name);
+    result.push({ name, command, timeout: timeout as number });
+  }
+  return result;
 }
 
 export function evalTags(value: unknown): string[] {
@@ -162,6 +299,23 @@ function parseTagColumn(value: unknown): string[] {
   }
 }
 
+function parseArrayColumn<T>(value: unknown, accept: (item: unknown) => item is T): T[] {
+  if (typeof value !== 'string') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter(accept) : [];
+  } catch {
+    return [];
+  }
+}
+
+const isPath = (item: unknown): item is string => typeof item === 'string' && isCanonicalBundlePath(item);
+const isVerify = (item: unknown): item is EvalVerify => {
+  if (!item || typeof item !== 'object') return false;
+  const row = item as Record<string, unknown>;
+  return typeof row.name === 'string' && typeof row.command === 'string' && typeof row.timeout === 'number';
+};
+
 export function toEvalTaskSummary(row: Row): EvalTaskSummary {
   return {
     id: String(row.id),
@@ -171,6 +325,8 @@ export function toEvalTaskSummary(row: Row): EvalTaskSummary {
     title: String(row.title),
     prompt: String(row.prompt),
     context: parseJsonColumn(row.context),
+    allowed_paths: parseArrayColumn(row.allowed_paths, isPath),
+    verify: parseArrayColumn(row.verify, isVerify),
     source: String(row.source) as EvalSource,
     source_ref: row.source_ref == null ? null : String(row.source_ref),
     tags: parseTagColumn(row.tags),

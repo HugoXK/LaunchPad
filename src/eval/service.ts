@@ -7,8 +7,10 @@ import {
   EVAL_TASK_EXPECTED_MAX_BYTES,
   EVAL_TASK_PROMPT_MAX,
   EVAL_TASK_TITLE_MAX,
+  evalAllowedPaths,
   evalJsonObject,
   evalTags,
+  evalVerify,
   evalTaskKey,
   evalText,
   parseEvalSource,
@@ -78,17 +80,23 @@ export function listEvalSets(
 function insertTask(
   store: Store,
   set: Row,
-  input: { split: EvalSplit; title: string; prompt: string; context: Json; expected: Json; source: string; sourceRef: string | null; tags: string[] },
+  input: {
+    split: EvalSplit; title: string; prompt: string; context: Json; expected: Json;
+    allowedPaths: string[]; verify: { name: string; command: string; timeout: number }[];
+    source: string; sourceRef: string | null; tags: string[];
+  },
   actor: string,
 ): string {
   const id = randomId();
   const key = evalTaskKey(input.prompt);
   if (store.get('SELECT 1 FROM eval_tasks WHERE set_id=? AND task_key=?', set.id, key)) fail(409, 'eval_task_exists', 'prompt');
   store.run(
-    `INSERT INTO eval_tasks(id,set_id,repository_id,split,task_key,title,prompt,context,expected,source,source_ref,tags,status,created_at,created_by)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO eval_tasks(id,set_id,repository_id,split,task_key,title,prompt,context,expected,allowed_paths,verify,source,source_ref,tags,status,created_at,created_by)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id, set.id, set.repository_id, input.split, key, input.title, input.prompt,
-    JSON.stringify(input.context), JSON.stringify(input.expected), input.source, input.sourceRef,
+    JSON.stringify(input.context), JSON.stringify(input.expected),
+    JSON.stringify(input.allowedPaths), JSON.stringify(input.verify),
+    input.source, input.sourceRef,
     JSON.stringify(input.tags), 'active', nowIso(), actor,
   );
   store.audit(actor, 'eval.task_created', id, String(set.repository_id));
@@ -104,6 +112,8 @@ export function createEvalTask(
     prompt?: unknown;
     context?: unknown;
     expected?: unknown;
+    allowed_paths?: unknown;
+    verify?: unknown;
     tags?: unknown;
   },
   actor: string,
@@ -115,9 +125,11 @@ export function createEvalTask(
   const prompt = evalText(input.prompt, 'prompt', EVAL_TASK_PROMPT_MAX);
   const context = evalJsonObject(input.context, 'context', EVAL_TASK_CONTEXT_MAX_BYTES);
   const expected = evalJsonObject(input.expected ?? {}, 'expected', EVAL_TASK_EXPECTED_MAX_BYTES);
+  const allowedPaths = evalAllowedPaths(input.allowed_paths);
+  const verify = evalVerify(input.verify);
   const tags = evalTags(input.tags);
   return store.transaction(() => {
-    const id = insertTask(store, set!, { split, title, prompt, context, expected, source: 'manual', sourceRef: null, tags }, actor);
+    const id = insertTask(store, set!, { split, title, prompt, context, expected, allowedPaths, verify, source: 'manual', sourceRef: null, tags }, actor);
     return getEvalTask(store, id);
   });
 }
@@ -169,12 +181,26 @@ export function retireEvalTask(store: Store, id: string, actor: string): EvalTas
 export function updateEvalTask(
   store: Store,
   id: string,
-  input: { title?: unknown; prompt?: unknown; context?: unknown; expected?: unknown; tags?: unknown },
+  input: {
+    title?: unknown; prompt?: unknown; context?: unknown; expected?: unknown;
+    allowed_paths?: unknown; verify?: unknown; tags?: unknown;
+  },
   actor: string,
 ): EvalTaskDetail {
   const row = store.get('SELECT * FROM eval_tasks WHERE id=?', id);
   if (!row) fail(404, 'eval_task_not_found', 'id');
   if (String(row!.status) !== 'active') fail(409, 'eval_task_retired', 'id');
+  // The split is fixed for the life of a task; silently ignoring it would let a caller believe it moved.
+  for (const key of Object.keys(input)) {
+    if (!['title', 'prompt', 'context', 'expected', 'allowed_paths', 'verify', 'tags'].includes(key)) fail(400, 'eval_task_field_unsupported', key);
+  }
+  // A running plan scores the task content CO-RSI already froze: `verify` commands, allowed paths and
+  // private expectations. Editing it now would grade new content under the old plan, so freeze it.
+  const planned = store.get(
+    "SELECT 1 FROM eval_runs WHERE status='running' AND EXISTS (SELECT 1 FROM json_each(planned_tasks) p WHERE p.value=?) LIMIT 1",
+    id,
+  );
+  if (planned) fail(409, 'eval_task_in_running_run', 'id');
   const title = input.title === undefined ? String(row!.title) : evalText(input.title, 'title', EVAL_TASK_TITLE_MAX);
   const prompt = input.prompt === undefined ? String(row!.prompt) : evalText(input.prompt, 'prompt', EVAL_TASK_PROMPT_MAX);
   const context = input.context === undefined
@@ -183,6 +209,12 @@ export function updateEvalTask(
   const expected = input.expected === undefined
     ? parseStoredJson(String(row!.expected ?? '{}'))
     : evalJsonObject(input.expected, 'expected', EVAL_TASK_EXPECTED_MAX_BYTES);
+  const allowedPaths = input.allowed_paths === undefined
+    ? JSON.parse(String(row!.allowed_paths ?? '[]')) as string[]
+    : evalAllowedPaths(input.allowed_paths);
+  const verify = input.verify === undefined
+    ? JSON.parse(String(row!.verify ?? '[]')) as { name: string; command: string; timeout: number }[]
+    : evalVerify(input.verify);
   const tags = input.tags === undefined ? JSON.parse(String(row!.tags ?? '[]')) as string[] : evalTags(input.tags);
   const key = evalTaskKey(prompt);
   if (key !== String(row!.task_key) && store.get('SELECT 1 FROM eval_tasks WHERE set_id=? AND task_key=? AND id<>?', String(row!.set_id), key, id)) {
@@ -190,8 +222,9 @@ export function updateEvalTask(
   }
   store.transaction(() => {
     store.run(
-      'UPDATE eval_tasks SET task_key=?,title=?,prompt=?,context=?,expected=?,tags=? WHERE id=?',
-      key, title, prompt, JSON.stringify(context), JSON.stringify(expected), JSON.stringify(tags), id,
+      'UPDATE eval_tasks SET task_key=?,title=?,prompt=?,context=?,expected=?,allowed_paths=?,verify=?,tags=? WHERE id=?',
+      key, title, prompt, JSON.stringify(context), JSON.stringify(expected),
+      JSON.stringify(allowedPaths), JSON.stringify(verify), JSON.stringify(tags), id,
     );
     store.audit(actor, 'eval.task_updated', id, String(row!.repository_id));
   });
@@ -218,6 +251,8 @@ export function importEvalTaskFromHistory(
     split?: unknown;
     task_id?: unknown;
     expected?: unknown;
+    allowed_paths?: unknown;
+    verify?: unknown;
     prompt?: unknown;
     title?: unknown;
     tags?: unknown;
@@ -255,6 +290,8 @@ export function importEvalTaskFromHistory(
       prompt: evalText(prompt, 'prompt', EVAL_TASK_PROMPT_MAX),
       context: { kind: String(task!.kind ?? ''), task_id: taskId },
       expected,
+      allowedPaths: evalAllowedPaths(input.allowed_paths),
+      verify: evalVerify(input.verify),
       source: parseEvalSource('task_history'),
       sourceRef: 'tasks:' + taskId,
       tags,
