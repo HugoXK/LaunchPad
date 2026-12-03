@@ -152,7 +152,7 @@ rsi/
   tests/
 ```
 
-Docker 与 TypeScript 侧（`src/eval/rsi.ts`）随后续评测运行 PR 引入；本 PR 只交付可独立验证的评分与桥接内核。
+TypeScript 侧的桥接（`src/eval/rsi.ts`）在评测运行 PR 中引入：控制面物化 spec 与 bundle、启动 sidecar、投影 report。运行 sidecar 需要目标环境提供 Python 3.11–3.13 与已安装的 `corsi`（固定提交），控制面镜像如何携带这套运行时在集成阶段处理。
 
 ## 关键取舍
 
@@ -170,7 +170,7 @@ Docker 与 TypeScript 侧（`src/eval/rsi.ts`）随后续评测运行 PR 引入�
 ## 迁移计划
 
 1. **阶段一：桥接骨架（本 PR）**。注册 Harness/Benchmark、spec → Recipe（冻结评测与 RRSI 演进两种模式）、运行与报告投影、Scope 判定、评分适配器与单测；`plan` 与 `run` 已在本机跑通到“需要 Docker 网关”为止。
-2. **阶段二：接入评测运行**。控制面生成 spec、启动 sidecar、把 report 写成运行/结果投影；候选 scope 校验调用 sidecar。
+2. **阶段二：接入评测运行（已实现）**。控制面生成 spec、启动 sidecar、把 report 写成运行/结果投影；候选 scope 校验调用 sidecar。运行时打包（Python 与 `corsi` 依赖）随部署集成补齐。
 3. **阶段三：经验与在线**。生产经验、cohort、金丝雀改为消费 CO-RSI report，保留 LaunchPad 独有的在线分流与人工晋升。
 4. **阶段四：控制台**。题目、运行、候选 diff、cohort、金丝雀证据、晋升/回滚。
 

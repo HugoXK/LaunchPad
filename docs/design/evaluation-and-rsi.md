@@ -1,14 +1,15 @@
-# 评测任务银行与 RSI
+# 评测任务银行与 RSI 运行账本
 
 ## 定位
 
 评测任务银行（evaluation task bank）是 RSI（受限工件层的并行搜索与治理）的可复算地基。它把"一次成功或失败的历史任务"固化成一条可重复执行的 benchmark 题目，并把答案与题面分离。没有这一层，候选技能无法证明"更好"，任何自进化都只是漂移。
 
-边界：
+本模块在 LaunchPad 内只承担**多租户与账本**这一侧：
 
+- 题目、运行、结果、用量与预算都进控制面 SQLite，按仓库隔离。
+- 评分、Scope、快照与报告由固定版本的 CO-RSI 内核完成（见 [RSI 与 CO-RSI 的集成](rsi-co-rsi-integration.md)），LaunchPad 不自研评分器，也不重新推导可比性。
 - 只由平台超管维护，属于平台基础设施，不对项目角色开放写接口。
 - 题目面向**平台自身的角色行为**（如 Issue 交付、CI 排查、检视），不是仓库里的单元测试。
-- 不引入 CO-RSI 代码；本模块是 CO-RSI 的 Target / Benchmark / Gate 三个接口在 LaunchPad 内的原生落点。
 
 ## 数据模型
 
@@ -16,10 +17,36 @@
 | --- | --- | --- |
 | `eval_sets` | 一个仓库的一组评测题 | `repository_id` 外键到 `repositories`，删除仓库时级联清理 |
 | `eval_tasks` | 单道题 | `split` 三选一；`task_key` 在 set 内唯一 |
+| `eval_runs` | 一次冻结评测 | `target` 是待测角色工件；`planned_tasks` 是创建时冻结的题目 id 列表 |
+| `eval_results` | 每道题的投影结果 | `(run_id, task_id, repetition)` 主键，重复写入幂等 |
+| `eval_usage` | 逐次模型调用成本 | 只服务评测，不写生产 `model_requests` |
+| `eval_budgets` | 每仓库每日预算 | `(repository_id, day)` 主键，按自然日累计 |
 
-`eval_tasks` 的公开字段是 `prompt` 与 `context`；`expected` 是 **benchmark 私有工件**，只由评测运行（后续版本）读取，任何列表接口都不返回。
+`eval_tasks` 的公开字段是 `prompt` 与 `context`；`expected`、`allowed_paths` 与 `verify` 是 **benchmark 私有工件**，只由评测运行读取，任何列表接口都不返回。`verify` 由 sidecar 以控制面身份执行，因此题目维护等同控制面代码执行权限，只对平台超管开放。
 
-### 三个切分
+- `allowed_paths`：agent 允许改动的路径；空列表表示"不允许任何改动"，不是"全部允许"。
+- `verify`：benchmark 自己执行的校验命令（名称、命令、超时），agent 的自述永远不算分数。
+- `expected`：随私有工件保存的期望结果，参与运行时身份；判定以 `allowed_paths` 与 `verify` 的观测结果为准。
+
+### 运行工件
+
+`eval_runs.target` 冻结本次要测的角色 bundle 与其 Scope：
+
+```json
+{
+  "files": { "AGENTS.md": "# Role…", "skills/fix/SKILL.md": "# Fix…" },
+  "scope": { "editable": ["AGENTS.md", "skills/**"], "no_access": [".git/**"] }
+}
+```
+
+存内容而不是宿主路径，运行时可物化到控制面自己的临时目录，也保证同一 run 可复算。`AGENTS.md` 必须存在且非空；路径必须是规范的相对路径（拒绝 `..`、绝对路径、反斜杠与设备名）。
+
+`planned_tasks` 只存题目 id。题目内容、私有答案与评分器的身份由 CO-RSI 在 prepare 阶段计算成 `runtime_id`：
+
+- 两次运行的 `runtime_id` 相同，才说明它们评测的是同一套题与同一个评分器，数字可比。
+- LaunchPad 不维护第二份内容指纹；早期版本写入的 `{id, hash}` 仍可读出 id。
+
+## 三个切分
 
 | split | 谁使用 | 作用 |
 | --- | --- | --- |
@@ -28,6 +55,8 @@
 | `test` | 最终复核 | 不向候选反馈 |
 
 `task_key` 始终由规范化题面（去首尾空白、统一换行）的哈希生成，`source_ref` 只做来源溯源，不参与唯一性。因此同一题面无论是手工录入、从历史任务导入还是来自不同任务，都只能占一个切分，避免答案经训练切分泄漏到测试切分。
+
+CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切分统一映射进去；导入报告时按 `eval_runs.split` 回填真实切分，账本仍然保留三切分语义。
 
 ## 来源
 
@@ -38,6 +67,42 @@
 | `failure` | 从失败簇生成（后续版本） | 人工校验后补充 |
 
 导入只复制题面（`task_records.contract.goal`，缺失时退回任务摘要）与来源引用，不会把历史执行结果当成标准答案。
+
+## 执行
+
+`POST /api/eval/runs/:id/execute` 启动一次冻结评测：
+
+1. 校验 run 仍为 `running`，准备目录为 `<数据库同目录>/eval-runs/<runId>`（可用 `BOT_EVAL_RUNS_DIR` 覆盖）。
+2. 按 `target.files` 物化 bundle；把冻结题面、`allowed_paths`、`verify` 与 `expected` 写成 `tasks/val.json`。
+3. 写 `spec.json`：`mode: "evaluate"`、`loop.max_attempts: 0`、`evaluation.repetitions: 1`、今日剩余 token 预算。
+4. 通过 sidecar 执行固定版本的 CO-RSI：`python -m launchpad_rsi run --spec … --output …`。
+5. 读回报告并投影到 `eval_results`，记录 `rsi_run_id` 与 `runtime_id`，关闭 run。
+
+执行是 Docker 支撑的长任务，HTTP 请求只负责启动并立即返回 `{started: true}`，调用方轮询 `GET /api/eval/runs/:id`。同一 run 正在执行时再次启动返回 `409 eval_run_executing`。
+
+相关环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `BOT_EVAL_PYTHON` | sidecar 解释器，默认 `python3` |
+| `BOT_EVAL_RSI_HOME` | `launchpad_rsi` 包所在目录，默认指向构建产物旁的 `rsi/`；镜像部署需保证该目录与 `corsi` 已就位 |
+| `BOT_EVAL_RUNS_DIR` | 运行目录根，默认数据库同目录的 `eval-runs/` |
+| `BOT_EVAL_TIMEOUT_MS` | 单次 sidecar 超时，默认 15 分钟，最小 1 分钟、最大 2 小时 |
+
+### 报告投影（fail-closed）
+
+- 只有 CO-RSI 记录为 `graded` 且 `correct ∈ [0,1]` 的题才计分；`graded` 却给出不可用分数时记为 `error`，绝不通过。
+- `error` / `cancelled` 直接落为同名结果，不补分数；`not_started` 是"没有结果行"，不是一条空分记录。
+- CO-RSI 的运行状态不是 `stopped`（例如只到 `prepared`）或报告不可读时，run 关闭为 `failed` 并记录 `failure_reason`；runner 抛错同样如此。
+- 汇总的 `metrics.correct` 以**计划题数为分母**（与 CO-RSI 的评分口径一致），未评分的题按 0 计入；`coverage` 单独展示实际完成比例，避免"崩溃得少所以分数高"。
+
+### 预算
+
+- 每仓库每日默认 20 次运行、200 万 token，可由超管覆盖。
+- 新 run 创建时预占一次运行额度；结果写入时按 token 增量计费，跨 UTC 日按写入当天计费。
+- 同一 `(run, task, repetition)` 重写只计增量；负增量会退回额度。
+- 超过运行额度返回 `429 eval_budget_exhausted`；超过 token 额度同样拒绝结果写入。
+- `eval_usage` 是外部执行端或显式上报接口写入的逐次调用明细，按存储保留窗口清理；sidecar 运行的 token 消耗由 `eval_results.scores.tokens` 计入预算。`eval_results` 与 run 汇总保留，作为后续比较的证据。
 
 ## HTTP API
 
@@ -51,21 +116,32 @@
 | `GET /api/eval/sets/:id/tasks?split=&status=` | 列出题目（不含 `expected`） |
 | `POST /api/eval/sets/:id/tasks` | 新建题目 |
 | `POST /api/eval/tasks/import` | 从 `tasks` 导入一条题目 |
-| `PATCH /api/eval/tasks/:id` | 修订题面、标题、上下文、标签与 `expected`；题面变化会重算 `task_key`，切分不可改 |
+| `PATCH /api/eval/tasks/:id` | 修订题面、标题、上下文、允许路径、校验命令、标签与 `expected`；题面变化会重算 `task_key`，切分不可改；正在被运行引用的题目冻结 |
 | `GET /api/eval/tasks/:id` | 读取题目详情（含 `expected`） |
 | `POST /api/eval/tasks/:id/retire` | 退役题目（保留历史，不再计入活跃题数） |
+| `GET /api/eval/sets/:id/runs` | 列出该评测集的运行 |
+| `POST /api/eval/sets/:id/runs` | 创建冻结运行（`target` 必填） |
+| `GET /api/eval/runs?repository_id=` | 列出运行 |
+| `GET /api/eval/runs/:id` | 读取运行、题目结果、汇总与用量 |
+| `POST /api/eval/runs/:id/execute` | 启动 CO-RSI 冻结评测（异步，立即返回） |
+| `POST /api/eval/runs/:id/results` | 显式写入一条结果（sidecar 或外部执行端） |
+| `POST /api/eval/runs/:id/usage` | 记录一次模型调用成本 |
+| `POST /api/eval/runs/:id/finalize` | 关闭运行（`completed` / `failed` / `cancelled`） |
+| `GET/PUT /api/eval/budgets/:repository_id` | 读取或设置每日运行与 token 预算 |
 
 ## 与 CO-RSI 的对应关系
 
 | CO-RSI 概念 | 本模块 |
 | --- | --- |
-| Benchmark 的固定任务与私有答案 | `eval_tasks.prompt` / `eval_tasks.expected` |
-| Train / Validation / Test 三分 | `eval_tasks.split` + `task_key` 唯一约束 |
-| 报告中的 `complete` / `valid` / `coverage` | 由后续评测运行按结果重算 |
+| Benchmark 的固定任务与私有答案 | `eval_tasks.prompt` / `expected` / `allowed_paths` / `verify` |
+| Train / Validation / Test 三分 | `eval_tasks.split` + `task_key` 唯一约束，运行时映射到 `val` 端口 |
+| `spec.json` | 由 `eval_runs` 物化：`mode: evaluate`、`loop.max_attempts: 0`、单次重复 |
+| `runtime_id` | `eval_runs.runtime_id`，可比性唯一标识 |
+| `per_task[].status` / `scores` | `eval_results.status` / `scores` |
+| `coverage` / `valid` / 报告状态 | run 汇总与 `failure_reason` |
 
 ## 演进计划
 
-1. 确定性评分器（分层信号、`zero_is_failure`）。
-2. 评测运行与独立用量账本（不写生产 `model_requests`）。
-3. 技能候选与 Scope 校验（`Editable` / `Readonly` / `NoAccess`）。
-4. 对照评测门禁与晋升回滚（严格提升 + retention + 成本比）。
+1. 用 sidecar 的 `scopeguard` 校验候选 Scope，拒绝越界改动（后续版本）。
+2. 消费 CO-RSI 的 `rrsi_gate` 准入决策，替换当前简化的门禁规则（后续版本）。
+3. 以 `mode: evolve` 生成候选，串起生产经验、候选、评测、门禁与金丝雀（后续版本）。
