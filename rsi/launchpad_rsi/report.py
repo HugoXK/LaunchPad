@@ -34,6 +34,16 @@ def collect_report(run_dir: str | Path, *, exit_code: int = 0, stderr: str = "")
             usage={},
         )
     per_task = _per_task(directory, raw)
+    evaluations = [
+        {
+            key: row.get(key)
+            for key in (
+                "evaluation_id", "split", "complete", "coverage", "metrics", "failures",
+                "planned", "valid", "failure_scored", "errors", "cancelled", "not_started",
+            )
+        }
+        for row in raw.get("evaluations", [])
+    ]
     return dict(
         schema_version=SCHEMA_VERSION,
         run_id=raw["run_id"],
@@ -41,25 +51,28 @@ def collect_report(run_dir: str | Path, *, exit_code: int = 0, stderr: str = "")
         mode=raw.get("mode"),
         reason=raw.get("reason"),
         root_id=raw.get("root_id"),
+        # CO-RSI's benchmark identity: two runs that report the same runtime_id scored the same
+        # prepared task bank with the same grader, so their numbers are comparable.
+        runtime_id=_runtime_id(raw),
         selected_version=raw.get("selected_version"),
         complete_read=raw.get("complete_read", False),
         warning=raw.get("warning"),
         attempts=[_attempt(row) for row in raw.get("attempts", [])],
-        evaluations=[
-            {
-                key: row.get(key)
-                for key in (
-                    "evaluation_id", "split", "complete", "coverage", "metrics", "failures",
-                    "planned", "valid", "failure_scored", "errors", "cancelled", "not_started",
-                )
-            }
-            for row in raw.get("evaluations", [])
-        ],
+        evaluations=evaluations,
         per_task=per_task,
         usage=raw.get("usage") or {},
         exit_code=exit_code,
         stderr=stderr[-8000:],
     )
+
+
+def _runtime_id(raw: dict) -> str | None:
+    """Read the prepared benchmark identity CO-RSI records on each evaluation."""
+    for row in raw.get("evaluations", []):
+        conditions = row.get("conditions")
+        if isinstance(conditions, dict) and isinstance(conditions.get("runtime_id"), str):
+            return conditions["runtime_id"]
+    return None
 
 
 def _attempt(row: dict) -> dict:

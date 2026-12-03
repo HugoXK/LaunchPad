@@ -138,16 +138,12 @@ def build_recipe(spec: dict, *, source: str | Path) -> dict:
             splits=dict(spec["splits"]),
             workspace=spec["workspace"],
             counts={
-                split: _count(path)
-                for split, path in spec["splits"].items()
+                split: _count(spec["splits"][split]) if split in spec["splits"] else 0
+                for split in ("train", "val", "test")
             },
         ),
     )
-    operators = {key: _copy(value) for key, value in RRSI_OPERATORS.items()}
-    operator_config = orchestrator_config(spec)
-    if spec["orchestrator"].get("objective"):
-        operators["optimize"]["config"]["objective"] = spec["orchestrator"]["objective"]
-    return dict(
+    recipe = dict(
         schema_version=1,
         name="launchpad-" + spec["run_id"],
         target=dict(
@@ -156,20 +152,10 @@ def build_recipe(spec: dict, *, source: str | Path) -> dict:
             exclude=[],
             adapter=dict(TARGET_ADAPTER, config=target_options(spec)),
         ),
-        worker=dict(
-            client=worker_client(spec),
-            provider="openai-compatible",
-            model_name="environment-selected-agent",
-        ),
         scope=dict(
             editable=list(spec["scope"]["editable"]),
             readonly=list(spec["scope"]["readonly"]),
             no_access=list(spec["scope"]["no_access"]),
-        ),
-        orchestrator=dict(
-            use=spec["orchestrator"].get("use", "rrsi"),
-            config=operator_config,
-            operators=operators,
         ),
         loop=dict(
             max_attempts=loop["max_attempts"],
@@ -184,6 +170,26 @@ def build_recipe(spec: dict, *, source: str | Path) -> dict:
             primary_metric="correct",
         ),
     )
+    if spec["mode"] == "evaluate":
+        # Frozen measurement: CO-RSI evaluates the root snapshot on the Validation port and
+        # needs neither a Worker nor any stage operator.
+        recipe["orchestrator"] = dict(use="evaluation", config={}, operators={})
+        return recipe
+    operators = {key: _copy(value) for key, value in RRSI_OPERATORS.items()}
+    operator_config = orchestrator_config(spec)
+    if spec["orchestrator"].get("objective"):
+        operators["optimize"]["config"]["objective"] = spec["orchestrator"]["objective"]
+    recipe["worker"] = dict(
+        client=worker_client(spec),
+        provider="openai-compatible",
+        model_name="environment-selected-agent",
+    )
+    recipe["orchestrator"] = dict(
+        use=spec["orchestrator"].get("use", "rrsi"),
+        config=operator_config,
+        operators=operators,
+    )
+    return recipe
 
 
 def write_recipe(spec: dict, destination: str | Path, *, source: str | Path) -> Path:

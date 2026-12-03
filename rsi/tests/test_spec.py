@@ -77,3 +77,32 @@ def test_spec_file_is_read_as_json(tmp_path):
     path = tmp_path / "spec.json"
     path.write_text(json.dumps(request(tmp_path)), encoding="utf-8")
     assert load_spec(path)["run_id"] == "run-1"
+
+
+def test_evaluate_mode_needs_only_the_validation_split(tmp_path):
+    value = request(tmp_path, mode="evaluate")
+    value["splits"] = {"val": value["splits"]["val"]}
+    value["loop"] = {}
+    spec = normalize_spec(value)
+    assert spec["mode"] == "evaluate"
+    assert spec["loop"]["max_attempts"] == 0
+    assert list(spec["splits"]) == ["val"]
+
+
+def test_evaluate_mode_rejects_a_search_loop(tmp_path):
+    value = request(tmp_path, mode="evaluate")
+    value["splits"] = {"val": value["splits"]["val"]}
+    value["loop"] = {"max_attempts": 4}
+    with pytest.raises(ValueError, match="evaluate mode requires loop.max_attempts=0"):
+        normalize_spec(value)
+
+
+def test_evaluate_mode_rejects_extra_splits(tmp_path):
+    value = request(tmp_path, mode="evaluate")
+    with pytest.raises(ValueError, match="exactly the val split"):
+        normalize_spec(value)
+
+
+def test_unknown_mode_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="mode must be one of"):
+        normalize_spec(request(tmp_path, mode="chat"))

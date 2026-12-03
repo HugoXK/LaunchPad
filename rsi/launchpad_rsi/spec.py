@@ -43,6 +43,7 @@ DEFAULT_LOOP = dict(max_attempts=4, candidates_per_round=1, stage_timeout=300, m
 MAX_ATTEMPTS = 200
 MAX_TASKS = 5000
 MAX_TOKENS = 10**9
+MODES = ("evaluate", "evolve")
 
 
 def _fail(message: str) -> None:
@@ -103,7 +104,7 @@ def normalize_spec(value) -> dict:
     value = _mapping(value, "spec")
     known = {
         "schema_version", "run_id", "workspace", "splits", "scope", "target", "worker",
-        "loop", "budget", "evaluation", "orchestrator",
+        "loop", "budget", "evaluation", "orchestrator", "mode",
     }
     unknown = set(value) - known
     if unknown:
@@ -112,10 +113,18 @@ def normalize_spec(value) -> dict:
     if schema != 1:
         _fail("unsupported schema_version")
 
+    mode = _text(value.get("mode", "evolve"), "mode")
+    if mode not in MODES:
+        _fail(f"mode must be one of {list(MODES)}")
     split_files = _mapping(value.get("splits"), "splits")
-    if set(split_files) != set(SPLITS):
+    # A frozen evaluation measures one snapshot on the Validation port, so it needs only that
+    # split; an evolution run needs Train and Validation to search and Test to report.
+    if mode == "evaluate":
+        if set(split_files) != {"val"}:
+            _fail("evaluate mode needs exactly the val split")
+    elif set(split_files) != set(SPLITS):
         _fail("splits must contain exactly train, val and test")
-    splits = {name: _absolute(split_files[name], f"splits.{name}") for name in SPLITS}
+    splits = {name: _absolute(split_files[name], f"splits.{name}") for name in split_files}
 
     scope = dict(DEFAULT_SCOPE)
     supplied = value.get("scope")
@@ -138,7 +147,11 @@ def normalize_spec(value) -> dict:
     unknown_loop = set(supplied_loop) - set(DEFAULT_LOOP)
     if unknown_loop:
         _fail(f"unknown loop fields: {sorted(unknown_loop)}")
+    if mode == "evaluate" and supplied_loop.get("max_attempts", 0) != 0:
+        _fail("evaluate mode requires loop.max_attempts=0")
     loop.update(supplied_loop)
+    if mode == "evaluate":
+        loop["max_attempts"] = 0
     loop["max_attempts"] = _integer(loop["max_attempts"], "loop.max_attempts", 0, MAX_ATTEMPTS)
     loop["stage_timeout"] = _integer(loop["stage_timeout"], "loop.stage_timeout", 1, 86400)
     loop["max_retries"] = _integer(loop.get("max_retries", 0), "loop.max_retries", 0, 20)
@@ -192,6 +205,7 @@ def normalize_spec(value) -> dict:
 
     return dict(
         schema_version=1,
+        mode=mode,
         run_id=_text(value.get("run_id"), "run_id"),
         workspace=workspace,
         splits=splits,

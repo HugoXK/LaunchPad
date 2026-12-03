@@ -83,6 +83,7 @@ PYTHONPATH=<launchpad>/rsi corsi agent plan --config ./experiment.yaml
 
 ```json
 {
+  "mode": "evolve",
   "run_id": "eval-run-id",
   "workspace": "/srv/launchpad/runs/eval-run-id/bundle",
   "splits": { "train": "tasks/train.json", "val": "tasks/val.json", "test": "tasks/test.json" },
@@ -96,11 +97,21 @@ PYTHONPATH=<launchpad>/rsi corsi agent plan --config ./experiment.yaml
 
 `spec.py` 只做边界校验（绝对路径、切分齐全、`max_attempts` 是候选批次整数倍、Scope 三类不重叠），不解释评分与演进语义。
 
+`mode` 决定 CO-RSI 的编排入口，两者不混用：
+
+| mode | 编排 | 切分 | 用途 |
+| --- | --- | --- | --- |
+| `evaluate` | `orchestrator.use: evaluation`，`max_attempts=0`，无 Worker 与算子 | 只需 `val` | 给固定角色包打分（评测运行、对照基线） |
+| `evolve` | RRSI 六算子 + Pi Worker | `train` / `val` / `test` | 搜索候选角色包 |
+
+冻结评测在 CO-RSI 里是"测量一个快照"的独立路径：它没有诊断、改写与准入，因此 LaunchPad 的普通评测运行只需要 `evaluate`，而候选生成（#1505）才使用 `evolve`。评测运行把 LaunchPad 自己的切分（`validation` / `test` / `train`）统一映射到 CO-RSI 的 Validation 端口，逐题结果导入时再回填 LaunchPad 的真实切分。
+
 **输出 `report.json`**（CO-RSI 运行目录投影）：
 
 ```json
 {
   "run_id": "corsi-…",
+  "runtime_id": "…",
   "status": "stopped",
   "complete_read": true,
   "selected_version": "…",
@@ -111,6 +122,7 @@ PYTHONPATH=<launchpad>/rsi corsi agent plan --config ./experiment.yaml
 }
 ```
 
+- `runtime_id` 是 CO-RSI 冻结的 benchmark 身份（题目内容 + 私有答案 + 评分器），两次运行同值才可直接比较；LaunchPad 用它替代自研的题面指纹。
 - 运行目录不可读时输出 `status: "unreadable"`，不带任何分数。
 - 逐题记录来自 CO-RSI 的 `EvaluationRecorder` item facts；`changed_paths` 由被评测答案重新解析得到，不信任模型自述。
 - `decision` 只解析 `attempt_finished.reason` 中的 JSON；普通文本原因保持原样，不臆造准入结论。
@@ -140,13 +152,13 @@ rsi/
   tests/
 ```
 
-Docker 与 TypeScript 侧（`src/rsi/`）随后续评测运行 PR 引入；本 PR 只交付可独立验证的评分与桥接内核。
+Docker 与 TypeScript 侧（`src/eval/rsi.ts`）随后续评测运行 PR 引入；本 PR 只交付可独立验证的评分与桥接内核。
 
 ## 关键取舍
 
 1. **资源分类命名为 `prompt` + `skills`，不是 `skill`**。CO-RSI 的 `skill` 分类被 `ResourceGuard` 当作“必须有 `skills/main/SKILL.md`”的内置约定，而 LaunchPad 的角色包不保证有 `main`。分类名只影响 Scope 推导，运行期布局仍由 `harness.py` 决定。
 2. **候选校验交给 `candidate_check`**。CO-RSI 的 `resource_validator` 只校验 `agent.yaml`，LaunchPad 需要校验整个角色包，因此注册 `validate_candidate(files, config)`，由 `AgentTarget.validate_candidate` 调用。
-3. **RRSI 作为默认编排**。`rrsi_patch` 产出补丁，`rrsi_critic` 过滤，`rrsi_gate` 判定准入；LaunchPad 不再实现噪声带、质量地板或成本曲线。
+3. **两种编排取决于 mode，不混用**。`evaluate` 使用 CO-RSI 的冻结评测路径（无 Worker、无算子、只需 `val`）；`evolve` 使用 RRSI：`rrsi_patch` 产出补丁，`rrsi_critic` 过滤，`rrsi_gate` 判定准入。LaunchPad 不再实现噪声带、质量地板或成本曲线。
 4. **模型凭据只进 sidecar 子进程**。spec 与 Recipe 都不含密钥，只引用环境变量名；sidecar 继承控制面注入的短期凭据环境。
 
 ## 验证
@@ -157,7 +169,7 @@ Docker 与 TypeScript 侧（`src/rsi/`）随后续评测运行 PR 引入；本 P
 
 ## 迁移计划
 
-1. **阶段一：桥接骨架（本 PR）**。注册 Harness/Benchmark、spec → Recipe、运行与报告投影、Scope 判定、评分适配器与单测；`plan` 与 `run` 已在本机跑通到“需要 Docker 网关”为止。
+1. **阶段一：桥接骨架（本 PR）**。注册 Harness/Benchmark、spec → Recipe（冻结评测与 RRSI 演进两种模式）、运行与报告投影、Scope 判定、评分适配器与单测；`plan` 与 `run` 已在本机跑通到“需要 Docker 网关”为止。
 2. **阶段二：接入评测运行**。控制面生成 spec、启动 sidecar、把 report 写成运行/结果投影；候选 scope 校验调用 sidecar。
 3. **阶段三：经验与在线**。生产经验、cohort、金丝雀改为消费 CO-RSI report，保留 LaunchPad 独有的在线分流与人工晋升。
 4. **阶段四：控制台**。题目、运行、候选 diff、cohort、金丝雀证据、晋升/回滚。

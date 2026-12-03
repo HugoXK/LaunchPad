@@ -17,20 +17,24 @@ def bundle(tmp_path: Path) -> Path:
 
 
 def request(tmp_path: Path, **overrides):
+    value = raw_request(tmp_path)
+    value.update(overrides)
+    return normalize_spec(value)
+
+
+def raw_request(tmp_path: Path) -> dict:
     paths = {}
     for split in ("train", "val", "test"):
         path = tmp_path / f"{split}.json"
         path.write_text(json.dumps([{"task_id": split}]), encoding="utf-8")
         paths[split] = str(path)
-    value = dict(
+    return dict(
         run_id="run-1",
         workspace=str(bundle(tmp_path)),
         splits=paths,
         scope=dict(editable=["AGENTS.md", "skills/**"]),
         loop=dict(max_attempts=2),
     )
-    value.update(overrides)
-    return normalize_spec(value)
 
 
 def test_recipe_declares_the_launchpad_harness_and_benchmark(tmp_path):
@@ -72,6 +76,26 @@ def test_generated_recipe_loads_in_the_pinned_kernel(tmp_path, monkeypatch):
     resolved = load_recipe(path)
     assert resolved.config["orchestrator"]["use"] == "rrsi"
     assert resolved.config["target"]["adapter"]["config"]["backend"] == "launchpad"
+
+
+def test_evaluate_recipe_is_a_frozen_measurement(tmp_path, monkeypatch):
+    for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "MODEL_NAME"):
+        monkeypatch.setenv(key, "test")
+    value = raw_request(tmp_path)
+    value["mode"] = "evaluate"
+    value["splits"] = {"val": value["splits"]["val"]}
+    value["loop"] = {"max_attempts": 0}
+    spec = normalize_spec(value)
+    path = write_recipe(spec, tmp_path / "recipe.yaml", source=bundle(tmp_path))
+    resolved = load_recipe(path)
+    assert resolved.config["orchestrator"]["use"] == "evaluation"
+    assert resolved.config["loop"]["max_attempts"] == 0
+    assert resolved.config["worker"] is None
+    assert resolved.config["evaluation"]["benchmark"]["config"]["counts"] == {
+        "train": 0,
+        "val": 1,
+        "test": 0,
+    }
 
 
 def test_candidate_scope_follows_corsi_rules(tmp_path):
