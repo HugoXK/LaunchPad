@@ -349,7 +349,9 @@ test('a review object closing later re-records the episode', t => {
   assert.equal(getEvalExperience(store, first.id).subject_number, 7);
 
   // Closing the reviewed object does not bump `tasks.updated_at`; the sweeper has to notice it directly.
-  store.run("UPDATE review_objects SET closed_at='2099-01-02T00:00:00.000Z' WHERE repository_id='repo-1' AND object_number=7");
+  // `review_objects.closed_at` is epoch milliseconds, while `recorded_at` is an ISO string.
+  const closedAt = Date.parse('2099-01-02T00:00:00.000Z');
+  store.run('UPDATE review_objects SET closed_at=? WHERE repository_id=? AND object_number=7', closedAt, 'repo-1');
   const swept = sweepEvalExperiences(store, { limit: 10 });
   assert.equal(swept.recorded, 1);
   assert.equal(store.get("SELECT count(*) n FROM eval_experiences WHERE task_id='task-1'").n, 1);

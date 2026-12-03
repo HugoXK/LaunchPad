@@ -606,7 +606,8 @@ export function sweepEvalExperiences(
     ? ` OR EXISTS (
         SELECT 1 FROM review_objects o
         WHERE o.repository_id=t.repository_id
-          AND o.closed_at IS NOT NULL AND o.closed_at > e.recorded_at
+          AND o.closed_at IS NOT NULL
+          AND o.closed_at > CAST(strftime('%s', e.recorded_at) AS INTEGER) * 1000
           AND o.object_number = COALESCE(
             CASE WHEN json_valid(t.input) THEN json_extract(t.input,'$.target.number') END,
             t.object_number,
