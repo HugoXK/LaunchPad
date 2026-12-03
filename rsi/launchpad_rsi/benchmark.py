@@ -15,7 +15,8 @@ class LaunchpadBenchmark(Benchmark):
     """Local coding benchmark whose split files are produced by LaunchPad.
 
     The task bank stays in LaunchPad; the files are plain JSON arrays with
-    ``task_id``, ``prompt``, ``context``, ``allowed_paths`` and ``expected``.
+    ``task_id``, ``prompt``, ``context``, ``allowed_paths``, ``verify``,
+    ``workdir`` and ``expected``.
     """
 
     def validate(self, config):
@@ -31,6 +32,9 @@ class LaunchpadBenchmark(Benchmark):
         for split in options["splits"]:
             if split not in SPLITS:
                 raise ValueError(f"Unknown split: {split}")
+        workspace = options.get("workspace")
+        if workspace is not None and (not isinstance(workspace, str) or not workspace):
+            raise ValueError("launchpad benchmark workspace must be a path")
         counts = config.get("counts")
         if not isinstance(counts, dict) or set(counts) != set(SPLITS):
             raise ValueError("launchpad benchmark needs train/val/test counts")
@@ -38,11 +42,13 @@ class LaunchpadBenchmark(Benchmark):
             raise ValueError("launchpad benchmark counts must be non-negative integers")
 
     def resolve_input_paths(self, config, base_dir):
-        splits = config["options"]["splits"]
-        config["options"]["splits"] = {
+        options = config["options"]
+        options["splits"] = {
             split: str((Path(base_dir) / path).resolve()) if not Path(path).is_absolute() else path
-            for split, path in splits.items()
+            for split, path in options["splits"].items()
         }
+        if options.get("workspace") and not Path(options["workspace"]).is_absolute():
+            options["workspace"] = str((Path(base_dir) / options["workspace"]).resolve())
 
     def definition(self):
         return dict(benchmark="launchpad", kind="local_coding", files={})
@@ -56,7 +62,7 @@ class LaunchpadBenchmark(Benchmark):
         )
 
     def prepare(self, destination, cache, options, *, offline=False, cancelled=lambda: False):
-        # Tasks are read from the absolute split paths; nothing is downloaded.
+        # Tasks are read from the resolved split paths; nothing is downloaded.
         Path(destination).mkdir(parents=True, exist_ok=True)
         return None
 
@@ -64,7 +70,11 @@ class LaunchpadBenchmark(Benchmark):
         return dict(
             module="launchpad_rsi.grading",
             name="LaunchpadGrader",
-            config=dict(splits=options["splits"], counts=options["counts"]),
+            config=dict(
+                splits=options["splits"],
+                counts=options["counts"],
+                workspace=options.get("workspace"),
+            ),
         )
 
 
@@ -78,5 +88,5 @@ def register() -> None:
         supports_full_pool=False,
         task_kind="text",
         primary_metric="correct",
-        option_keys=("splits",),
+        option_keys=("splits", "workspace"),
     )
