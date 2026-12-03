@@ -40,9 +40,14 @@ CO-RSI 没有插件注册 API，但有两处“导入期注册”的扩展点，
 
 两者都是普通模块级字典，`benchmark(name)` / `harness(name)` 在调用时读取。桥接包在导入时写入这两个字典即可。
 
+还有一个只影响“展示层”的扩展点：`corsi.views.reading.score_protocol` 是内置 benchmark 的白名单，本地新增的 benchmark 会在**生成人类可读摘要**时失败。它属于视图模块而不是评测内核，因此桥接包在注册时用一个薄包装扩展它（`launchpad_rsi/compat.py`），指标键仍然取自注册的 `primary_metric`，数字仍然只来自 report。
+
+直接使用 Recipe（`corsi run --recipe`）而不是 Experiment 是本桥接的既定形态：Experiment 的 `scope` 由 CO-RSI 的演进策略推导，而 LaunchPad 需要显式声明“角色包可改 `AGENTS.md` 与 `skills/**`”。Recipe 是 CO-RSI 自己的持久输入契约，写 Recipe 仍然完全复用内核的校验、Scope、快照与算子。
+
 本地验证（CO-RSI `710f7f2`，Python 3.12）：
 
 ```sh
+PYTHONPATH=<launchpad>/rsi python -m launchpad_rsi plan --spec spec.json --output recipe.yaml
 PYTHONPATH=<launchpad>/rsi corsi agent plan --config ./experiment.yaml
 # Experiment: launchpad-smoke
 # Benchmark: launchpad / local / launchpad_l1_l2
@@ -79,54 +84,81 @@ PYTHONPATH=<launchpad>/rsi corsi agent plan --config ./experiment.yaml
 ```json
 {
   "run_id": "eval-run-id",
-  "repository": "agent-CI-Infra/bot",
-  "base_sha": "…",
-  "role": "reviewer",
-  "parent_version": "skill-version-id",
+  "workspace": "/srv/launchpad/runs/eval-run-id/bundle",
   "splits": { "train": "tasks/train.json", "val": "tasks/val.json", "test": "tasks/test.json" },
-  "scope": { "editable": ["skills/**"], "readonly": ["docs/**"], "no_access": ["src/**"] },
-  "orchestrator": { "use": "rrsi", "config": {} },
+  "scope": { "editable": ["AGENTS.md", "skills/**"], "readonly": [], "no_access": ["components.yaml", ".git/**"] },
+  "target": { "container_image": "corsi-pi:1.6.0", "timeout": 300, "max_calls": 12 },
+  "worker": { "container_image": "corsi-pi:1.6.0", "timeout": 300, "max_calls": 16 },
+  "loop": { "max_attempts": 4, "stage_timeout": 300 },
   "budget": { "token_limit": 200000 }
 }
 ```
 
-**输出 `report.json`**（CO-RSI 运行目录导出）：
+`spec.py` 只做边界校验（绝对路径、切分齐全、`max_attempts` 是候选批次整数倍、Scope 三类不重叠），不解释评分与演进语义。
+
+**输出 `report.json`**（CO-RSI 运行目录投影）：
 
 ```json
 {
-  "run_id": "eval-run-id",
+  "run_id": "corsi-…",
+  "status": "stopped",
+  "complete_read": true,
   "selected_version": "…",
-  "per_task": [{ "task_id": "…", "split": "val", "status": "graded", "scores": { "correct": 1, "tokens": 812 } }],
-  "attempts": [{ "attempt": 1, "decision": "accepted", "delta_score": 0.02, "delta_cost": -0.1 }],
-  "usage": { "tokens": 12345, "complete": true }
+  "attempts": [{ "attempt": "attempt-1", "status": "rejected", "stage": "gate", "decision": { "accepted": false, "delta_score": -0.02 } }],
+  "evaluations": [{ "evaluation_id": "…", "split": "val", "complete": true, "coverage": 1.0, "metrics": { "correct": 0.5 } }],
+  "per_task": [{ "task_id": "…", "split": "val", "status": "graded", "scores": { "correct": 1, "tokens": 812 }, "changed_paths": ["skills/review/SKILL.md"] }],
+  "usage": { "known_tokens": 12345, "incomplete_usage": 0 }
 }
 ```
 
-LaunchPad 只信任 `status === "graded"`、`complete === true`、`coverage === 1.0` 的记录；其余写 `insufficient`。
+- 运行目录不可读时输出 `status: "unreadable"`，不带任何分数。
+- 逐题记录来自 CO-RSI 的 `EvaluationRecorder` item facts；`changed_paths` 由被评测答案重新解析得到，不信任模型自述。
+- `decision` 只解析 `attempt_finished.reason` 中的 JSON；普通文本原因保持原样，不臆造准入结论。
 
 ## 目录
 
 ```text
 rsi/
   pyproject.toml
+  sitecustomize.py        # 把 rsi/ 放进 PYTHONPATH 即自动注册
   launchpad_rsi/
     __init__.py
-    registry.py     # 注册 benchmark + harness
-    harness.py      # 仓库任务 Target
-    benchmark.py    # 切分 → Task，L1/L2 评分
-    cli.py          # 运行入口
+    __main__.py           # python -m launchpad_rsi
+    registry.py           # 注册 benchmark + harness，安装展示层兼容
+    compat.py             # 扩展 CO-RSI 视图的评分协议白名单
+    harness.py            # 角色包资源布局 + 候选资源校验
+    resources.yaml        # prompt: AGENTS.md / skills: skills/**
+    benchmark.py          # 切分文件 → Task，注册 launchpad benchmark
+    grading.py            # 应用候选补丁 → 跑任务自带校验 → L1/L2 评分
+    spec.py               # spec.json 校验 + 组件映射
+    recipe.py             # spec → 完整 CO-RSI Recipe（RRSI 编排）
+    runner.py             # 子进程运行 corsi + 报告投影
+    report.py             # report 归一化（fail-closed）
+    scopeguard.py         # 复用 CO-RSI ScopeGuard 判定候选路径
+    signals.py            # L1/L2 评分信号
+    cli.py                # run / plan / report / scope，其余转发 corsi
   tests/
-docker/rsi-runner.Dockerfile
-src/rsi/
-  spec.ts           # eval_tasks → spec.json
-  client.ts         # 启动 sidecar，读取 report
-  import.ts         # report → eval_runs / eval_results
 ```
+
+Docker 与 TypeScript 侧（`src/rsi/`）随后续评测运行 PR 引入；本 PR 只交付可独立验证的评分与桥接内核。
+
+## 关键取舍
+
+1. **资源分类命名为 `prompt` + `skills`，不是 `skill`**。CO-RSI 的 `skill` 分类被 `ResourceGuard` 当作“必须有 `skills/main/SKILL.md`”的内置约定，而 LaunchPad 的角色包不保证有 `main`。分类名只影响 Scope 推导，运行期布局仍由 `harness.py` 决定。
+2. **候选校验交给 `candidate_check`**。CO-RSI 的 `resource_validator` 只校验 `agent.yaml`，LaunchPad 需要校验整个角色包，因此注册 `validate_candidate(files, config)`，由 `AgentTarget.validate_candidate` 调用。
+3. **RRSI 作为默认编排**。`rrsi_patch` 产出补丁，`rrsi_critic` 过滤，`rrsi_gate` 判定准入；LaunchPad 不再实现噪声带、质量地板或成本曲线。
+4. **模型凭据只进 sidecar 子进程**。spec 与 Recipe 都不含密钥，只引用环境变量名；sidecar 继承控制面注入的短期凭据环境。
+
+## 验证
+
+- `rsi/` 单测覆盖：spec 边界、Recipe 生成并在固定内核中 `load_recipe`、Scope 判定、报告 fail-closed、补丁越界拒绝、自述结论不被采信。
+- 端到端（真实模型 + Docker 沙箱）需在具备 `corsi-pi:1.6.0` 镜像的环境执行；当前 CI 只跑 Node，Python 桥接测试需后续以 bot PR 增加独立 job。
+
 
 ## 迁移计划
 
-1. **阶段一：桥接骨架**。注册自定义 Harness/Benchmark，跑通一次 `agent plan`，再跑通一次单题 baseline。
-2. **阶段二：接入真实编码任务**。Target 在工作区执行任务并收集 `exit_code`、`checks[]`、`changed_paths`；Benchmark 按 L1/L2 评分。
+1. **阶段一：桥接骨架（本 PR）**。注册 Harness/Benchmark、spec → Recipe、运行与报告投影、Scope 判定、评分适配器与单测；`plan` 与 `run` 已在本机跑通到“需要 Docker 网关”为止。
+2. **阶段二：接入评测运行**。控制面生成 spec、启动 sidecar、把 report 写成运行/结果投影；候选 scope 校验调用 sidecar。
 3. **阶段三：经验与在线**。生产经验、cohort、金丝雀改为消费 CO-RSI report，保留 LaunchPad 独有的在线分流与人工晋升。
 4. **阶段四：控制台**。题目、运行、候选 diff、cohort、金丝雀证据、晋升/回滚。
 
