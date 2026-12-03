@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Row, Store } from '../storage/database.js';
 import { fail, randomId } from '../core/security.js';
 import { roleConfiguration, type RoleConfiguration } from '../roles/definition.js';
+import { resolveExecutionConfig } from '../storage/execution-configs.js';
 import type { EvalExperienceSignals } from './experience.js';
 import { evalWorkOfTask, toEvalExperienceView } from './experience.js';
 import {
@@ -172,7 +173,9 @@ function frozenRoleConfiguration(store: Store, task: Row): RoleConfiguration | n
   const row = store.get('SELECT snapshot FROM task_execution_configs WHERE task_id=?', task.id);
   if (!row) return null;
   try {
-    const snapshot = JSON.parse(String(row.snapshot));
+    // `storeExecutionConfig` moves `roles` into a `roles_ref` blob, so the inline key is usually absent.
+    // Resolve the frozen reference instead of silently falling back to the live configuration.
+    const snapshot = resolveExecutionConfig(store, JSON.parse(String(row.snapshot)), ['roles']);
     const config = snapshot?.roles;
     return config && Array.isArray(config.roles) && Array.isArray(config.skills) ? config as RoleConfiguration : null;
   } catch {

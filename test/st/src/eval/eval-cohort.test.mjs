@@ -17,6 +17,7 @@ import {
   setEvalCohortStatus,
 } from '../../../../dist/eval/cohort.js';
 import { recordEvalExperience } from '../../../../dist/eval/experience.js';
+import { storeExecutionConfig } from '../../../../dist/storage/execution-configs.js';
 
 function database(t) {
   const directory = mkdtempSync(join(tmpdir(), 'eval-cohort-'));
@@ -180,7 +181,8 @@ test('a task frozen on another control version is not enrolled', t => {
   seedRoles(store, skill);
   const created = cohort(store, skill);
   seedTask(store, 'task-1');
-  const frozen = version => JSON.stringify({ roles: roleConfig(skill, { version }) });
+  // Seed through the real compressor so the test covers the `roles_ref` snapshot production writes.
+  const frozen = version => storeExecutionConfig(store, 'repo-1', { roles: roleConfig(skill, { version }) }).snapshot;
   store.run(
     'INSERT INTO task_execution_configs(task_id,revision,snapshot,created_at) VALUES(?,?,?,?)',
     'task-1', 1, frozen(2), new Date().toISOString(),
