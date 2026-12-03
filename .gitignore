@@ -11,3 +11,6 @@ test-results/
 .worktrees/
 __pycache__/
 relay-bin/
+
+# Python bridge environment
+rsi/.venv/
