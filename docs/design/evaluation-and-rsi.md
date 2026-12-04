@@ -65,6 +65,18 @@
 - sidecar 不可用或返回不可信结构时，请求以 `503 eval_scope_unavailable` / `502 eval_scope_invalid` 失败。**未经验证的改动绝不放行。**
 - 路径在进入 guard 前必须规范化：绝对路径、`.`/`..` 段、反斜杠与空段一律拒绝，避免 `skills/../src/main.ts` 被 `skills/**` 吞掉。
 
+### 晋升门禁
+
+门禁比较同一评测集、同一 `validation` 切分上的父运行与候选运行。两者必须都已完成、都产出了完整的计划题数，并共享同一个 `runtime_id`；否则结论是 `insufficient`，而不是"没有明显变好"。
+
+准入决策由 CO-RSI 的 RRSI 门禁算子给出：
+
+- sidecar 接收父/候选的正确率与 token 成本，以及 `delta = max(min_delta, 噪声带)`；`judge` 负责收益分支与相对成本增长判定。
+- LaunchPad 只叠加两项跨运行规则：A/A 噪声带（同一工件两次运行的绝对正确率差）与硬性 token 上限（默认 1.2 倍）。落在噪声带内或超过上限都不会晋升。
+- 内核不可用时请求以 `503 eval_gate_unavailable` 失败，不存在"跳过校验直接晋升"。
+
+晋升通过 `updateConsoleSkill` 生成下一个不可变技能版本：提交的文件集合必须与候选声明的结构化 diff 完全一致，父版本也必须是当前 head，否则拒绝。回滚把父版本文件作为新版本写回，不改写任何历史版本。
+
 `task_key` 始终由规范化题面（去首尾空白、统一换行）的哈希生成，`source_ref` 只做来源溯源，不参与唯一性。因此同一题面无论是手工录入、从历史任务导入还是来自不同任务，都只能占一个切分，避免答案经训练切分泄漏到测试切分。
 
 CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切分统一映射进去；导入报告时按 `eval_runs.split` 回填真实切分，账本仍然保留三切分语义。
@@ -134,6 +146,10 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `POST /api/eval/sets/:id/candidates` | 提交候选，由 sidecar ScopeGuard 判定准入 |
 | `GET /api/eval/candidates?repository_id=&status=` | 跨评测集列出候选 |
 | `GET /api/eval/candidates/:id` | 读取候选、冻结 Scope 与越界明细 |
+| `GET/POST /api/eval/candidates/:id/gate` | 读取或判定晋升门禁 |
+| `POST /api/eval/gates/:id/promote` | 晋升（生成下一个技能版本） |
+| `POST /api/eval/candidates/:id/rollback` | 回滚到父版本 |
+| `GET /api/eval/noise-band?run_a=&run_b=` | 测量同一工件的 A/A 噪声带 |
 | `GET /api/eval/sets/:id/runs` | 列出该评测集的运行 |
 | `POST /api/eval/sets/:id/runs` | 创建冻结运行（`target` 必填） |
 | `GET /api/eval/runs?repository_id=` | 列出运行 |
@@ -158,5 +174,4 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 
 ## 演进计划
 
-1. 消费 CO-RSI 的 `rrsi_gate` 准入决策，替换当前简化的门禁规则（后续版本）。
-2. 以 `mode: evolve` 生成候选，串起生产经验、候选、评测、门禁与金丝雀（后续版本）。
+1. 以 `mode: evolve` 生成候选，串起生产经验、候选、评测、门禁与金丝雀（后续版本）。
