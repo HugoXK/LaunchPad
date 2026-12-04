@@ -139,6 +139,7 @@ export function evalStorage(store: Store): void {
       status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','completed','failed','cancelled')),
       rsi_run_id TEXT,
       runtime_id TEXT,
+      candidate_id TEXT,
       failure_reason TEXT,
       created_at TEXT NOT NULL,
       completed_at TEXT,
@@ -192,6 +193,24 @@ export function evalStorage(store: Store): void {
     );
     CREATE INDEX IF NOT EXISTS eval_candidates_set ON eval_candidates(set_id, created_at);
     CREATE INDEX IF NOT EXISTS eval_candidates_repository ON eval_candidates(repository_id, status);
+    CREATE TABLE IF NOT EXISTS eval_gate_decisions(
+      id TEXT PRIMARY KEY,
+      candidate_id TEXT NOT NULL REFERENCES eval_candidates(id) ON DELETE CASCADE,
+      parent_run_id TEXT NOT NULL REFERENCES eval_runs(id) ON DELETE CASCADE,
+      candidate_run_id TEXT NOT NULL REFERENCES eval_runs(id) ON DELETE CASCADE,
+      decision TEXT NOT NULL CHECK(decision IN ('promoted','rejected','insufficient')),
+      reasons TEXT NOT NULL DEFAULT '[]',
+      metrics TEXT NOT NULL DEFAULT '{}',
+      noise_band REAL NOT NULL DEFAULT 0,
+      noise_band_source TEXT NOT NULL DEFAULT 'default',
+      noise_band_run_a TEXT,
+      noise_band_run_b TEXT,
+      artifact_hash TEXT,
+      promoted_version INTEGER,
+      created_at TEXT NOT NULL,
+      created_by TEXT
+    );
+    CREATE INDEX IF NOT EXISTS eval_gate_decisions_candidate ON eval_gate_decisions(candidate_id, created_at);
   `);
   // Additive migrations for databases created by an earlier evaluation module.
   addColumns(store, 'eval_tasks', {
@@ -202,6 +221,7 @@ export function evalStorage(store: Store): void {
     planned_tasks: 'TEXT',
     rsi_run_id: 'TEXT',
     runtime_id: 'TEXT',
+    candidate_id: 'TEXT',
     failure_reason: 'TEXT',
   });
 }

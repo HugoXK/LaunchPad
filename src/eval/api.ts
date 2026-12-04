@@ -30,6 +30,15 @@ import {
   type EvalRunner,
 } from './rsi.js';
 import { createEvalCandidate, getEvalCandidate, listEvalCandidates } from './candidates.js';
+import {
+  decideAndRecordEvalGate,
+  listEvalGateDecisions,
+  measureEvalNoiseBand,
+  promoteEvalCandidate,
+  rollbackEvalCandidate,
+  sidecarGate,
+  type EvalGateRunner,
+} from './gate.js';
 import { type EvalGuardRunner } from './scope.js';
 import {
   EVAL_CANDIDATE_STATUSES,
@@ -45,6 +54,9 @@ const setTasksRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})\/tasks$/;
 const setRunsRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})\/runs$/;
 const setCandidatesRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})\/candidates$/;
 const candidateRoute = /^\/api\/eval\/candidates\/([A-Za-z0-9_-]{1,120})$/;
+const candidateGateRoute = /^\/api\/eval\/candidates\/([A-Za-z0-9_-]{1,120})\/gate$/;
+const candidateRollbackRoute = /^\/api\/eval\/candidates\/([A-Za-z0-9_-]{1,120})\/rollback$/;
+const gatePromoteRoute = /^\/api\/eval\/gates\/([A-Za-z0-9_-]{1,120})\/promote$/;
 const taskRoute = /^\/api\/eval\/tasks\/([A-Za-z0-9_-]{1,120})$/;
 const taskRetireRoute = /^\/api\/eval\/tasks\/([A-Za-z0-9_-]{1,120})\/retire$/;
 const runRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})$/;
@@ -58,6 +70,7 @@ const budgetRoute = /^\/api\/eval\/budgets\/([A-Za-z0-9_-]{1,120})$/;
 export interface EvalApiOptions {
   runner?: EvalRunner;
   guard?: EvalGuardRunner;
+  gate?: EvalGateRunner;
   root?: string;
   timeoutMs?: number;
 }
@@ -181,6 +194,35 @@ export async function evalApi(
       offset: page(url.searchParams.get('offset'), 0, 1_000_000),
       limit: page(url.searchParams.get('limit'), 50, 200),
     }) as unknown as Json;
+  }
+
+  const candidateGate = candidateGateRoute.exec(path);
+  if (candidateGate) {
+    const candidateId = candidateGate[1]!;
+    if (method === 'GET') return { decisions: listEvalGateDecisions(store, candidateId) } as unknown as Json;
+    if (method === 'POST') {
+      return decideAndRecordEvalGate(store, candidateId, input as Record<string, unknown>, user.id, options.gate ?? sidecarGate()) as unknown as Json;
+    }
+    return fail(405, 'method_not_allowed');
+  }
+
+  const candidateRollback = candidateRollbackRoute.exec(path);
+  if (candidateRollback) {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    return { candidate: rollbackEvalCandidate(store, candidateRollback[1]!, user.id) } as unknown as Json;
+  }
+
+  const gatePromote = gatePromoteRoute.exec(path);
+  if (gatePromote) {
+    if (method !== 'POST') return fail(405, 'method_not_allowed');
+    return promoteEvalCandidate(store, gatePromote[1]!, input as Record<string, unknown>, user.id) as unknown as Json;
+  }
+
+  if (path === '/api/eval/noise-band') {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    const runA = url.searchParams.get('run_a'), runB = url.searchParams.get('run_b');
+    if (!runA || !runB) fail(400, 'eval_noise_band_run_required', 'run_a');
+    return measureEvalNoiseBand(store, runA as string, runB as string) as unknown as Json;
   }
 
   const candidate = candidateRoute.exec(path);

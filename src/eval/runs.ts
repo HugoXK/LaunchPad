@@ -50,6 +50,8 @@ export interface EvalRunView {
    * compare when this matches; the kernel computes it, LaunchPad never re-derives it.
    */
   runtime_id: string | null;
+  /** The candidate whose bundle this run measures; null for a parent or A/A run. */
+  candidate_id: string | null;
   /** Why a failed run failed, e.g. the sidecar's stderr tail. Never a score. */
   failure_reason: string | null;
   created_at: string;
@@ -206,6 +208,7 @@ export function toEvalRunView(row: Row): EvalRunView {
     planned_task_ids: plannedTaskIds(row),
     rsi_run_id: row.rsi_run_id == null ? null : String(row.rsi_run_id),
     runtime_id: row.runtime_id == null ? null : String(row.runtime_id),
+    candidate_id: row.candidate_id == null ? null : String(row.candidate_id),
     failure_reason: row.failure_reason == null ? null : String(row.failure_reason),
     created_at: String(row.created_at),
     completed_at: row.completed_at == null ? null : String(row.completed_at),
@@ -231,7 +234,7 @@ export function toEvalResultView(row: Row): EvalResultView {
 
 export function createEvalRun(
   store: Store,
-  input: { set_id?: unknown; split?: unknown; target?: unknown },
+  input: { set_id?: unknown; split?: unknown; target?: unknown; candidate_id?: unknown },
   actor: string,
 ): { run: EvalRunView; summary: EvalRunSummary } {
   if (typeof input.set_id !== 'string' || !input.set_id) fail(400, 'eval_invalid_set_id', 'set_id');
@@ -240,6 +243,15 @@ export function createEvalRun(
   if (!set) fail(404, 'eval_set_not_found', 'set_id');
   const split = parseEvalSplit(input.split ?? 'validation');
   const target = evalRunTarget(input.target);
+  let candidateId: string | null = null;
+  if (input.candidate_id !== undefined && input.candidate_id !== null) {
+    if (typeof input.candidate_id !== 'string' || !input.candidate_id) fail(400, 'eval_invalid_candidate_id', 'candidate_id');
+    const candidate = store.get('SELECT set_id, status FROM eval_candidates WHERE id=?', input.candidate_id as string);
+    if (!candidate) fail(404, 'eval_candidate_not_found', 'candidate_id');
+    if (String(candidate!.set_id) !== setId) fail(400, 'eval_candidate_set_mismatch', 'candidate_id');
+    if (String(candidate!.status) !== 'validated') fail(409, 'eval_candidate_not_eligible', 'candidate_id', { status: String(candidate!.status) });
+    candidateId = input.candidate_id as string;
+  }
   return store.transaction(() => {
     const repositoryId = String(set!.repository_id);
     const createdAt = nowIso();
@@ -254,8 +266,8 @@ export function createEvalRun(
     if (!plannedTasks.length) fail(409, 'eval_run_no_tasks', 'split');
     const id = randomId();
     store.run(
-      'INSERT INTO eval_runs(id,set_id,repository_id,split,target,planned_tasks,status,created_at,created_by) VALUES(?,?,?,?,?,?,?,?,?)',
-      id, String(set!.id), repositoryId, split, JSON.stringify(target), JSON.stringify(plannedTasks), 'running', createdAt, actor,
+      'INSERT INTO eval_runs(id,set_id,repository_id,split,target,planned_tasks,status,candidate_id,created_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      id, String(set!.id), repositoryId, split, JSON.stringify(target), JSON.stringify(plannedTasks), 'running', candidateId, createdAt, actor,
     );
     store.audit(actor, 'eval.run_created', id, repositoryId);
     return getEvalRun(store, id);
