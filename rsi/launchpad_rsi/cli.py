@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     register_all()
     arguments = list(sys.argv[1:] if argv is None else argv)
     command = arguments[0] if arguments else None
-    if command in ("run", "plan", "report", "scope"):
+    if command in ("run", "plan", "report", "scope", "gate"):
         return _bridge(command, arguments[1:])
     from corsi.cli import main as corsi_main
 
@@ -33,6 +33,17 @@ def _bridge(command: str, arguments: list[str]) -> int:
     from .scopeguard import check, check_request
     from .spec import load_spec
     from .recipe import write_recipe
+
+    if command == "gate":
+        # A promotion gate has no run spec: it compares two finished measurements.
+        from .gate import decide
+
+        request = _value(arguments, "--request")
+        if request is None:
+            raise SystemExit("gate requires --request")
+        verdict = decide(json.loads(Path(request).read_text(encoding="utf-8")))
+        print(json.dumps(verdict, ensure_ascii=False, indent=2))
+        return 0
 
     if command == "scope":
         # A candidate check needs only a Scope and a diff, never a whole run spec.
