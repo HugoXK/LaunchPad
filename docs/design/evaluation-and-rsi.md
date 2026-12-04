@@ -21,6 +21,7 @@
 | `eval_results` | 每道题的投影结果 | `(run_id, task_id, repetition)` 主键，重复写入幂等 |
 | `eval_usage` | 逐次模型调用成本 | 只服务评测，不写生产 `model_requests` |
 | `eval_budgets` | 每仓库每日预算 | `(repository_id, day)` 主键，按自然日累计 |
+| `eval_candidates` | 候选改动与准入结论 | 父版本、结构化 diff、冻结 Scope、越界明细 |
 
 `eval_tasks` 的公开字段是 `prompt` 与 `context`；`expected`、`allowed_paths` 与 `verify` 是 **benchmark 私有工件**，只由评测运行读取，任何列表接口都不返回。`verify` 由 sidecar 以控制面身份执行，因此题目维护等同控制面代码执行权限，只对平台超管开放。
 
@@ -53,6 +54,16 @@
 | `train` | 诊断与候选生成 | 允许把失败反馈给候选 |
 | `validation` | 晋升门禁 | 比较父版本与候选，决定是否晋升 |
 | `test` | 最终复核 | 不向候选反馈 |
+
+### 候选与 Scope
+
+候选是"父版本 + 结构化 diff + 冻结 Scope"。准入问题只有一个：**这组改动会不会被 CO-RSI 的 `ScopeGuard` 放行？** LaunchPad 不重新实现 glob 语义，而是把 Scope 与 diff 通过 sidecar 的 `scope` 请求交给固定版本的 `ScopeGuard`：
+
+- 判定优先级是 NoAccess > Readonly > Editable，未命中任何规则为 hidden；`*` 与整段 `**` 由内核解释，`?`、`[` 等按字面量处理。
+- 只有所有改动都落在 `editable` 才记为 `validated`；任一越界记为 `rejected`，并保留越界路径、改动类型、有效权限与决定规则。
+- 空 diff 记为 `no_change`，不进入评测，也不调用 sidecar。
+- sidecar 不可用或返回不可信结构时，请求以 `503 eval_scope_unavailable` / `502 eval_scope_invalid` 失败。**未经验证的改动绝不放行。**
+- 路径在进入 guard 前必须规范化：绝对路径、`.`/`..` 段、反斜杠与空段一律拒绝，避免 `skills/../src/main.ts` 被 `skills/**` 吞掉。
 
 `task_key` 始终由规范化题面（去首尾空白、统一换行）的哈希生成，`source_ref` 只做来源溯源，不参与唯一性。因此同一题面无论是手工录入、从历史任务导入还是来自不同任务，都只能占一个切分，避免答案经训练切分泄漏到测试切分。
 
@@ -119,6 +130,10 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | `PATCH /api/eval/tasks/:id` | 修订题面、标题、上下文、允许路径、校验命令、标签与 `expected`；题面变化会重算 `task_key`，切分不可改；正在被运行引用的题目冻结 |
 | `GET /api/eval/tasks/:id` | 读取题目详情（含 `expected`） |
 | `POST /api/eval/tasks/:id/retire` | 退役题目（保留历史，不再计入活跃题数） |
+| `GET /api/eval/sets/:id/candidates?status=` | 列出该评测集的候选 |
+| `POST /api/eval/sets/:id/candidates` | 提交候选，由 sidecar ScopeGuard 判定准入 |
+| `GET /api/eval/candidates?repository_id=&status=` | 跨评测集列出候选 |
+| `GET /api/eval/candidates/:id` | 读取候选、冻结 Scope 与越界明细 |
 | `GET /api/eval/sets/:id/runs` | 列出该评测集的运行 |
 | `POST /api/eval/sets/:id/runs` | 创建冻结运行（`target` 必填） |
 | `GET /api/eval/runs?repository_id=` | 列出运行 |
@@ -137,11 +152,11 @@ CO-RSI 的冻结评测只有一个 `val` 端口，本模块把 LaunchPad 的切�
 | Train / Validation / Test 三分 | `eval_tasks.split` + `task_key` 唯一约束，运行时映射到 `val` 端口 |
 | `spec.json` | 由 `eval_runs` 物化：`mode: evaluate`、`loop.max_attempts: 0`、单次重复 |
 | `runtime_id` | `eval_runs.runtime_id`，可比性唯一标识 |
+| `ScopeGuard` 的 `editable` / `readonly` / `no_access` | `eval_candidates.scope`；判定结果写入 `status` 与 `violations` |
 | `per_task[].status` / `scores` | `eval_results.status` / `scores` |
 | `coverage` / `valid` / 报告状态 | run 汇总与 `failure_reason` |
 
 ## 演进计划
 
-1. 用 sidecar 的 `scopeguard` 校验候选 Scope，拒绝越界改动（后续版本）。
-2. 消费 CO-RSI 的 `rrsi_gate` 准入决策，替换当前简化的门禁规则（后续版本）。
-3. 以 `mode: evolve` 生成候选，串起生产经验、候选、评测、门禁与金丝雀（后续版本）。
+1. 消费 CO-RSI 的 `rrsi_gate` 准入决策，替换当前简化的门禁规则（后续版本）。
+2. 以 `mode: evolve` 生成候选，串起生产经验、候选、评测、门禁与金丝雀（后续版本）。
