@@ -107,7 +107,7 @@ test('rejects a bundle that could escape its workspace or omit instructions', t 
   assert.throws(() => createEvalRun(store, {
     set_id: set.id,
     target: { ...target(), scope: { editable: [] } },
-  }, 'admin'), /eval_invalid_target/);
+  }, 'admin'), /eval_invalid_scope/);
 });
 
 test('a split with no active task cannot open a run', t => {

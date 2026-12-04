@@ -109,5 +109,5 @@ def test_candidate_scope_follows_corsi_rules(tmp_path):
     verdict = check(scope, {"skills/review/SKILL.md": "modified", "src/main.ts": "added"})
     assert verdict["ok"] is False
     assert verdict["violations"] == [
-        dict(path="src/main.ts", kind="added", access="hidden")
+        dict(path="src/main.ts", kind="added", access="hidden", rule=None)
     ]
