@@ -24,6 +24,13 @@ export type EvalRunStatus = typeof EVAL_RUN_STATUSES[number];
 export const EVAL_RESULT_STATUSES = ['graded', 'failure', 'error', 'not_started', 'cancelled'] as const;
 export type EvalResultStatus = typeof EVAL_RESULT_STATUSES[number];
 
+/**
+ * A candidate is one proposed bundle change. `no_change` never enters evaluation, `rejected` means
+ * CO-RSI's Scope guard refused at least one path, and `validated` is the only state that may be scored.
+ */
+export const EVAL_CANDIDATE_STATUSES = ['validated', 'rejected', 'no_change', 'promoted', 'rolled_back'] as const;
+export type EvalCandidateStatus = typeof EVAL_CANDIDATE_STATUSES[number];
+
 export const EVAL_DEFAULT_DAILY_RUNS = 20;
 export const EVAL_DEFAULT_DAILY_TOKENS = 2_000_000;
 
@@ -168,6 +175,23 @@ export function evalStorage(store: Store): void {
       tokens INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(repository_id, day)
     );
+    CREATE TABLE IF NOT EXISTS eval_candidates(
+      id TEXT PRIMARY KEY,
+      set_id TEXT NOT NULL REFERENCES eval_sets(id) ON DELETE CASCADE,
+      repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+      skill_id TEXT,
+      parent_version INTEGER NOT NULL,
+      candidate_version INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('validated','rejected','no_change','promoted','rolled_back')),
+      scope TEXT NOT NULL DEFAULT '{}',
+      changes TEXT NOT NULL DEFAULT '[]',
+      violations TEXT NOT NULL DEFAULT '[]',
+      rationale TEXT,
+      created_at TEXT NOT NULL,
+      created_by TEXT
+    );
+    CREATE INDEX IF NOT EXISTS eval_candidates_set ON eval_candidates(set_id, created_at);
+    CREATE INDEX IF NOT EXISTS eval_candidates_repository ON eval_candidates(repository_id, status);
   `);
   // Additive migrations for databases created by an earlier evaluation module.
   addColumns(store, 'eval_tasks', {

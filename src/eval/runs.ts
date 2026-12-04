@@ -14,21 +14,10 @@ import {
   type EvalRunStatus,
   type EvalSplit,
 } from './storage.js';
+import { evalScope, type EvalScope } from './scope.js';
 
 const nowIso = () => new Date().toISOString();
 const dayOf = (iso: string) => Math.floor(Date.parse(iso) / 86_400_000);
-
-export const EVAL_DEFAULT_SCOPE = {
-  editable: ['AGENTS.md', 'skills/**'],
-  readonly: [],
-  no_access: ['components.yaml', '.git/**', 'node_modules/**'],
-} as const;
-
-export interface EvalScope {
-  editable: string[];
-  readonly: string[];
-  no_access: string[];
-}
 
 /**
  * The artifact under test: the role bundle CO-RSI snapshots, plus the Scope rules it may change.
@@ -116,20 +105,6 @@ function resultTokens(scores: unknown): number {
   }
 }
 
-function scopeRules(value: unknown, field: string): string[] {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.length > 64) fail(400, 'eval_invalid_target', field);
-  const rules: string[] = [];
-  for (const item of value as unknown[]) {
-    // Scope rules are the same canonical relative patterns the bundle paths use.
-    if (typeof item !== 'string' || !isCanonicalBundlePath(item.replace(/\*+/g, 'x'))) {
-      fail(400, 'eval_invalid_target', field);
-    }
-    rules.push(item as string);
-  }
-  return rules;
-}
-
 /** Validate the frozen bundle a run is about to measure. */
 export function evalRunTarget(value: unknown): EvalRunTarget {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, 'eval_invalid_target', 'target');
@@ -152,18 +127,7 @@ export function evalRunTarget(value: unknown): EvalRunTarget {
   if (total > EVAL_BUNDLE_MAX_BYTES) fail(400, 'eval_invalid_target', 'target.files');
   // The harness reads its instructions from this file; a bundle without it cannot run.
   if (!Object.hasOwn(bundle, 'AGENTS.md') || !(bundle['AGENTS.md'] ?? '').trim()) fail(400, 'eval_target_missing_agents', 'target.files');
-  const rawScope = input.scope;
-  if (rawScope !== undefined && (typeof rawScope !== 'object' || rawScope === null || Array.isArray(rawScope))) {
-    fail(400, 'eval_invalid_target', 'target.scope');
-  }
-  const scopeInput = (rawScope ?? {}) as Record<string, unknown>;
-  if (Object.keys(scopeInput).some(key => !['editable', 'readonly', 'no_access'].includes(key))) fail(400, 'eval_invalid_target', 'target.scope');
-  const scope: EvalScope = {
-    editable: scopeRules(scopeInput.editable ?? EVAL_DEFAULT_SCOPE.editable, 'target.scope.editable'),
-    readonly: scopeRules(scopeInput.readonly, 'target.scope.readonly'),
-    no_access: scopeRules(scopeInput.no_access ?? EVAL_DEFAULT_SCOPE.no_access, 'target.scope.no_access'),
-  };
-  if (!scope.editable.length) fail(400, 'eval_invalid_target', 'target.scope.editable');
+  const scope: EvalScope = evalScope(input.scope, 'target.scope');
   return { files: bundle, scope };
 }
 

@@ -29,11 +29,22 @@ import {
   sidecarRunner,
   type EvalRunner,
 } from './rsi.js';
-import { EVAL_SPLITS, EVAL_TASK_STATUSES, type EvalSplit, type EvalTaskStatus } from './storage.js';
+import { createEvalCandidate, getEvalCandidate, listEvalCandidates } from './candidates.js';
+import { type EvalGuardRunner } from './scope.js';
+import {
+  EVAL_CANDIDATE_STATUSES,
+  EVAL_SPLITS,
+  EVAL_TASK_STATUSES,
+  type EvalCandidateStatus,
+  type EvalSplit,
+  type EvalTaskStatus,
+} from './storage.js';
 
 const setRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})$/;
 const setTasksRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})\/tasks$/;
 const setRunsRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})\/runs$/;
+const setCandidatesRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})\/candidates$/;
+const candidateRoute = /^\/api\/eval\/candidates\/([A-Za-z0-9_-]{1,120})$/;
 const taskRoute = /^\/api\/eval\/tasks\/([A-Za-z0-9_-]{1,120})$/;
 const taskRetireRoute = /^\/api\/eval\/tasks\/([A-Za-z0-9_-]{1,120})\/retire$/;
 const runRoute = /^\/api\/eval\/runs\/([A-Za-z0-9_-]{1,120})$/;
@@ -46,6 +57,7 @@ const budgetRoute = /^\/api\/eval\/budgets\/([A-Za-z0-9_-]{1,120})$/;
 /** Injected in tests; production uses the pinned CO-RSI sidecar on the control plane's PATH. */
 export interface EvalApiOptions {
   runner?: EvalRunner;
+  guard?: EvalGuardRunner;
   root?: string;
   timeoutMs?: number;
 }
@@ -75,6 +87,12 @@ function statusParam(raw: string | null): EvalTaskStatus | undefined {
   if (!raw) return undefined;
   if (!(EVAL_TASK_STATUSES as readonly string[]).includes(raw)) fail(400, 'eval_invalid_status', 'status');
   return raw as EvalTaskStatus;
+}
+
+function candidateStatusParam(raw: string | null): EvalCandidateStatus | undefined {
+  if (!raw) return undefined;
+  if (!(EVAL_CANDIDATE_STATUSES as readonly string[]).includes(raw)) fail(400, 'eval_invalid_status', 'status');
+  return raw as EvalCandidateStatus;
 }
 
 /**
@@ -132,6 +150,43 @@ export async function evalApi(
     }
     if (method === 'POST') return createEvalRun(store, { ...(input as Record<string, unknown>), set_id: setRuns[1]! }, user.id) as unknown as Json;
     return fail(405, 'method_not_allowed');
+  }
+
+  const setCandidates = setCandidatesRoute.exec(path);
+  if (setCandidates) {
+    if (method === 'GET') {
+      return listEvalCandidates(store, {
+        setId: setCandidates[1]!,
+        status: candidateStatusParam(url.searchParams.get('status')),
+        offset: page(url.searchParams.get('offset'), 0, 1_000_000),
+        limit: page(url.searchParams.get('limit'), 50, 200),
+      }) as unknown as Json;
+    }
+    if (method === 'POST') {
+      return createEvalCandidate(
+        store,
+        { ...(input as Record<string, unknown>), set_id: setCandidates[1]! },
+        user.id,
+        { guard: options.guard },
+      ) as unknown as Json;
+    }
+    return fail(405, 'method_not_allowed');
+  }
+
+  if (path === '/api/eval/candidates') {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return listEvalCandidates(store, {
+      repositoryId: url.searchParams.get('repository_id') ?? undefined,
+      status: candidateStatusParam(url.searchParams.get('status')),
+      offset: page(url.searchParams.get('offset'), 0, 1_000_000),
+      limit: page(url.searchParams.get('limit'), 50, 200),
+    }) as unknown as Json;
+  }
+
+  const candidate = candidateRoute.exec(path);
+  if (candidate) {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    return getEvalCandidate(store, candidate[1]!) as unknown as Json;
   }
 
   const set = setRoute.exec(path);

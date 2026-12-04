@@ -30,9 +30,23 @@ def main(argv: list[str] | None = None) -> int:
 
 def _bridge(command: str, arguments: list[str]) -> int:
     from .runner import resume_spec, run_spec
-    from .scopeguard import check
+    from .scopeguard import check, check_request
     from .spec import load_spec
     from .recipe import write_recipe
+
+    if command == "scope":
+        # A candidate check needs only a Scope and a diff, never a whole run spec.
+        request = _value(arguments, "--request")
+        if request is not None:
+            verdict = check_request(json.loads(Path(request).read_text(encoding="utf-8")))
+            print(json.dumps(verdict, ensure_ascii=False, indent=2))
+            return 0
+        changed = _value(arguments, "--changed")
+        spec_path = _value(arguments, "--spec")
+        if changed is None or spec_path is None:
+            raise SystemExit("scope requires --request, or --spec with --changed")
+        print(json.dumps(check(load_spec(spec_path)["scope"], [p for p in changed.split(",") if p]), indent=2))
+        return 0
 
     spec_path = _value(arguments, "--spec")
     output = _value(arguments, "--output")
@@ -44,12 +58,6 @@ def _bridge(command: str, arguments: list[str]) -> int:
     if spec_path is None:
         raise SystemExit(f"{command} requires --spec")
     spec = load_spec(spec_path)
-    if command == "scope":
-        changed = _value(arguments, "--changed")
-        if changed is None:
-            raise SystemExit("scope requires --changed")
-        print(json.dumps(check(spec["scope"], [p for p in changed.split(",") if p]), indent=2))
-        return 0
     if output is None:
         raise SystemExit(f"{command} requires --output")
     source = _value(arguments, "--source")
