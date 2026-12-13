@@ -95,7 +95,12 @@ function buildGroupBindingEditor(data, { targetChatId = null, onClose = () => { 
   section.append(head,
     note('第一个配置的维护人成为该群助手负责人（需已绑定个人飞书、在该群中，并对所选仓库或组织有配置权限）；之后负责人、所属组织管理员和超级管理员均可在此修改仓库范围、权限、模型与提示词。'));
 
-  const available = targetChatId ? data.bindings.filter(b => b.chat_id === targetChatId).map(b => b.chat) : data.chats;
+  const available = targetChatId
+    ? (() => {
+      const bound = data.bindings.filter(b => b.chat_id === targetChatId).map(b => b.chat);
+      return bound.length ? bound : data.chats.filter(c => c.id === targetChatId);
+    })()
+    : data.chats;
   const profiles = new Map(available.map(c => [c.id, c]));
   // Native select menus can be wider than the field. Keep group names readable on narrow screens.
   const shorten = (value, limit) => {

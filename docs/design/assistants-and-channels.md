@@ -68,7 +68,7 @@ flowchart LR
   - 组织专属应用经 `confineActor` 强制隔离：群范围只能选本组织仓库，经其绑定的私聊身份仅在本组织内有效（平台超级管理员亦剥离 `platform` 权限，仅按其在该组织内实际持有的租户/仓库授权及 GitHub 派生授权降级生效；受限私聊与私聊定时回合按需从本地成员缓存同步或触发一次 GitHub 证明续期）。
   - 所有应用权限集中在 `src/channels/feishu.ts` 的 `FEISHU_SCOPES` 单源声明，统一驱动导入 JSON 与自动权限巡检。
 - **群绑定权限交集与围栏**：
-  - 创建页通过 `GET /api/channels/service-bindings/candidates` 按页核验未绑定群。控制面先按连接、个人绑定有效性和组织配置权限筛选，再复用飞书群成员核验，按 `open_id` 和 `tenant_key` 匹配。每次只核验一批，单批最多四个群。普通列表只读本地数据，候选资格只用于创建页。保存时重新校验个人绑定、飞书成员和所选范围，群名刷新与会话读取继续检查会话权限。
+  - 创建页通过 `GET /api/channels/service-bindings/candidates` 按页核验未绑定群。控制面先按连接、个人绑定有效性和组织配置权限筛选，再复用飞书群成员核验，按 `open_id` 和 `tenant_key` 匹配。每次只核验一批，单批最多四个群。普通列表只读本地数据，候选资格只用于创建页。保存时重新校验个人绑定、飞书成员和所选范围，群名刷新与会话读取继续检查会话权限。带上 `chat` 查询参数时只核验那一个群并直接返回它或拒绝原因（`channel_chat_not_found`、`channel_service_binding_exists`、`external_binding_required`、`capability_forbidden`、`channel_employee_member_required` 等），不退回候选列表：进群卡片的链接只定位待配置的那一个群，转发链接无法借它浏览其他群。
   - 群绑定使用专用 service principal 保存范围与三维权限（GitHub 写入档位与各资源读取、项目任务权限、平台能力），生效权限 = 绑定权限 ∩ 范围 ∩ 授权人实时权限 ∩ 项目能力上限 ∩ App 安装权限。档位存为权限项里的 `github_write`（#1540）；之前保存的逐资源写入不改写，由 `githubWriteTier` 按能写的内容推算（能派任务算 `develop`，有 Contents 写算 `merge`），所以 `fence()` 和任务的 `taskAuthorizationFence()` 在升级时都不变（进行中的群回合与群派出的任务照常继续），只有有人重新保存（revision 递增）时才按新形态存下。绑定 API 新建时不给权限即为 `comment`；新的逐资源写入以 `channel_service_github_write_required` 拒绝（只允许原样回传已保存的旧写入）；旧的 `level` 输入与列表里的 `levels`/`github_levels` 预设都按档位形态给出。视图返回 `github_write`、`github_write_tasks_only`（升级前只靠派任务推算出的档位，群自己不写）和 `reachable_projects[].github_write`（各项目按能力上限封顶后的实际档位）。
   - 每轮执行绑定授权围栏（绑定版本、角色启停、授权人有效权限、历史清理水位）；群成员变动或普通历史消息编辑不破坏围栏，但当前轮源消息撤回或授权真实失效会立即中止该轮并阻断未发出消息。
 - **本地消息账本与历史同步（`ChannelLedger`）**：
