@@ -26,6 +26,7 @@ import { assertGrantable, currentProjectRefusal, grantedWrites, grantTaskWrites,
 import { assertCeiling } from '../projects/ceiling.js';
 import { recordBasis, requestBasis } from '../dispatch/basis.js';
 import { cancelTaskEventSubscription } from './event-subscriptions.js';
+import { cancelTaskWakeup, scheduleTaskWakeup } from './wakeups.js';
 import { resolvedTaskCandidate, storedInput, taskInput } from '../storage/payloads.js';
 import { summarizeTaskTitle } from './summary.js';
 import { developmentTaskEndpoint, taskEndpointDescription, taskEndpoints } from './endpoints.js';
@@ -156,6 +157,30 @@ export class TaskCommands {
       const result = await cancelTaskEventSubscription(this.store, String(task.id), cancelSubscription[2]!, actor, reason);
       if (result.error === 'subscription_not_found') return fail(404, 'subscription_not_found');
       this.store.audit(user.id, 'task.subscription.cancel', cancelSubscription[2]!, task.repository_id);
+      await this.hooks.tick?.();
+      return result as unknown as Json;
+    }
+    const scheduleWakeup = /^\/api\/tasks\/([^/]+)\/wakeup$/.exec(url.pathname);
+    if (scheduleWakeup && method === 'POST') {
+      // A person (or the Manager) arranges one resume of a parked task; the timer reuses the event-subscription wake (#39).
+      fields(input, ['at', 'in_seconds', 'note']);
+      const task = await this.scopedTask(user, scheduleWakeup[1]!);
+      if (!task) return fail(404, 'task_not_found');
+      const actor = caller ? 'role:' + caller.role : 'user:' + user.id;
+      const result = await scheduleTaskWakeup(this.store, task!, input, actor);
+      this.store.audit(user.id, 'task.wakeup.schedule', String(task!.id), task!.repository_id);
+      await this.hooks.tick?.();
+      return result as unknown as Json;
+    }
+    const cancelWakeup = /^\/api\/tasks\/([^/]+)\/wakeup\/cancel$/.exec(url.pathname);
+    if (cancelWakeup && method === 'POST') {
+      fields(input, ['reason']);
+      const task = await this.scopedTask(user, cancelWakeup[1]!);
+      if (!task) return fail(404, 'task_not_found');
+      const reason = input.reason !== undefined ? text(input.reason, 500) : undefined;
+      const actor = caller ? 'role:' + caller.role : 'user:' + user.id;
+      const result = await cancelTaskWakeup(this.store, String(task!.id), actor, reason);
+      this.store.audit(user.id, 'task.wakeup.cancel', String(task!.id), task!.repository_id);
       await this.hooks.tick?.();
       return result as unknown as Json;
     }

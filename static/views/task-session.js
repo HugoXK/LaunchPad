@@ -453,7 +453,11 @@ function renderTaskHeader(task, detail = null) {
   const canManage = detail?.can_manage !== false;
   const pausable = canManage && ['running', 'preparing', 'implementing', 'validating', 'publishing', 'queued', 'retry_wait'].includes(task.status);
   const cancellable = canManage && !terminalStates.includes(task.status) && task.status !== 'cancelled';
-  const signature = `${task.id}:${task.status}:${url || ''}:${destination?.section || ''}:${neutralBlocked}:${canManage}:${pausable}:${cancellable}`;
+  // A scheduled wakeup is the timer subscription created by POST /api/tasks/:id/wakeup (#39).
+  const subscriptions = Array.isArray(detail?.event_subscriptions) ? detail.event_subscriptions : [];
+  const activeWakeup = subscriptions.find(sub => sub.state === 'active' && (sub.events || []).length === 0 && sub.hints?.scheduled === true) || null;
+  const wakeable = canManage && ['paused', 'waiting_event'].includes(task.status) && !activeWakeup;
+  const signature = `${task.id}:${task.status}:${url || ''}:${destination?.section || ''}:${neutralBlocked}:${canManage}:${pausable}:${cancellable}:${wakeable}:${activeWakeup?.id || ''}`;
   if (actions.childElementCount && actions.dataset.signature === signature) return;
   actions.dataset.signature = signature;
   actions.replaceChildren();
@@ -482,6 +486,26 @@ function renderTaskHeader(task, detail = null) {
         progress: '正在写入指令…',
         run: async instruction => {
           await api('/api/tasks/' + encodeURIComponent(task.id) + '/instructions', 'POST', { instruction });
+          if (openTaskId === task.id) { taskPollError = ''; notice('task-error'); }
+          await refreshTask();
+        },
+      });
+    }, 'quiet'));
+  }
+  if (wakeable) {
+    // One resume at a time a person picks. The task stays parked until then; cancelling restores the previous state.
+    actions.append(button('定时唤醒', () => {
+      void confirmDialog({
+        title: '定时唤醒任务',
+        body: ['到点后任务自动恢复排队继续执行；取消定时会回到安排前的状态。补充说明请先写入「追加指令」。'],
+        action: '安排唤醒',
+        input: { label: '唤醒时间', type: 'datetime-local' },
+        progress: '正在安排定时唤醒…',
+        run: async value => {
+          const at = new Date(value);
+          if (Number.isNaN(at.getTime())) throw new Error('请选择有效的唤醒时间');
+          if (at.getTime() < Date.now() + 60_000) throw new Error('唤醒时间需晚于当前时间 1 分钟');
+          await api('/api/tasks/' + encodeURIComponent(task.id) + '/wakeup', 'POST', { at: at.toISOString() });
           if (openTaskId === task.id) { taskPollError = ''; notice('task-error'); }
           await refreshTask();
         },
@@ -701,26 +725,34 @@ function renderTaskSummaryBody(task, detail) {
         extBar.append(srcItem);
       }
 
-      // Active or resolved webhook event subscriptions (#1168)
+      // Active or resolved webhook event subscriptions (#1168) and scheduled wakeups (#39)
       if (subs.length) {
         const subItem = element('div', '', 'task-ext-item task-ext-subscriptions');
         subItem.dataset.testid = 'task-subscriptions-bar';
         subItem.append(element('span', '事件订阅', 'task-ext-label'));
         const activeSub = subs.find(s => s.state === 'active') || subs[0];
-        const [subCaption, subTone] = ({ active: ['等待触发', 'info'], matched: ['已命中', 'success'], timed_out: ['超时唤醒', 'warning'], cancelled: ['已取消', ''] })[activeSub.state] || [activeSub.state, ''];
+        const timer = (activeSub.events || []).length === 0 && activeSub.hints?.scheduled === true;
+        const [subCaption, subTone] = (timer
+          ? { active: ['定时唤醒', 'info'], matched: ['已到点', 'success'], timed_out: ['已到点唤醒', 'warning'], cancelled: ['已取消', ''] }
+          : { active: ['等待触发', 'info'], matched: ['已命中', 'success'], timed_out: ['超时唤醒', 'warning'], cancelled: ['已取消', ''] })[activeSub.state] || [activeSub.state, ''];
         subItem.append(badge(subCaption, subTone));
         const hintSummary = typeof formatSubscriptionHints === 'function' ? formatSubscriptionHints(activeSub.hints) : '';
-        const eventSummary = `${(activeSub.events || []).join('/')}${hintSummary ? ` (${hintSummary})` : ''}${activeSub.note ? ` · ${clipText(activeSub.note, 48)}` : ''}`;
+        const eventSummary = timer
+          ? `将于 ${timestamp(new Date(activeSub.timeout_at).toISOString())} 自动继续${activeSub.note ? ` · ${clipText(activeSub.note, 48)}` : ''}`
+          : `${(activeSub.events || []).join('/')}${hintSummary ? ` (${hintSummary})` : ''}${activeSub.note ? ` · ${clipText(activeSub.note, 48)}` : ''}`;
         subItem.append(element('span', eventSummary, 'task-ext-value'));
-        if (activeSub.state === 'active' && Number.isFinite(activeSub.timeout_at)) {
+        if (!timer && activeSub.state === 'active' && Number.isFinite(activeSub.timeout_at)) {
           subItem.append(element('span', '超时唤醒 ' + timestamp(new Date(activeSub.timeout_at).toISOString()), 'muted'));
         }
         if (activeSub.state === 'active' && detail?.can_manage !== false && !terminalStates.includes(task.status)) {
-          const quickCancel = button('取消订阅', async event => {
+          const quickCancel = button(timer ? '取消定时' : '取消订阅', async event => {
             const btn = event.currentTarget;
             btn.disabled = true;
             try {
-              await api(`/api/tasks/${encodeURIComponent(task.id)}/subscriptions/${encodeURIComponent(activeSub.id)}/cancel`, 'POST', {});
+              const cancelPath = timer
+                ? `/api/tasks/${encodeURIComponent(task.id)}/wakeup/cancel`
+                : `/api/tasks/${encodeURIComponent(task.id)}/subscriptions/${encodeURIComponent(activeSub.id)}/cancel`;
+              await api(cancelPath, 'POST', {});
               await refreshTask();
             } catch (err) {
               btn.disabled = false;
@@ -728,7 +760,7 @@ function renderTaskSummaryBody(task, detail) {
               notice('task-error', readErrorText(err));
             }
           }, 'btn-text task-ext-sublink');
-          quickCancel.dataset.testid = 'bar-cancel-subscription-' + activeSub.id;
+          quickCancel.dataset.testid = (timer ? 'bar-cancel-wakeup-' : 'bar-cancel-subscription-') + activeSub.id;
           subItem.append(quickCancel);
         }
         extBar.append(subItem);

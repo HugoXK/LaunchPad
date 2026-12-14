@@ -165,9 +165,16 @@ const subscriptionWakeLabels = {
   webhook_matched: 'Webhook 直接命中',
   manager_assigned: 'Manager 兜底关联',
   timeout: '到达超时时间自动唤醒',
+  scheduled: '定时唤醒到点',
+  task_resumed: '任务已提前恢复，定时取消',
+  task_inactive: '任务已结束，订阅取消',
   operator_cancelled: '人工取消订阅',
   agent_cancelled: 'Agent 主动取消',
 };
+// A scheduled wakeup carries no event filter and marks itself in hints (#39).
+function isWakeupSubscription(sub) {
+  return (sub.events || []).length === 0 && sub.hints?.scheduled === true;
+}
 function formatSubscriptionHints(hints) {
   if (!hints || typeof hints !== 'object') return null;
   const parts = [];
@@ -179,7 +186,7 @@ function formatSubscriptionHints(hints) {
   if (hints.action) parts.push('action=' + hints.action);
   if (hints.conclusion) parts.push('conclusion=' + hints.conclusion);
   for (const [key, val] of Object.entries(hints)) {
-    if (['run_id', 'workflow', 'head_sha', 'branch', 'object_number', 'action', 'conclusion'].includes(key) || val == null || val === '') continue;
+    if (['run_id', 'workflow', 'head_sha', 'branch', 'object_number', 'action', 'conclusion', 'scheduled', 'previous_status', 'previous_error_code'].includes(key) || val == null || val === '') continue;
     parts.push(`${key}=${String(val)}`);
   }
   return parts.length ? parts.join(' · ') : null;
@@ -202,8 +209,9 @@ function taskSubscriptionsCard(task, subscriptions, canManage) {
     item.dataset.subscriptionId = sub.id;
     item.dataset.subscriptionState = sub.state;
     const [caption, tone] = own(subscriptionStates, sub.state) || [sub.state, ''];
+    const timer = isWakeupSubscription(sub);
     const head = element('div', '', 'actions');
-    head.append(element('strong', (sub.events || []).join(' / ') || '仓库事件'), badge(caption, tone));
+    head.append(element('strong', timer ? '定时唤醒' : ((sub.events || []).join(' / ') || '仓库事件')), badge(caption, tone));
     item.append(head);
     const hintText = formatSubscriptionHints(sub.hints);
     const timeoutIso = Number.isFinite(sub.timeout_at) ? new Date(sub.timeout_at).toISOString() : null;
@@ -212,20 +220,23 @@ function taskSubscriptionsCard(task, subscriptions, canManage) {
       : null;
     item.append(
       facts([
-        ['匹配线索', hintText || '未限定过滤字段（按仓库事件或 Manager 兜底）'],
+        ['匹配线索', timer ? '到点自动继续，不等待仓库事件' : (hintText || '未限定过滤字段（按仓库事件或 Manager 兜底）')],
         ['备注说明', sub.note || null],
-        ['超时唤醒', timeoutIso ? timestamp(timeoutIso) : null],
+        [timer ? '唤醒时间' : '超时唤醒', timeoutIso ? timestamp(timeoutIso) : null],
         ['处理结果', wakeText],
         ['命中摘要', sub.matched_summary || null],
       ]),
     );
     if (sub.state === 'active' && canManage && !terminalStates.includes(task.status)) {
       const cancelBtn = button(
-        '取消订阅',
+        timer ? '取消定时唤醒' : '取消订阅',
         async () => {
           cancelBtn.disabled = true;
           try {
-            await api(`/api/tasks/${encodeURIComponent(task.id)}/subscriptions/${encodeURIComponent(sub.id)}/cancel`, 'POST', {});
+            const cancelPath = timer
+              ? `/api/tasks/${encodeURIComponent(task.id)}/wakeup/cancel`
+              : `/api/tasks/${encodeURIComponent(task.id)}/subscriptions/${encodeURIComponent(sub.id)}/cancel`;
+            await api(cancelPath, 'POST', {});
             await refreshTask();
           } catch (err) {
             cancelBtn.disabled = false;
@@ -235,7 +246,7 @@ function taskSubscriptionsCard(task, subscriptions, canManage) {
         },
         'quiet',
       );
-      cancelBtn.dataset.testid = 'cancel-subscription-' + sub.id;
+      cancelBtn.dataset.testid = (timer ? 'cancel-wakeup-' : 'cancel-subscription-') + sub.id;
       const footer = element('div', '', 'actions');
       footer.append(cancelBtn);
       item.append(footer);

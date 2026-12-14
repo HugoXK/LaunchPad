@@ -9,9 +9,10 @@ import { expr, updateTask } from './repo/tasks.js';
 import { oldRow } from './repo/shape.js';
 import { repositoryActor } from './repo/reads.js';
 import { oldShape } from '../db/old-sql.js';
+import type { Queryable } from '../db/database.js';
 
 export type EventSubscriptionState = 'active' | 'matched' | 'timed_out' | 'cancelled';
-export type EventWakeReason = 'webhook_matched' | 'manager_assigned' | 'timeout' | 'operator_cancelled';
+export type EventWakeReason = 'webhook_matched' | 'manager_assigned' | 'timeout' | 'operator_cancelled' | 'scheduled' | 'task_resumed';
 
 export interface EventSubscriptionHints {
   run_id?: number;
@@ -24,6 +25,11 @@ export interface EventSubscriptionHints {
   object_number?: number;
   action?: string;
   conclusion?: string;
+  // A timer carries no event filter: `scheduled` marks it, and the two previous_* fields let a cancel put the task
+  // back exactly where the person found it (#39).
+  scheduled?: boolean;
+  previous_status?: string;
+  previous_error_code?: string | null;
   [key: string]: unknown;
 }
 
@@ -329,8 +335,11 @@ export async function taskEventSubscriptionContext(store: Store, taskId: string)
   if (!subs.length && !wakeups.length) return undefined;
   const latest = wakeups.at(-1);
   const timedOut = latest?.wake_reason === 'timeout';
+  const scheduled = latest?.wake_reason === 'scheduled';
   return {
-    instruction: timedOut
+    instruction: scheduled
+      ? 'A scheduled wakeup arranged by a person woke this task at the arranged time. Inspect the current state of the work (CI, pull request, discussion) before deciding how to continue; do not assume anything changed while it waited.'
+      : timedOut
       ? 'One or more event subscriptions timed out before a matching webhook arrived. Do not assume the external workflow or action succeeded or failed: use github_read and read_job_log to inspect the actual current state on GitHub, then decide whether to subscribe again, retry, or finish and report.'
       : wakeups.length
         ? 'Subscribed repository event(s) woke this task (see wakeups). Inspect actual outcome, logs or artifacts as needed and continue the task.'
@@ -509,6 +518,10 @@ export async function executeTaskSubscriptionTool(
 }
 
 function formatSubscriptionWaitSummary(sub: EventSubscriptionView): string {
+  const timeoutIso = new Date(sub.timeout_at).toISOString().replace('.000Z', 'Z');
+  if (sub.events.length === 0 && sub.hints.scheduled === true) {
+    return `定时唤醒时间 ${timeoutIso}${sub.note ? `：${sub.note.slice(0, 160)}` : ''}。`;
+  }
   const hintParts: string[] = [];
   if (sub.hints.run_id) hintParts.push(`run_id=${sub.hints.run_id}`);
   if (sub.hints.workflow) hintParts.push(`workflow=${sub.hints.workflow}`);
@@ -520,7 +533,6 @@ function formatSubscriptionWaitSummary(sub: EventSubscriptionView): string {
   if (sub.hints.object_number) hintParts.push(`#${sub.hints.object_number}`);
   if (sub.hints.action) hintParts.push(`action=${sub.hints.action}`);
   if (sub.hints.conclusion) hintParts.push(`conclusion=${sub.hints.conclusion}`);
-  const timeoutIso = new Date(sub.timeout_at).toISOString().replace('.000Z', 'Z');
   return `等待事件 ${sub.events.join(' / ')}${hintParts.length ? `（${hintParts.join('，')}）` : ''}${sub.note ? `：${sub.note.slice(0, 160)}` : ''}；超时唤醒时间 ${timeoutIso}。`;
 }
 
@@ -908,6 +920,36 @@ function subscriptionDirectlyMatches(sub: EventSubscriptionView, facts: Extracte
   return true;
 }
 
+/** A timer carries no event filter and marks itself, so one predicate separates it from a webhook subscription (#39). */
+export function isScheduledWakeup(sub: EventSubscriptionView): boolean {
+  return sub.events.length === 0 && sub.hints.scheduled === true;
+}
+
+/**
+ * Withdraws every pending timer of a task; used when the task moves again for another reason. Runs in the caller's
+ * transaction (`sql`) so it observes the subscription state that same transaction just wrote.
+ */
+export async function cancelScheduledWakeups(
+  store: Store,
+  taskId: string,
+  wakeReason: EventWakeReason = 'task_resumed',
+  now = Date.now(),
+  sql: Queryable = store.pg.sql,
+): Promise<string[]> {
+  const at = new Date(now);
+  const timers = await scheduledWakeups(store, taskId, sql);
+  for (const timer of timers) {
+    await sql`UPDATE event_subscriptions SET state='cancelled', wake_reason=${wakeReason}, updated_at=${at}, resolved_at=${at}
+      WHERE id=${timer.id} AND state='active'`;
+  }
+  return timers.map(timer => timer.id);
+}
+
+/** The active timers of a task, read in the caller's transaction when it has one (schedule and cancel lock the task first). */
+export async function scheduledWakeups(store: Store, taskId: string, sql: Queryable = store.pg.sql): Promise<EventSubscriptionView[]> {
+  return views(await sql`SELECT * FROM event_subscriptions WHERE task_id=${taskId} AND state='active'`).filter(isScheduledWakeup);
+}
+
 /**
  * Records a wakeup in the task's input and, for a task parked in waiting_event, queues it again; true when it was queued.
  * The task row is locked while its input is rewritten. onlyWaiting: change nothing unless the task waits in waiting_event.
@@ -958,7 +1000,9 @@ function wakeTaskFromSubscription(
         event: wakeup.event,
         action: wakeup.action,
         detail:
-          wakeup.wake_reason === 'timeout'
+          wakeup.wake_reason === 'scheduled'
+            ? `定时唤醒到点，任务恢复执行：${wakeup.summary}`
+            : wakeup.wake_reason === 'timeout'
             ? `事件订阅已达超时时间，自动唤醒任务核对最新状态：${wakeup.summary}`
             : wakeup.wake_reason === 'manager_assigned'
               ? `Manager 将仓库事件关联到该订阅并唤醒任务：${wakeup.summary}`
@@ -982,7 +1026,11 @@ function wakeTaskFromSubscription(
         attempt: expr(sql => sql`attempt+1`),
         updated_at: wakeup.woken_at,
       }, sql => sql`status='waiting_event'`);
-      return !!resumed;
+      if (!resumed) return false;
+      // The task is moving again: a timer still pending has nothing left to wake, and leaving it active would later
+      // log a wakeup that never happened. The timer that did the waking is already `timed_out` and is not touched.
+      await cancelScheduledWakeups(store, taskId, 'task_resumed', Date.parse(wakeup.woken_at) || Date.now(), sql);
+      return true;
     }
     return false;
   });
@@ -1225,18 +1273,31 @@ export async function resumeExpiredEventSubscriptions(store: Store, active: (tas
     if (active(sub.task_id)) continue;
     const woke = await store.pg.transaction(async sql => {
       const [task] = await sql`SELECT id,status FROM tasks WHERE id=${sub.task_id} FOR UPDATE`;
+      // A timer is an event subscription with no event filter and its own marker (#39).
+      const scheduled = isScheduledWakeup(sub);
       if (!task || terminalStatuses.includes(String(task.status))) {
         await sql`UPDATE event_subscriptions SET state='cancelled', wake_reason='task_inactive', updated_at=${new Date(now)}, resolved_at=${new Date(now)}
           WHERE id=${sub.id} AND state='active'`;
         return false;
       }
+      // The task already resumed for another reason (webhook, Manager, a manual resume): cancel the timer instead of
+      // recording a wakeup that did not happen.
+      if (scheduled && String(task.status) !== 'waiting_event') {
+        await sql`UPDATE event_subscriptions SET state='cancelled', wake_reason='task_resumed', updated_at=${new Date(now)}, resolved_at=${new Date(now)}
+          WHERE id=${sub.id} AND state='active'`;
+        return false;
+      }
+      // A timer is not a fallback for a missing event: it is the reason the task waited, so it wakes with its own
+      // reason and summary instead of reporting an event that never arrived (#39).
       const changed = await sql`UPDATE event_subscriptions
-        SET state='timed_out', wake_reason='timeout', matched_summary=${`等待 ${sub.events.join('/')} 超时`}, updated_at=${new Date(now)}, resolved_at=${new Date(now)}
+        SET state='timed_out', wake_reason=${scheduled ? 'scheduled' : 'timeout'},
+          matched_summary=${scheduled ? '定时唤醒到点' : `等待 ${sub.events.join('/')} 超时`},
+          updated_at=${new Date(now)}, resolved_at=${new Date(now)}
         WHERE id=${sub.id} AND state='active'`;
       if (!changed.count) return false;
       return wakeTaskFromSubscription(store, sub.task_id, {
         subscription_id: sub.id,
-        wake_reason: 'timeout',
+        wake_reason: scheduled ? 'scheduled' : 'timeout',
         woken_at: nowIso,
         delivery_id: null,
         event: sub.events[0] ?? null,
