@@ -12,6 +12,7 @@ import { enqueueForwards } from '../external/forward.js';
 import { actionsWebhook } from '../actions/storage.js';
 import { scheduleGuardWebhook } from '../actions/schedule-guard-storage.js';
 import { recordCheckWebhook } from '../tasks/external-links.js';
+import { recordPullRequestLinks } from '../board/pull-request-links.js';
 import { collectPrMetricsWebhook } from '../pr-metrics/collector.js';
 import { covers, projectCeiling } from '../projects/ceiling.js';
 import { matchWebhookSubscriptions, shouldFallbackWebhookToManager } from '../tasks/event-subscriptions.js';
@@ -146,6 +147,7 @@ export async function processWebhookDelivery(
   await boardWebhook(store, item.account_id, item.event, payload, {}, wasPrivate);
   await boardExtensionWebhook(store, item.account_id, item.event, payload, { now: nowMs });
   if (freshOwner) await recordCheckWebhook(store, String(freshOwner.id), item.event, payload);
+  if (freshOwner) await recordPullRequestLinks(store, String(freshOwner.id), payload, nowMs);
   return store.pg.transaction(async sql => {
     if (unclaimed(await inboxState(sql, true))) return notProcessed;
     const response: Json = {

@@ -12,6 +12,50 @@ function renderIssueChainPanel(detail, repoId, objectNumber) {
     panel.append(summaryBox);
   }
 
+  const prs = detail.linked_pull_requests || [];
+  const prsTotal = Number(detail.linked_pull_requests_total ?? prs.length);
+  const prBlock = element('div', '', 'issue-chain-block linked-pr-block');
+  prBlock.append(element('h3', detail.linked_pull_requests_truncated
+    ? `关联 PR（显示 ${prs.length} / 共 ${prsTotal} 个）`
+    : `关联 PR（${prsTotal}）`, 'issue-chain-heading'));
+  if (!prs.length) {
+    prBlock.append(element('p', '暂无关联 PR。只有 PR 正文使用 GitHub closing keyword（如 Closes #123）时，PR 才会列在这里；不会根据分支名或标题猜测。', 'muted issue-chain-text'));
+  } else {
+    const prList = element('div', '', 'issue-chain-list');
+    for (const pr of prs) {
+      const prRow = element('div', '', 'issue-chain-item linked-pr-item');
+      prRow.dataset.prNumber = String(pr.number);
+      prRow.dataset.prState = pr.state;
+      const prMeta = element('div', '', 'issue-chain-meta');
+      const [prStateLabel, prTone] = pr.state === 'merged' ? ['已合并', 'success']
+        : pr.state === 'closed' ? ['已关闭', '']
+          : pr.draft ? ['草稿', 'neutral'] : ['开放中', 'info'];
+      prMeta.append(badge(prStateLabel, prTone));
+      const prText = `#${pr.number}${pr.title ? ' ' + pr.title : ''}`;
+      prMeta.append(pr.url ? link(pr.url, prText, 'issue-pr-link') : element('span', prText, 'issue-pr-link'));
+      if (pr.author) prMeta.append(element('span', `@${pr.author}`, 'muted issue-chain-text'));
+      prRow.append(prMeta);
+      const prFacts = element('div', '', 'issue-chain-meta linked-pr-facts');
+      prFacts.append(element('span', `+${pr.additions} −${pr.deletions}`, 'linked-pr-diff'), element('span', `${pr.changed_files} 个文件`, 'muted'));
+      if (pr.checks && pr.checks.total > 0) {
+        const c = pr.checks;
+        const cls = c.failed > 0 ? 'check-pill-fail' : c.running > 0 ? 'check-pill-running' : 'check-pill-pass';
+        const txt = c.failed > 0 ? `CI ${c.failed} 失败` : c.running > 0 ? 'CI 运行中' : `CI ${c.passed}/${c.total} ✓`;
+        prFacts.append(element('span', txt, `task-check-pill ${cls}`));
+      } else {
+        prFacts.append(element('span', 'CI 未知', 'muted'));
+      }
+      prFacts.append(element('span', pr.state === 'merged' ? '已合并'
+        : pr.state === 'closed' ? '已关闭'
+          : pr.mergeable === true ? '可合并' : pr.mergeable === false ? '存在冲突' : '合并状态未知', 'muted'));
+      if (pr.updated_at) prFacts.append(element('span', `更新于 ${timestamp(pr.updated_at) || pr.updated_at}`, 'muted issue-chain-time'));
+      prRow.append(prFacts);
+      prList.append(prRow);
+    }
+    prBlock.append(prList);
+  }
+  panel.append(prBlock);
+
   const tasksBlock = element('div', '', 'issue-chain-block');
   const tasksTotal = Number(detail.tasks_total ?? (detail.tasks || []).length);
   const tasksHeading = detail.tasks_truncated

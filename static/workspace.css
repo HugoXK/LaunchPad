@@ -467,6 +467,9 @@ button.role-task-chip:hover {
   text-align: left;
 }
 .console-ready button.issue-chain-link:hover, button.issue-chain-link:hover { background: transparent; text-decoration: underline; }
+/* A linked pull request's diff and merge state, under its state badge (#61). */
+.linked-pr-diff { font-variant-numeric: tabular-nums; color: var(--color-text); }
+.linked-pr-facts .issue-chain-time { margin-left: 0; }
 
 /* Workbench Footer */
 .workbench-footer {

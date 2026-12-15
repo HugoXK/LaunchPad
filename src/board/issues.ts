@@ -7,6 +7,7 @@ import { policyColumns } from '../projects/repo/configuration.js';
 import { oldRow } from '../tasks/repo/shape.js';
 import { boardDetailHistory, boardObject, boardObjects, checkSummaries, latestBoardTasks, latestDispatch, objectKeys } from './projection-reads.js';
 import { synthesizeHumanDecision } from './decision.js';
+import { issuePullRequests } from './pull-request-links.js';
 
 export type IssueDevStatus =
   | 'pr_opened'
@@ -409,5 +410,13 @@ export async function boardIssueDetail(store: Store, user: Actor, repoId: string
   const obj = await boardObject(store, 'issue', repoId, issueNumber);
   if (!obj) return fail(404, 'board_issue_not_found');
   const issue = deriveWithMaps(obj, await loadContextMaps(store, [obj]));
-  return { issue, ...await boardDetailHistory(store, 'issue', repoId, issueNumber) as Record<string, Json> };
+  // Every pull request whose body closes this Issue, human or bot: the projection the pull_request webhook keeps (#61).
+  const linked = await issuePullRequests(store, repoId, issueNumber);
+  return {
+    issue,
+    linked_pull_requests: linked.pull_requests as unknown as Json[],
+    linked_pull_requests_total: linked.total,
+    linked_pull_requests_truncated: linked.truncated,
+    ...await boardDetailHistory(store, 'issue', repoId, issueNumber) as Record<string, Json>,
+  };
 }
