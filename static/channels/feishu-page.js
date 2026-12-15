@@ -370,10 +370,14 @@ async function renderFeishuGroupEditorView(panel, current, targetChatId, preload
           if (!current()) return;
           chats = single.chats;
           if (!chats.length) {
-            const hint = single.status === 'binding_required' ? '请先在「飞书身份绑定」完成这个机器人的个人飞书绑定，再回到本页继续。'
+            // A concurrent membership change can still leave an error here; name it instead of the generic fallback.
+            const code = single.errors?.[0];
+            const hint = code ? groupLinkErrorText({ code })
+              : single.status === 'binding_required' ? '请先在「飞书身份绑定」完成这个机器人的个人飞书绑定，再回到本页继续。'
               : single.status === 'scope_required' ? '请联系管理员，为你开通这个群所属组织或目标仓库的配置权限。'
               : '你和机器人都需要在这个群里，才能创建群绑定。确认后刷新本页重试。';
-            panel.replaceChildren(back, consoleState('无法为此群创建绑定', hint, { retry, retryLabel: '重新核验群成员' }));
+            panel.replaceChildren(back, consoleState('无法为此群创建绑定', hint,
+              { tone: code ? 'error' : '', retry, retryLabel: '重新核验群成员' }));
             return;
           }
         } catch (err) {
@@ -430,7 +434,7 @@ async function renderFeishuGroupEditorView(panel, current, targetChatId, preload
 function groupLinkErrorText(err) {
   switch (err.code) {
     case 'channel_chat_not_found': case 'channel_service_binding_forbidden':
-      return '这个群不存在，或你没有查看权限。链接只定位待配置的群；转发来的链接需要群内维护人自己的账号重新打开进群卡片。';
+      return '这个群不存在，或你没有查看权限。请回到目标群，打开机器人的进群卡片重新进入；这个链接只定位那一个群，不会列出其他群。';
     case 'channel_employee_member_required':
       return '你当前不在这个群中。请让群管理员把你加入群后刷新本页，或由群内已绑定的维护人完成绑定。';
     case 'channel_bot_not_in_chat':
@@ -445,8 +449,10 @@ function groupLinkErrorText(err) {
       return '这个会话不是群聊，不能创建群绑定。';
     case 'channel_configuration_changed':
       return '群或飞书应用刚刚发生变化，请刷新本页重试。';
+    case 'channel_candidate_check_busy':
+      return '正在核验其他群的成员，请稍后重试。';
     case 'channel_audience_permission_required':
-      return '飞书应用还没有读取群成员的权限，无法核验你是否在群中。请超级管理员在「全局设置 → 飞书连接」开通 im:chat.members:read 并发布新版本后重试。';
+      return '飞书应用还没有读取群成员的权限，无法核验你是否在群中。请超级管理员在「系统设置 → 飞书接入」开通 im:chat.members:read 并发布新版本后重试。';
     case 'channel_audience_unverified':
       return '飞书未返回完整群成员列表。请联系群管理员检查成员可见范围后重试。';
     default:

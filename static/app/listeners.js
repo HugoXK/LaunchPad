@@ -18,7 +18,11 @@ $('access-password-toggle').addEventListener('click', () => {
   const password = $('access-password'), shown = password.type === 'password'; password.type = shown ? 'text' : 'password';
   $('access-password-toggle').textContent = shown ? t('login.hide_password') : t('login.show_password'); $('access-password-toggle').setAttribute('aria-pressed', String(shown));
 });
-$('github-login').addEventListener('click', event => { if (accessPending) event.preventDefault(); });
+$('github-login').addEventListener('click', event => {
+  if (accessPending) event.preventDefault();
+  // A group binding deep link (#21) survives the GitHub round trip; other addresses are not restored after sign-in.
+  if (typeof rememberGroupDeepLink === 'function') rememberGroupDeepLink();
+});
 $('access-provider-retry').addEventListener('click', async () => {
   $('access-provider-retry').disabled = true; try { await start(); } catch (err) { error(err); } finally { $('access-provider-retry').disabled = false; }
 });

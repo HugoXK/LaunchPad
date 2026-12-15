@@ -996,6 +996,8 @@ export class ChannelServiceBindings {
         const { chat, name, guard } = result.value;
         try { await guard(); } catch (error) {
           if (!(error instanceof HttpError)) throw error;
+          // A linked group answers with its own refusal; only the paged list folds a failed check into `errors`.
+          if (only !== undefined) throw error;
           if (error.code !== 'channel_employee_member_required') errors.add(error.code);
           continue;
         }

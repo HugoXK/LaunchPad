@@ -112,6 +112,9 @@ function buildGroupBindingEditor(data, { targetChatId = null, onClose = () => { 
     ? `${shorten(shortName(c), 10)} · ${(c.chat_id || c.id).slice(-8)}` : shortName(c);
   const chats = new Map([...profiles].map(([id, c]) => [id, chatLabel(c)]));
   const chat = channelSelect(form, '助手所在群', 'binding_chat', [...chats]);
+  // A join-card link may arrive before history sync has a name for the group; the id still identifies it.
+  const targetProfile = targetChatId ? profiles.get(targetChatId) : null;
+  if (targetProfile && !targetProfile.display_name) form.append(note('这个群的名称还没有同步，不影响继续配置。'));
   const fullName = note(''); form.append(fullName);
   const showFullName = c => {
     fullName.textContent = c?.display_name || '';
@@ -627,9 +630,12 @@ function buildGroupBindingEditor(data, { targetChatId = null, onClose = () => { 
     updateSshTargets();
   };
   const fill = () => {
-    const current = data.bindings.find(b => b.chat_id === chat.value), organizationOnly = profiles.get(chat.value)?.organization || null;
+    // A browser's select starts on its first option; the fallback keeps the same view when a test DOM has no value.
+    const selectedId = chat.value || chats.keys().next().value;
+    const current = data.bindings.find(b => b.chat_id === selectedId), selected = profiles.get(selectedId), organizationOnly = selected?.organization || null;
     expected = current?.revision || 0;
-    editorTitle.textContent = current ? `配置群聊助手 · ${channelChatName(current.chat)}` : '创建群绑定';
+    editorTitle.textContent = current ? `配置群聊助手 · ${channelChatName(current.chat)}`
+      : selected?.display_name ? `创建群绑定 · ${selected.display_name}` : '创建群绑定';
     for (const [id, control] of boxes) {
       const hidden = !!organizationOnly && projectOrganization.get(id) !== organizationOnly;
       control.closest('label').dataset.orgHidden = hidden ? '1' : '0';

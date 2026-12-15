@@ -1067,8 +1067,11 @@ export class ChannelService {
       const chat = await channelGet(this.store, 'SELECT id FROM channel_chats WHERE provider=? AND app_id=? AND installation_tenant=? AND chat_id=?',
         e.provider, e.app_id, e.installation_tenant, e.chat_id);
       const link = this.options.origin && chat ? `${this.options.origin}/#/identity/feishu/groups/${String(chat.id)}` : undefined;
-      await this.queue(e, card('机器人会在应用获准的可见范围内记录本群消息并同步历史，仅查询本地记录；平台不可见或未同步的内容会标明。群聊助手须由已绑定飞书、对相关仓库有配置权限的维护人另行启用，并选择仓库范围、权限与助手模型。点击下方链接可直接为这个群创建绑定；只有已绑定飞书、仍在本群且对目标仓库有配置权限的成员能完成保存。',
-        link, undefined, '为这个群创建绑定'), row.id + ':notice', row.id);
+      // Only promise a button when one can be attached: an origin-less deployment still gets the console path in words.
+      const body = link
+        ? '机器人会在应用获准的可见范围内记录本群消息并同步历史，仅查询本地记录；平台不可见或未同步的内容会标明。要另行启用群聊助手，请由已绑定飞书、仍在本群且对目标仓库有配置权限的维护人点击下方按钮，为这个群选择仓库范围、权限与模型。'
+        : '机器人会在应用获准的可见范围内记录本群消息并同步历史，仅查询本地记录；平台不可见或未同步的内容会标明。群聊助手须由已绑定飞书、对相关仓库有配置权限的维护人在控制台「个人设置 → 我的飞书」点击「创建群绑定」另行启用，并选择仓库范围、权限与助手模型。';
+      await this.queue(e, card(body, link, undefined, '为这个群创建绑定'), row.id + ':notice', row.id);
       await channelRun(this.store, "UPDATE channel_inbox SET state='completed' WHERE id=?", row.id); return;
     }
     // Result cards no longer carry refresh actions; a click on an older card is answered as stale.

@@ -30,7 +30,7 @@ test('a join-card link resolves exactly its group and opens the binding editor f
   // One narrowing read, never the paged list: a forwarded link cannot become a way to browse other groups.
   assert.deepEqual(asked(page), ['GET /api/channels/service-bindings/candidates?chat=' + chatId]);
   const shown = text(panel);
-  assert.ok(shown.includes('创建群绑定'), shown);
+  assert.ok(shown.includes('创建群绑定 · 新项目群'), shown);
   assert.ok(shown.includes('新项目群'), shown);
   const chatPicker = panel.querySelector('select');
   assert.equal(chatPicker?.options.length, 1, 'the chat picker offers only the linked group');
@@ -49,6 +49,18 @@ test('a refusal for the linked group names that step and offers a retry', async 
   assert.ok(!shown.includes('创建群绑定'), 'a refused link never renders the editor');
 });
 
+test('a linked group busy with another check asks for a retry, not a raw code', async () => {
+  const page = load((method, path) => {
+    if (path === '/api/channels/service-bindings') return [200, { ...base }];
+    if (path.startsWith('/api/channels/service-bindings/candidates?')) return [429, { error: 'channel_candidate_check_busy' }];
+    return [200, {}];
+  });
+  const shown = text(await open(page));
+  assert.ok(shown.includes('正在核验其他群的成员'), shown);
+  assert.ok(shown.includes('重新核验群成员'), shown);
+  assert.ok(!shown.includes('channel_candidate_check_busy'), shown);
+});
+
 test('a linked group with no eligible identity says so instead of falling back to the candidate list', async () => {
   const page = load((method, path) => {
     if (path === '/api/channels/service-bindings') return [200, { ...base }];
@@ -59,6 +71,32 @@ test('a linked group with no eligible identity says so instead of falling back t
   const shown = text(await open(page));
   assert.ok(shown.includes('请先在「飞书身份绑定」完成这个机器人的个人飞书绑定'), shown);
   assert.deepEqual(asked(page), ['GET /api/channels/service-bindings/candidates?chat=' + chatId]);
+});
+
+test('a membership change during the check names that step instead of the generic fallback', async () => {
+  const page = load((method, path) => {
+    if (path === '/api/channels/service-bindings') return [200, { ...base }];
+    if (path.startsWith('/api/channels/service-bindings/candidates?'))
+      return [200, { chats: [], errors: ['channel_employee_member_required'], status: 'checked', next_after: null }];
+    return [200, {}];
+  });
+  const shown = text(await open(page));
+  assert.ok(shown.includes('你当前不在这个群中'), shown);
+});
+
+test('a linked group whose name has not synced still opens its editor with a note', async () => {
+  const unnamed = { ...candidate, display_name: '' };
+  const page = load((method, path) => {
+    if (path === '/api/channels/service-bindings') return [200, { ...base }];
+    if (path.startsWith('/api/channels/service-bindings/candidates?'))
+      return [200, { chats: [unnamed], errors: [], status: 'checked', next_after: null }];
+    return [200, {}];
+  });
+  const panel = await open(page);
+  const shown = text(panel);
+  assert.ok(shown.includes('这个群的名称还没有同步'), shown);
+  assert.ok(shown.includes('创建群绑定'), shown);
+  assert.equal(panel.querySelector('select')?.options[0].value, chatId);
 });
 
 test('a binding saved between the list read and the link is reported, never silently opened', async () => {
@@ -77,14 +115,14 @@ test('a binding saved between the list read and the link is reported, never sile
 // #21 review: the sign-in screen's GitHub link must not carry an arbitrary address into the next session. A reader who
 // signs out of a settings page and signs in as someone without that permission must land on the identity page, not on
 // the settings page they cannot open. Only a group's binding address is kept.
-test('signing in from the screen keeps a group link, never the settings page it was opened over', () => {
+test('the sign-in link keeps a group link, never the settings page it was opened over', () => {
   const page = load(() => [200, {}]);
   page.run(`globalThis.__store = new Map();
     globalThis.sessionStorage = { getItem: k => __store.get(k) ?? null, setItem: (k, v) => __store.set(k, v), removeItem: k => __store.delete(k) };`);
   page.run("location.hash = '#/settings/onboarding/2'");
-  page.run('rememberGroupDeepLink()');
+  page.run("$('github-login').click()");
   assert.equal(page.run("__store.get('launchpad.session_return_hash') ?? null"), null, 'a settings page is not restored after sign-in');
   page.run('location.hash = ' + JSON.stringify('#/identity/feishu/groups/' + chatId));
-  page.run('rememberGroupDeepLink()');
+  page.run("$('github-login').click()");
   assert.equal(page.run("__store.get('launchpad.session_return_hash')"), '#/identity/feishu/groups/' + chatId);
 });
