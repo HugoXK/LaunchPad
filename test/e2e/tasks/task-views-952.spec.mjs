@@ -60,6 +60,9 @@ async function build952Fixture() {
     source: { type: 'issue', number: 952 },
   });
 
+  // A settled development-progress row so the read-only progress panel can show a planned file path (#49 S1).
+  await seed(h.store, `INSERT INTO issue_development_progress(task_id,repository_id,number,language,milestones,pending,final,created_at,updated_at)
+    VALUES('t-952','101',952,'zh',?,0,1,'2026-11-16T08:00:00Z','2026-11-16T08:01:00Z')`, JSON.stringify({ plan: { at: '2026-11-16T08:01:00Z', conclusion: 'plan', changes: ['static/views/timeline.js'] } }));
   await seed(h.store, "INSERT OR REPLACE INTO board_objects(repository_id,object_type,object_number,title,github_state,draft,last_seen) VALUES('101','issue',952,'项目角色队列视图与极简任务详情页','open',0,'2026-11-16T08:00:00Z')");
   await seed(h.store, "INSERT OR REPLACE INTO board_objects(repository_id,object_type,object_number,title,github_state,draft,last_seen) VALUES('101','pr',958,'feat(console): role queue view and two-level task detail','open',0,'2026-11-16T08:11:00Z')");
   await h.hook(a.path, a.secret, 'e2e-chk-10', { repository: { id: 101 }, check_run: { id: 10, name: 'unit', head_sha: sha, status: 'completed', conclusion: 'success', html_url: 'https://github.com/fixture/project-101/runs/10' } }, { 'X-GitHub-Event': 'check_run' });
@@ -229,6 +232,17 @@ test('role view, task flow list view, and #/tasks/:id two-level collapsible deta
     expect(await dev2Steps.nth(1).evaluate(el => el.open)).toBe(false);
     await expect(dev2Steps.nth(1).locator('summary')).toContainText('执行命令 npm run check');
 
+    // #49 S1 read-only progress panel: stages, readable action, planned/changed files and verification summary.
+    const progress = detail.locator('#task-progress');
+    await expect(progress).toBeVisible();
+    await expect(progress).toContainText('过程进度');
+    await expect(progress.locator('[data-stage="code"]')).toHaveAttribute('data-state', 'done');
+    await expect(progress.locator('[data-stage="verify"]')).toHaveAttribute('data-state', 'active');
+    await expect(progress.locator('[data-testid="task-progress-action"]')).toContainText('npm run check');
+    await expect(progress.locator('[data-testid="task-progress-files"]')).toContainText('static/views/timeline.js');
+    await expect(progress.locator('[data-testid="task-progress-files"]')).toContainText('static/workspace.js');
+    await expect(progress.locator('[data-testid="task-progress-verification"]')).toContainText('通过 1');
+
     // Click flow node `3a. Reviewer` in top diagram -> scrolls to and opens `3a. Reviewer` outer block!
     await detail.locator('#task-flow-bar [data-flow-run-id="run-rev-1"]').click();
     expect(await outerFolds.nth(2).evaluate(el => el.open)).toBe(true);
@@ -244,6 +258,8 @@ test('role view, task flow list view, and #/tasks/:id two-level collapsible deta
     });
     await detail.getByRole('button', { name: '刷新任务', exact: true }).click();
     await expect(outerFolds.nth(4).locator('details.step-fold')).toHaveCount(3);
+    await expect(progress.locator('[data-testid="task-progress-action"]')).toContainText('npm test');
+    await expect(progress.locator('[data-testid="task-progress-verification"]')).toContainText('通过 2');
     // Manual open states on `3a. Reviewer` (outer) and `npm run check` (inner) MUST remain open!
     expect(await outerFolds.nth(2).evaluate(el => el.open)).toBe(true);
     expect(await outerFolds.nth(4).locator('details.step-fold').nth(1).evaluate(el => el.open)).toBe(true);
@@ -276,6 +292,8 @@ test('role view, task flow list view, and #/tasks/:id two-level collapsible deta
 
     // Narrow 390px responsive check across Task Detail, Task View, and Role View + zero inline style CSP check
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(progress).toBeVisible();
+    await expect(progress.locator('[data-testid="task-progress-action"]')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(await detail.evaluate(el => el.querySelectorAll('[style]').length)).toBe(0);
 
