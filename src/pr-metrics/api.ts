@@ -31,6 +31,7 @@ import {
 } from './observability.js';
 import { PR_METRICS_DEFINITIONS } from './definitions.js';
 import { csvCell } from './math.js';
+import { parseWorkFlowWindow, queryRepositoryWorkFlow } from './work-flow.js';
 import type { DeliveryWindowRange } from './types.js';
 
 function parseRangeMs(name: string, raw: string | null): number | null {
@@ -113,6 +114,19 @@ export async function prMetricsApi(
       return { ...snapshot, timeseries, permissions } as unknown as Json;
     }
     return { ...snapshot, permissions } as unknown as Json;
+  }
+
+  // Internal Issue/PR daily flow for the Issue & PR overview tab (#54), using the same facts as the
+  // public board's work_trend contract but without requiring the public board to be enabled.
+  if (method === 'GET' && tail === 'issue-pr-flow') {
+    repository(store, user, repoId);
+    const window = parseWorkFlowWindow(url.searchParams.get('window'));
+    if (!window) {
+      fail(400, 'pr_metrics_invalid_window', 'window');
+      return undefined;
+    }
+    const flow = await queryRepositoryWorkFlow(store, repoId, { window });
+    return flow as unknown as Json;
   }
 
   if (method === 'GET' && (tail === 'timeseries' || tail === 'trends')) {
