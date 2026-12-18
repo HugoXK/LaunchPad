@@ -6,6 +6,9 @@ import { safePath } from '../agent/common.js';
 export const HEX40 = /^[a-f0-9]{40}$/i;
 export const ZERO40 = '0'.repeat(40);
 export const MAX_BLOB_SCAN_BYTES = 100 * 1024 * 1024; // Matches GitHub's 100 MiB single-file limit
+export const MAX_TEXT_SCAN_BYTES = 2 * 1024 * 1024;
+// Forbidden/dirty repository paths shared by the push gate and the review pre-scan.
+export const dirtyPathPattern = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.DS_Store|node_modules|id_(?:rsa|ed25519)|[^/]+\.(?:pem|key))(?:\/|$)/i;
 
 export const pushBotBranchTool = {
   type: 'function',
@@ -286,6 +289,14 @@ export async function inspectBlobSizes(cwd: string, shas: string[]): Promise<Map
 
 const STREAM_PRIVATE_KEY_PATTERN = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/;
 
+export interface ScanPattern { name: string; pattern: RegExp }
+export interface BlobScanResult {
+  secretHit: boolean;
+  privateKeyHit: boolean;
+  conflictMarkerHit: boolean;
+  patternHits: string[];
+}
+
 /**
  * Streams a Git blob through `git cat-file blob` in bounded chunks so large blobs never spike control-plane memory.
  * Maintains an overlap tail of `max(needle.length) - 1` bytes across chunks so secrets straddling chunk boundaries are
@@ -301,8 +312,9 @@ export async function scanBlobStreaming(
     maxTextBytes: number;
     checkPrivateKey: boolean;
     checkConflictMarkers: boolean;
+    patterns?: ScanPattern[];
   },
-): Promise<{ secretHit: boolean; privateKeyHit: boolean; conflictMarkerHit: boolean }> {
+): Promise<BlobScanResult> {
   if (!HEX40.test(sha)) throw new Error(`invalid_blob_sha: ${sha}`);
   const overlap = Math.max(0, ...options.needles.map(n => n.length - 1));
   const env = {
@@ -325,7 +337,7 @@ export async function scanBlobStreaming(
     let tail = Buffer.alloc(0);
     let prefixChecked = 0;
     let isBinary = false;
-    const collectText = size <= options.maxTextBytes && (options.checkPrivateKey || options.checkConflictMarkers);
+    const collectText = size <= options.maxTextBytes && (options.checkPrivateKey || options.checkConflictMarkers || (options.patterns?.length ?? 0) > 0);
     const textChunks: Buffer[] = [];
     let collectedBytes = 0;
     let textTail = '';
@@ -369,7 +381,7 @@ export async function scanBlobStreaming(
     child.on('error', reject);
     child.on('close', code => {
       if (secretHit) {
-        resolve({ secretHit: true, privateKeyHit: false, conflictMarkerHit: false });
+        resolve({ secretHit: true, privateKeyHit: false, conflictMarkerHit: false, patternHits: [] });
         return;
       }
       if (code !== 0 && !killedEarly) {
@@ -377,17 +389,18 @@ export async function scanBlobStreaming(
         return;
       }
       if (isBinary) {
-        resolve({ secretHit: false, privateKeyHit: false, conflictMarkerHit: false });
+        resolve({ secretHit: false, privateKeyHit: false, conflictMarkerHit: false, patternHits: [] });
         return;
       }
       if (collectText) {
         const text = Buffer.concat(textChunks).toString('utf8');
         const privateKeyHit = options.checkPrivateKey && STREAM_PRIVATE_KEY_PATTERN.test(text);
         const conflictMarkerHit = options.checkConflictMarkers && /^(?:<<<<<<< |>>>>>>> )/m.test(text) && /^=======\r?$/m.test(text);
-        resolve({ secretHit: false, privateKeyHit, conflictMarkerHit });
+        const patternHits = (options.patterns ?? []).filter(item => item.pattern.test(text)).map(item => item.name);
+        resolve({ secretHit: false, privateKeyHit, conflictMarkerHit, patternHits });
         return;
       }
-      resolve({ secretHit: false, privateKeyHit: largePrivateKeyHit, conflictMarkerHit: false });
+      resolve({ secretHit: false, privateKeyHit: largePrivateKeyHit, conflictMarkerHit: false, patternHits: [] });
     });
   });
 }

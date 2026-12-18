@@ -40,7 +40,15 @@ import { writeBoardDataTool } from '../public-board/task-data.js';
 import type { PublicBoards } from '../public-board/service.js';
 import { scheduledIssueWrite } from './schedule-write.js';
 import { githubWriteTool, grantedGithubWriteTool, withMergePolicy } from '../github/write.js';
-import { pushBotBranchTool, hasCommit, isAncestor } from '../github/git-push.js';
+import { pushBotBranchTool, hasCommit, isAncestor, HEX40 } from '../github/git-push.js';
+import {
+  REVIEW_CREDENTIAL_PATTERNS,
+  REVIEW_SCAN_VERSION,
+  reviewScanNeedles,
+  reviewScanSummary,
+  scanPullRequestChanges,
+  type ReviewScanResult,
+} from '../review/pre-scan.js';
 import { pushBranchFromWorkspace } from './git-push.js';
 import {
   loadRoundPushSession,
@@ -635,6 +643,43 @@ export async function runRequest(
       });
     };
 
+    const reviewPreScan = async (headSha: string, baseSha: string | null | undefined): Promise<ReviewScanResult | null> => {
+      if (!(targetSpec?.type === 'pr' && (hasReviewWrite || input.delivery === 'review'))) return null;
+      const normalizedBase = HEX40.test(String(baseSha || '')) ? String(baseSha).toLowerCase() : null;
+      const unavailable = (reason: string): ReviewScanResult => {
+        const result: ReviewScanResult = {
+          version: REVIEW_SCAN_VERSION,
+          scanner: 'deterministic-pre-scan',
+          status: 'unavailable',
+          base_sha: normalizedBase,
+          head_sha: String(headSha || '').toLowerCase(),
+          comparison_base_sha: null,
+          changed_files: 0,
+          scanned_files: 0,
+          findings: [],
+          truncated: false,
+          skipped_files: [],
+          reason,
+        };
+        log({ type: 'review_pre_scan', status: result.status, head_sha: result.head_sha, reason });
+        return result;
+      };
+      if (!gitCache) return unavailable('git_cache_unavailable');
+      try {
+        const result = await scanPullRequestChanges({
+          cwd: gitCache.path(String(task.repository_id)),
+          baseSha: normalizedBase,
+          headSha,
+          needles: reviewScanNeedles(store, redactor),
+          patterns: REVIEW_CREDENTIAL_PATTERNS,
+        });
+        log({ type: 'review_pre_scan', status: result.status, head_sha: result.head_sha, changed_files: result.changed_files, findings: result.findings.length, truncated: result.truncated, ...(result.reason ? { reason: result.reason } : {}) });
+        return result;
+      } catch (error) {
+        return unavailable('scan_failed:' + (error instanceof Error ? error.message : String(error)).slice(0, 200));
+      }
+    };
+
     const moveReviewHead = async (object: any) => {
       const previous = String(task.head_sha || '');
       const next = String(object.head.sha);
@@ -660,7 +705,9 @@ export async function runRequest(
       const files = await github.pages(github.path(`/pulls/${number}/files`));
       if (files.length >= 3000) stop('pull_request_file_limit', 'failed', `PR #${number} 返回 ${files.length} 个文件，已达到 GitHub 的 3000 文件列表上限，无法确认完整差异。`);
       prDiffFiles = files;
-      await workspace.context({ 'files.json': JSON.stringify(files, null, 2) });
+      const movedScan = await reviewPreScan(next, base);
+      const movedScanFiles: Record<string, string> = movedScan ? { 'review_scan.json': JSON.stringify(movedScan, null, 2) } : {};
+      await workspace.context({ 'files.json': JSON.stringify(files, null, 2), ...movedScanFiles });
       if (held) await worktreeMoved(store, String(task.repository_id), String(held.worktree_id), next, moved.tree_sha);
       const latest = taskInput(store, (await readTask(store, String(task.id)))!.input);
       Object.assign(input, latest, {
@@ -673,6 +720,11 @@ export async function runRequest(
         coverage: moved.coverage,
         heads: [...heads, next],
         behavior_changes: files.filter((f: any) => behaviorPath(f.filename) || (f.previous_filename && behaviorPath(f.previous_filename))).map((f: any) => f.filename),
+        ...(movedScan ? {
+          review_scan: movedScan,
+          context_files: mergeTargetContextFiles(store, latest, movedScanFiles),
+          target_meta: { ...(latest.target_meta && typeof latest.target_meta === 'object' ? latest.target_meta : {}), review_scan: reviewScanSummary(movedScan) },
+        } : {}),
       });
       if (input.target && typeof input.target === 'object') input.target = { ...input.target, ref: next };
       if (input.object && typeof input.object === 'object' && input.object.head && typeof input.object.head === 'object') {
@@ -1213,7 +1265,7 @@ export async function runRequest(
         !input.integration,
       );
       const conflictExtraCommits = input.bot_pr && baseRefSha && baseRefSha !== resolvedSha ? [baseRefSha] : [];
-      const mirrorCommits = [...new Set([resolvedSha, ...(trustedSkillSha ? [trustedSkillSha] : []), ...conflictExtraCommits])];
+      const mirrorCommits = [...new Set([resolvedSha, ...(trustedSkillSha ? [trustedSkillSha] : []), ...conflictExtraCommits, ...(baseRefSha ? [baseRefSha] : [])])];
       const mirror =
         gitCache && github.cloneUrl
           ? await gitCache.open(task.repository_id, { url: github.cloneUrl, token: github.token, commits: mirrorCommits, refs: [...mirrorRefs] })
@@ -1317,6 +1369,11 @@ export async function runRequest(
           snapshot = await workspace.prepare(github, resolvedSha, mirror);
         }
       }
+      const preparedScan = await reviewPreScan(resolvedSha, baseRefSha || (typeof input.object?.base?.sha === 'string' ? input.object.base.sha : null));
+      if (preparedScan) {
+        targetContextFiles['review_scan.json'] = JSON.stringify(preparedScan, null, 2);
+        targetSummaryMeta = { ...(targetSummaryMeta ?? {}), review_scan: reviewScanSummary(preparedScan) };
+      }
       await syncConcurrentInput();
       Object.assign(input, {
         snapshot_sha: resolvedSha,
@@ -1332,6 +1389,7 @@ export async function runRequest(
         trusted_claude_md: trustedClaudeMd,
         repository_skill_bundle: pinnedSkillBundle,
         ...(baseRefSha ? { base_ref_sha: baseRefSha } : {}),
+        ...(preparedScan ? { review_scan: preparedScan } : {}),
         ...(Object.keys(targetContextFiles).length ? { context_files: mergeTargetContextFiles(store, input, targetContextFiles) } : {}),
         ...(targetSummaryMeta ? { target_meta: targetSummaryMeta } : {}),
       });
@@ -1759,7 +1817,7 @@ export async function runRequest(
               : software()
                 ? 'This contract explicitly ends in a reviewable pull request. Create clean Git commits, call push_bot_branch, open or update the bot PR via github_write (explicitly including Closes #<N> / Fixes #<N> for resolved target Issues, or Refs #<N> for partial work, and preserving that link on PATCH /pulls/{n}), and conclude via submit_delivery.'
                 : 'Your result is delivered through submit_delivery, not published to GitHub.'
-          } ${writable ? 'You may implement in this task checkout.' : 'Do not modify tracked source files.'} Read ../context/*.json and ../notes if present. ${unifiedGithubAccessGuidance} Use fetch_github_media (into ../context/media/ or /tmp/) for Issue/PR screenshots/videos (/pr-media/ or GitHub URLs) instead of shell fetch; use ffmpeg for video keyframes if needed. Keep conclusions concise and cite actual verification.${eventSubscriptionInstructions} ${taskRecordInstructions}${repoSkillIndex.length ? skillBoundary : ''}`,
+          } ${writable ? 'You may implement in this task checkout.' : 'Do not modify tracked source files.'} Read ../context/*.json and ../notes if present. ${unifiedGithubAccessGuidance} Use fetch_github_media (into ../context/media/ or /tmp/) for Issue/PR screenshots/videos (/pr-media/ or GitHub URLs) instead of shell fetch; use ffmpeg for video keyframes if needed. Keep conclusions concise and cite actual verification.${input.review_scan ? ' The control plane already ran a deterministic pre-scan of this pull request\'s changed files before this run; its structured result is in target.review_scan and ../context/review_scan.json (rules: registered_credential, credential_pattern, private_key, conflict_marker, dirty_path, unsafe_path). Treat those findings as verified facts, not guesses: report each blocking finding in the review findings or summary (or explain in the summary why a listed finding does not apply), and focus on semantic review rather than re-guessing secrets or mechanical rules.' : ''}${eventSubscriptionInstructions} ${taskRecordInstructions}${repoSkillIndex.length ? skillBoundary : ''}`,
           prompt: JSON.stringify({
             bot_identity: botIdentity,
             delivery_context: await buildDeliveryContext(store, task),
@@ -1881,6 +1939,7 @@ export async function runRequest(
                   ...(reviewDelivery.recommendation ? { recommendation: reviewDelivery.recommendation } : {}),
                   ...(reviewDelivery.human_decision ? { human_decision: reviewDelivery.human_decision } : {}),
                   ...(reviewDelivery.overlapping_work?.length ? { overlapping_work: reviewDelivery.overlapping_work } : {}),
+                  ...(input.review_scan ? { review_scan: input.review_scan } : {}),
                   findings: reviewDelivery.findings,
                 });
               }

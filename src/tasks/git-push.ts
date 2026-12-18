@@ -9,6 +9,8 @@ import { GitHub } from '../github/client.js';
 import {
   HEX40,
   MAX_BLOB_SCAN_BYTES,
+  MAX_TEXT_SCAN_BYTES,
+  dirtyPathPattern,
   ZERO40,
   checkedGit,
   hasCommit,
@@ -44,8 +46,6 @@ import { actionsConfigurationError, actionsSourceIssue } from '../actions/safety
 import { recordActionsConfigurationError } from '../actions/storage.js';
 
 const MAX_COMMITS_PER_PUSH = 500;
-const MAX_TEXT_SCAN_BYTES = 2 * 1024 * 1024;
-const dirtyPathPattern = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.DS_Store|node_modules|id_(?:rsa|ed25519)|[^/]+\.(?:pem|key))(?:\/|$)/i;
 
 export interface PushGateQaReceipt {
   head_sha: string;
