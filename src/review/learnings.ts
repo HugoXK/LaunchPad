@@ -3,6 +3,7 @@ import { fail, fields, randomId, type Json } from '../core/security.js';
 import { repository, type Actor } from '../app/auth.js';
 import { memoryAuthorize } from '../memory/access.js';
 import { githubMaintainer, principalMaintainer } from '../github/merge-policy.js';
+import { resolveBotIdentity } from '../github/identity.js';
 import { readPolicy } from '../projects/repo/configuration.js';
 
 export const reviewLearningModes = ['confirm', 'direct'] as const;
@@ -20,6 +21,15 @@ const MAX_INJECTED_EXAMPLE = 140;
 const MAX_INJECTED_SOURCE_URL = 300;
 const MAX_INJECTED_SCOPE = 80;
 
+// jsonb columns are read as text by the control-plane driver; accept either the JSON text or an already parsed array.
+function scopeList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String);
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch { return []; }
+}
 const cleanText = (value: unknown): string => String(value ?? '')
   .replace(/<!--[\s\S]*?-->/g, ' ')
   .replace(/\r\n?/g, '\n')
@@ -42,10 +52,10 @@ const secretPatterns: RegExp[] = [
   /\b(?:sk|pk)-[A-Za-z0-9]{16,}\b/,
   /(?:api[_-]?key|secret|password|passwd|access[_-]?key|auth[_-]?token|\btoken)\s*[:=]\s*["']?[A-Za-z0-9_\-./+]{6,}/i,
 ];
-const sensitivePath = /(?:^|[\s/`'"])\.env(?:\.[\w-]+)?(?:$|[\s/`'")])|(?:^|[\s/`'"])\.(?:git|ssh|aws)(?:\/|$)|(?:^|[\s/`'"])id_(?:rsa|ed25519|ecdsa)(?:\b|$)|(?:^|[\s/`'"])secrets?(?:\/|$)|credentials\.(?:json|ya?ml|ini|txt)(?:\b|$)/i;
-const workflowPath = /(?:^|[\s`'"(])\.github\/workflows(?:\/|\b)|(?:^|[\s`'"(])github\/workflows\b/i;
-const credentialTopic = /(?:凭据|凭证|密钥|私钥|密码|令牌|credential|secret|password|private\s+key|api\s+key|access\s+key|auth(?:entication)?\s+token|\btoken\b|\benv(?:ironment)?\s+var)/i;
-const policyTopic = /(?:权限|授权|策略|安全边界|合并审批|合并策略|合并队列|\b(?:permissions?|authori[sz]ation|policy|policies|access\s+control|merge\s+policy|merge\s+queue|auto[-\s]?merge|approval|approve)\b)/i;
+const sensitivePath = /(?:^|[^A-Za-z0-9_.-])(?:\.env(?:\.[\w-]+)?(?=$|[^A-Za-z0-9_-])|\.(?:git|ssh|aws)(?:\/|$)|id_(?:rsa|ed25519|ecdsa)(?=$|[^A-Za-z0-9_-])|secrets?(?:\/|$)|credentials?\.(?:json|ya?ml|ini|txt)(?=$|[^A-Za-z0-9_-]))/i;
+const workflowPath = /(?:^|[\s`'"(])\.github\/workflows(?:\/|\b)|(?:^|[\s`'"(])github\/workflows\b|工作流|\bworkflows?\b/i;
+const credentialTopic = /(?:凭据|凭证|密钥|私钥|密码|口令|令牌|环境变量|credential|secret|password|passwd|private\s+key|api\s+key|access\s+key|auth(?:entication)?\s+token|\btoken\b|\benv(?:ironment)?\s+var(?:iable)?s?\b)/i;
+const policyTopic = /(?:权限|授权|策略|安全边界|合并审批|合并策略|合并队列|自动合并|直接批准|批准|审批|管理员|绕过|\b(?:permissions?|authori[sz](?:e|ed|es|ation|ing)?|polic(?:y|ies)|access\s+control|merge\s+(?:policy|policies|queue|approval)|auto[-\s]?merge|approv(?:e|ed|es|al|ing)|by\s+design|bypass|escalat(?:e|ed|es|ion)|admin(?:istrator)?s?)\b)/i;
 
 /** Why a text/scope cannot become or be injected as a learning, or null when it passes the redline. */
 export function reviewLearningRedline(text: string, scopes: readonly string[] = []): string | null {
@@ -59,7 +69,7 @@ export function reviewLearningRedline(text: string, scopes: readonly string[] = 
 }
 
 const controlCharacter = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-const blockedScopePart = /(?:^|\/)\.(?:git|ssh|aws)(?:\/|$)|(?:^|\/)\.env(?:\.[\w-]+)?$|id_(?:rsa|ed25519|ecdsa)\b/i;
+const blockedScopePart = /(?:^|\/)\.(?:git|ssh|aws)(?:\/|$)|(?:^|\/)\.env(?:\.[\w-]+)?$|id_(?:rsa|ed25519|ecdsa)\b|(?:^|\/)secrets?(?:\/|$)|credentials?\.(?:json|ya?ml|ini|txt)(?:\b|$)/i;
 /** A repository-relative POSIX scope: a directory prefix ending in '/', or an exact top-level file. */
 export function normalizeLearningScope(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -110,6 +120,8 @@ function scopesFromText(text: string, commentPath: unknown): string[] {
 const cuePattern = /(?:误报|不用报|无需报|不需要报|不要报|不该报|别报|不是问题|刻意|有意|故意|约定|规范|统一|保持一致|保留|例外|记住|记一下|记下来|沉淀|以后|后续|下次|避免|遵循|改用|而不是|by\s+design|intentional(?:ly)?|false\s+positive|(?:don'?t|do\s+not|no\s+need\s+to)\s+report|convention|keep\s+in\s+mind|remember|next\s+time|avoid|instead\s+of|prefer|should\s+(?:use|not))/i;
 const directivePattern = /(?:记住|记一下|记下来|记录一下|沉淀(?:这条|一下|为)?|以后(?:不要|别|请)?|后续(?:不要|请)?|下次(?:不要|请)?|remember|keep\s+in\s+mind|note\s+for\s+future|add\s+(?:a\s+)?learning|from\s+now\s+on)/i;
 const confirmPattern = /(?:确认沉淀|确认记住|确认入库|沉淀这条|记住这条|confirm\s+(?:the\s+)?learning|approve\s+(?:the\s+)?learning)/i;
+// A confirmation that is negated or retracted never activates a candidate: "不要记住这条" contains the same phrase.
+const confirmNegationPattern = /(?:不要|不能|不用|无需|不需要|不确认|没确认|暂不|先不|先别|别再|别|勿|取消|撤回|拒绝|否认|作废|don'?t|do\s+not|not\s+confirm|no\s+need|never|cancel(?:led)?|reject(?:ed)?|retract(?:ed)?|undo)/i;
 const negativePattern = /(?:误报|不用报|无需报|不需要报|不要报|不该报|别报|不是问题|不要|避免|don'?t\s+report|do\s+not\s+report|no\s+need\s+to\s+report|false\s+positive|avoid|should\s+not|instead\s+of)/i;
 const positivePattern = /(?:应该|应当|请使用|改用|遵循|统一|保持一致|保留|例外|prefer|should\s+use|use\s+instead|by\s+design|intentional)/i;
 const botMarker = /<!--\s*dept-bot[:-]/i;
@@ -135,6 +147,10 @@ export async function trustedReviewLearningAuthor(store: Store, repositoryId: st
   if (!/^[1-9]\d*$/.test(id)) return false;
   const login = String(sender.login ?? '');
   if (/\[bot\]$/i.test(login)) return false;
+  // The platform's own configured GitHub account (github_actors) is never a human maintainer, even when it has write access.
+  const bot = await resolveBotIdentity(store, repositoryId);
+  if (bot.bot_actor_id && id === bot.bot_actor_id) return false;
+  if (bot.bot_login && login.toLowerCase() === bot.bot_login.toLowerCase()) return false;
   if (await githubMaintainer(store, repositoryId, id)) return true;
   const identities = await store.pg.sql`SELECT principal_id FROM external_identities
     WHERE provider='github' AND host='github.com' AND external_actor=${id} AND status='active'`;
@@ -184,7 +200,7 @@ export function extractReviewLearning(text: unknown, commentPath?: unknown): Ext
 const rowView = (row: any): Json => ({
   id: String(row.id),
   summary: String(row.summary ?? ''),
-  scope_paths: Array.isArray(row.scope_paths) ? row.scope_paths.map(String) : [],
+  scope_paths: scopeList(row.scope_paths),
   positive_example: String(row.positive_example ?? ''),
   negative_example: String(row.negative_example ?? ''),
   source_pr_url: String(row.source_pr_url ?? ''),
@@ -224,24 +240,25 @@ export async function processReviewLearningEvent(
   const result: ReviewLearningEventResult = { created: 0, confirmed: 0 };
   if (!policy?.enabled) return { ...result, skipped: 'project_disabled' };
   const p = payload as any;
-  let pr: any, body: string, commentUrl: string, sourceEventKey: string, sourceId: string;
+  let pr: any, body: string, rawBody: string, commentUrl: string, sourceEventKey: string, sourceId: string;
   if (event === 'pull_request_review_comment' && p.action === 'created') {
-    pr = p.pull_request; body = candidateText(p.comment?.body); commentUrl = String(p.comment?.html_url ?? '');
+    pr = p.pull_request; rawBody = String(p.comment?.body ?? ''); body = candidateText(rawBody); commentUrl = String(p.comment?.html_url ?? '');
     sourceId = String(p.comment?.id ?? ''); sourceEventKey = `review_comment:${sourceId}`;
     if (!/^[1-9]\d*$/.test(sourceId)) return { ...result, skipped: 'invalid_source' };
   } else if (event === 'pull_request_review' && p.action === 'submitted') {
-    pr = p.pull_request; body = candidateText(p.review?.body); commentUrl = String(p.review?.html_url ?? '');
+    pr = p.pull_request; rawBody = String(p.review?.body ?? ''); body = candidateText(rawBody); commentUrl = String(p.review?.html_url ?? '');
     sourceId = String(p.review?.id ?? ''); sourceEventKey = `review:${sourceId}`;
     if (!/^[1-9]\d*$/.test(sourceId)) return { ...result, skipped: 'invalid_source' };
   } else if (event === 'issue_comment' && p.action === 'created') {
     if (!p.issue?.pull_request) return { ...result, skipped: 'not_pr_comment' };
-    pr = currentPullRequest; body = candidateText(p.comment?.body); commentUrl = String(p.comment?.html_url ?? '');
+    pr = currentPullRequest; rawBody = String(p.comment?.body ?? ''); body = candidateText(rawBody); commentUrl = String(p.comment?.html_url ?? '');
     sourceId = String(p.comment?.id ?? ''); sourceEventKey = `issue_comment:${sourceId}`;
     if (!/^[1-9]\d*$/.test(sourceId)) return { ...result, skipped: 'invalid_source' };
     if (!pr) return { ...result, skipped: 'pr_not_loaded' };
   } else return { ...result, skipped: 'event_not_supported' };
   if (!sameRepositoryPr(pr, repositoryId)) return { ...result, skipped: 'fork_or_untrusted_pr' };
-  if (p.sender?.type !== 'User' || botMarker.test(body) || /\[bot\]$/i.test(String(p.sender?.login ?? ''))) return { ...result, skipped: 'not_human' };
+  // The marker is read from the raw body: cleanText strips HTML comments, so checking the cleaned body would never see it.
+  if (p.sender?.type !== 'User' || botMarker.test(rawBody) || /\[bot\]$/i.test(String(p.sender?.login ?? ''))) return { ...result, skipped: 'not_human' };
   if (!await trustedReviewLearningAuthor(store, repositoryId, p.sender)) return { ...result, skipped: 'untrusted_author' };
   if (!body || !reviewLearningBodyCandidate(body)) return { ...result, skipped: 'no_candidate' };
 
@@ -249,14 +266,17 @@ export async function processReviewLearningEvent(
   const senderId = String(p.sender.id);
   const prNumber = Number(pr.number);
   const prUrl = String(pr.html_url || p.issue?.html_url || '');
-  // A plain confirmation from a maintainer activates the pending candidates from the same PR before considering a new one.
-  if (confirmPattern.test(body)) {
+  // A plain confirmation from a maintainer activates the pending candidates from the same PR before considering a new one;
+  // a negated/retracted phrase never confirms, and a reply naming explicit ids confirms only those candidates.
+  if (confirmPattern.test(body) && !confirmNegationPattern.test(body)) {
     const pending = await store.pg.sql`SELECT id FROM review_learnings WHERE repository_id=${repositoryId} AND source_pr_number=${prNumber}
       AND status='pending' AND deleted_at IS NULL ORDER BY created_at, id`;
+    const explicitIds = [...body.matchAll(/(?:^|[^a-f0-9])([a-f0-9]{24,64})(?=$|[^a-f0-9])/gi)].map(match => match[1]!);
     if (pending.length) {
       const now = new Date().toISOString();
       let confirmed = 0;
       for (const row of pending) {
+        if (explicitIds.length && !explicitIds.includes(String(row.id))) continue;
         const [updated] = await store.pg.sql`UPDATE review_learnings SET status='active', confirmed_at=${now}, disabled_at=NULL,
           updated_at=${now}, updated_by=${'github:' + senderLogin}, revision=revision+1
           WHERE id=${String(row.id)} AND status='pending' AND deleted_at IS NULL RETURNING id`;
@@ -267,6 +287,8 @@ export async function processReviewLearningEvent(
       if (confirmed) return { ...result, confirmed };
     }
   }
+  // A negated confirmation is a refusal, not a new candidate: never fall through to extraction for it.
+  if (confirmPattern.test(body) && confirmNegationPattern.test(body)) return { ...result, skipped: 'confirm_negated' };
 
   const extracted = extractReviewLearning(body, p.comment?.path);
   if (!extracted) return { ...result, skipped: 'no_candidate_or_redline' };
@@ -346,7 +368,7 @@ export async function reviewLearningsForInjection(
   }
   const candidates: { row: any; score: number; pathHits: number; keywordHits: number }[] = [];
   for (const row of rows) {
-    const scopes: string[] = Array.isArray(row.scope_paths) ? row.scope_paths.map((value: unknown) => String(value)) : [];
+    const scopes = scopeList(row.scope_paths);
     const text = [row.summary, row.positive_example, row.negative_example].map(String).join('\n');
     if (reviewLearningRedline(text, scopes)) {
       const now = new Date().toISOString();
@@ -363,18 +385,24 @@ export async function reviewLearningsForInjection(
   }
   candidates.sort((a, b) => b.score - a.score || new Date(b.row.updated_at ?? 0).getTime() - new Date(a.row.updated_at ?? 0).getTime() || String(a.row.id).localeCompare(String(b.row.id)));
   const learnings: Json[] = [], ids: string[] = [];
+  const fits = (item: Json) => JSON.stringify({ version: 1, learnings: [...learnings, item] }).length <= MAX_INJECTION_CHARS;
   for (const { row } of candidates) {
     if (learnings.length >= MAX_INJECTED) break;
-    const item: Json = {
+    const base: Json = {
       id: String(row.id),
       summary: clip(row.summary, MAX_INJECTED_SUMMARY),
-      scope_paths: (Array.isArray(row.scope_paths) ? row.scope_paths : []).slice(0, MAX_SCOPES).map((scope: unknown) => clip(scope, MAX_INJECTED_SCOPE)),
+      scope_paths: scopeList(row.scope_paths).slice(0, MAX_SCOPES).map(scope => clip(scope, MAX_INJECTED_SCOPE)),
       source_pr_url: clip(row.source_pr_url, MAX_INJECTED_SOURCE_URL),
     };
+    let item: Json = { ...base };
     if (row.positive_example) item.positive_example = clip(row.positive_example, MAX_INJECTED_EXAMPLE);
     if (row.negative_example) item.negative_example = clip(row.negative_example, MAX_INJECTED_EXAMPLE);
-    const next = { version: 1 as const, learnings: [...learnings, item] };
-    if (JSON.stringify(next).length > MAX_INJECTION_CHARS && learnings.length > 0) continue;
+    if (!fits(item)) {
+      item = { ...base };
+      if (!fits(item)) item = { ...item, scope_paths: (item.scope_paths as string[]).slice(0, 2), source_pr_url: clip(item.source_pr_url, 120) };
+      if (!fits(item)) item = { ...item, summary: clip(item.summary, 120), scope_paths: (item.scope_paths as string[]).slice(0, 1), source_pr_url: '' };
+    }
+    if (!fits(item)) continue;
     learnings.push(item); ids.push(String(row.id));
   }
   if (ids.length) {
@@ -449,7 +477,7 @@ export async function reviewLearningsApi(store: Store, user: Actor, method: stri
     if (!row) return fail(404, 'review_learning_not_found');
     if (Number(row.revision) !== Number(input.expected_revision)) return revisionConflict();
     const now = new Date().toISOString();
-    let summary = String(row.summary ?? ''), scopes = Array.isArray(row.scope_paths) ? row.scope_paths.map(String) : [];
+    let summary = String(row.summary ?? ''), scopes = scopeList(row.scope_paths);
     let positive = String(row.positive_example ?? ''), negative = String(row.negative_example ?? '');
     let status = String(row.status ?? 'pending'), auditAction = 'review_learning.edited';
     if (action === 'edit') {
