@@ -213,7 +213,7 @@ test('approval policy APIs: versioned storage, rollback, validation, evaluation,
   ]);
 
   // Unsupported methods and routes fail cleanly; mutations require the CSRF token.
-  assert.equal((await pAdmin('/api/repositories/201/approval-policy', 'DELETE')).status, 405);
+  assert.equal((await pAdmin('/api/repositories/201/approval-policy', 'PATCH', {})).status, 405);
   assert.equal((await pAdmin('/api/repositories/201/approval-policy/unknown', 'GET')).status, 404);
   const noCsrf = await fetch(h.admin + '/api/repositories/201/approval-policy', {
     method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: pAdmin.cookie() },
