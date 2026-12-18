@@ -15,6 +15,8 @@ import {
 import { cancelEvalRun, createEvalRun, getEvalRun, getEvalRunReport, getEvalRunResult, listEvalRuns, startEvalRun } from './run-service.js';
 import { mineOutcomeEvalTasks } from './outcome-miner.js';
 import { EVAL_SPLITS, EVAL_TASK_STATUSES, type EvalSplit, type EvalTaskStatus } from './storage.js';
+import { replayApi } from './replay/api.js';
+import type { ReplayApiOptions } from './replay/run-service.js';
 
 const setRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})$/;
 const setTasksRoute = /^\/api\/eval\/sets\/([A-Za-z0-9_-]{1,120})\/tasks$/;
@@ -53,10 +55,11 @@ function statusParam(raw: string | null): EvalTaskStatus | undefined {
  * the console later. Run routes only file, start, cancel and read runs: a start request executes
  * the run synchronously and nothing anywhere else can trigger one.
  */
-export async function evalApi(store: Store, user: Actor, method: string, url: URL, input: Json): Promise<Json | undefined> {
+export async function evalApi(store: Store, user: Actor, method: string, url: URL, input: Json, options: ReplayApiOptions = {}): Promise<Json | undefined> {
   const path = url.pathname;
   if (path !== '/api/eval' && !path.startsWith('/api/eval/')) return undefined;
   superAdmin(user);
+  if (path.startsWith('/api/eval/replay-')) return await replayApi(store, user, method, url, input, options);
 
   if (path === '/api/eval/sets') {
     if (method === 'GET') {

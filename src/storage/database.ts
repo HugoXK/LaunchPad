@@ -22,6 +22,7 @@ import { migrateLegacyServiceBindings, migrateModelGrants } from '../channels/se
 import { pinGroupBindingsToPi } from '../roles/native-to-pi.js';
 import { skillCandidateEvalsStorage } from '../roles/skill-candidate-evals.js';
 import { failInterruptedEvalRuns } from '../eval/run-storage.js';
+import { failInterruptedEvalReplayRuns } from '../eval/replay/storage.js';
 import { ensureLocalComputeNode } from '../cluster/repo.js';
 import type { Database, TransactionSql } from '../db/database.js';
 import { Notifications } from '../db/notify.js';
@@ -154,6 +155,7 @@ export class Store {
     await settleManagementState(this);
     await failInterruptedOwnTasks(this);
     await failInterruptedEvalRuns(this);
+    await failInterruptedEvalReplayRuns(this);
     await skillCandidateEvalsStorage(this);
     await releaseIdleDrafts(this.pg.sql, null, Date.now());
     await retireLegacyTasks(this);

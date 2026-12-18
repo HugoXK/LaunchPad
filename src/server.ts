@@ -43,7 +43,7 @@ import { integrationsApi } from './app/integrations.js';
 import { retiredApi } from './app/retired.js';
 import { RuleService } from './rules/service.js';
 import { managerApi } from './dispatch/api.js';
-import { evalTaskBankUiEnabled, evalSkillCandidatesUiEnabled, evalSkillVariantsPairingEnabled, evalSkillPromotionEnabled, settingsApi } from './app/settings.js';
+import { evalTaskBankUiEnabled, evalSkillCandidatesUiEnabled, evalSkillVariantsPairingEnabled, evalSkillPromotionEnabled, evalPrReplayEnabled, settingsApi } from './app/settings.js';
 import { agentToolsApi } from './app/agent-tools.js';
 import { AgentToolManager, DEFAULT_AGENT_TOOLS_ROOT } from './harness/agent-tools.js';
 import { activeCliVersions } from './roles/role-run.js';
@@ -606,7 +606,7 @@ export function createControlPlane(options: Options, security: { trustedProxies?
         can_manage_feishu_apps: user.context ? await applicationConsole(store, user.context) : false,
         // The experimental eval task-bank console ships dark (#83): only super admins learn the flag
         // exists, so every other session's identity payload stays byte-identical with the flag off.
-        ...(user.role === 'super_admin' ? { eval_task_bank_ui: evalTaskBankUiEnabled(store), eval_skill_candidates_ui: evalSkillCandidatesUiEnabled(store), eval_skill_variants_pairing: evalSkillVariantsPairingEnabled(store), eval_skill_promotion: evalSkillPromotionEnabled(store) } : {}),
+        ...(user.role === 'super_admin' ? { eval_task_bank_ui: evalTaskBankUiEnabled(store), eval_skill_candidates_ui: evalSkillCandidatesUiEnabled(store), eval_skill_variants_pairing: evalSkillVariantsPairingEnabled(store), eval_skill_promotion: evalSkillPromotionEnabled(store), eval_pr_replay: evalPrReplayEnabled(store) } : {}),
         github_verification: githubIdentity?.verification(user.id) ?? null,
       });
       return;
@@ -779,7 +779,7 @@ export function createControlPlane(options: Options, security: { trustedProxies?
         onRebound: () => { void options.projects?.reconcile().catch(() => {}); }
       })
       ?? await feedbackApi(store, current, method, url, input)
-      ?? await evalApi(store, current, method, url, input)
+      ?? await evalApi(store, current, method, url, input, { githubUrl: options.githubUrl })
       ?? await consolidationApi.api(current, method, url, input)
       ?? await identityApi(store, current, sessionToken(req), method, url, input)
       ?? await releases.api(user, method, url, input)
