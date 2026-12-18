@@ -12,10 +12,17 @@ import {
   actorGithubId,
   isBotUser,
   normalizeMergeableState,
+  recomputeIssueLifecycleFromEvents,
   recomputePrLifecycleFromEvents,
+  recordDailyDeliverySnapshot,
+  recordIssueLifecycleEvent,
+  recordPrGateCiRun,
   recordPrLifecycleEvent,
+  resolvePrNumberForHead,
+  upsertIssueLifecycleMetric,
   upsertPrLifecycleMetric,
 } from './collector.js';
+import { projectLabels } from '../rules/service.js';
 import {
   parseScheduledWorkflowFromYaml,
   recordMainBranchCiResult,
@@ -88,6 +95,56 @@ query BackfillPrMetrics($owner: String!, $name: String!, $first: Int!, $after: S
               createdAt
               review { databaseId }
             }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+const BACKFILL_ISSUES_QUERY = `
+query BackfillIssueMetrics($owner: String!, $name: String!, $first: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: $first, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        number
+        title
+        state
+        createdAt
+        closedAt
+        updatedAt
+        author {
+          __typename
+          login
+          ... on User { databaseId }
+          ... on Bot { id }
+        }
+        labels(first: 20) {
+          nodes { name }
+        }
+        comments(first: 50) {
+          nodes {
+            databaseId
+            createdAt
+            author {
+              __typename
+              login
+              ... on User { databaseId }
+              ... on Bot { id }
+            }
+          }
+        }
+        timelineItems(first: 50, itemTypes: [REOPENED_EVENT, LABELED_EVENT, UNLABELED_EVENT]) {
+          nodes {
+            __typename
+            ... on ReopenedEvent { createdAt }
+            ... on LabeledEvent { createdAt label { name } }
+            ... on UnlabeledEvent { createdAt label { name } }
           }
         }
       }
@@ -377,6 +434,10 @@ export class PrMetricsBackfillWorker {
       if (reachedCutoff || !hasMorePages) {
         // Lightweight Nightly discovery + default-branch CI + releases snapshot (fail-soft if optional perms absent)
         await this.syncNightlyMainCiAndReleases(github, repositoryId, defaultBranch);
+        await this.backfillRecentIssues(github, repositoryId, cutoffIso);
+        await writeMetrics(this.store, repositoryId, async () => {
+          await recordDailyDeliverySnapshot(this.store, repositoryId, new Date(this.now()).toISOString());
+        });
         const doneIso = new Date(this.now()).toISOString();
         await metrics.run(this.store,
           `UPDATE pr_metrics_backfill_jobs
@@ -460,6 +521,142 @@ export class PrMetricsBackfillWorker {
 
     const finalRow = await metrics.get(this.store, 'SELECT * FROM pr_metrics_backfill_jobs WHERE repository_id=?', repositoryId);
     return finalRow ? mapBackfillJobRow(finalRow) : null;
+  }
+
+  private async backfillRecentIssues(
+    github: BackfillGithubClient,
+    repositoryId: string,
+    cutoffIso: string,
+  ): Promise<void> {
+    const nowIso = new Date(this.now()).toISOString();
+    try {
+      let after: string | null = null;
+      for (let page = 0; page < 5; page++) {
+        const data = await github.graphql(BACKFILL_ISSUES_QUERY, {
+          owner: github.fullName.split('/')[0],
+          name: github.fullName.split('/')[1],
+          first: 50,
+          after,
+        });
+        const issues = data?.repository?.issues;
+        const nodes: any[] = Array.isArray(issues?.nodes) ? issues.nodes : [];
+        if (!nodes.length) break;
+        await writeMetrics(this.store, repositoryId, async () => {
+          for (const node of nodes) {
+            if (!node || typeof node !== 'object') continue;
+            const updatedAt = typeof node.updatedAt === 'string' ? node.updatedAt : '';
+            const stateUpper = String(node.state || 'OPEN').toUpperCase();
+            if (stateUpper !== 'OPEN' && updatedAt && updatedAt < cutoffIso) continue;
+            await this.ingestBackfillIssueNode(node, repositoryId, nowIso);
+          }
+        });
+        if (issues?.pageInfo?.hasNextPage !== true || typeof issues?.pageInfo?.endCursor !== 'string') break;
+        after = String(issues.pageInfo.endCursor);
+      }
+    } catch (error) {
+      // Issue backfill is optional (requires issues:read); never fail the PR backfill for it.
+      if (error instanceof TaskError && error.code === 'github_rate_limited') throw error;
+    }
+  }
+
+  private async ingestBackfillIssueNode(
+    node: Record<string, any>,
+    repositoryId: string,
+    nowIso: string,
+  ): Promise<void> {
+    const issueNumber = Number(node.number);
+    if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) return;
+    const state = String(node.state || 'OPEN').toUpperCase() === 'CLOSED' ? 'closed' as const : 'open' as const;
+    const createdAt = typeof node.createdAt === 'string' ? node.createdAt : nowIso;
+    const updatedAt = typeof node.updatedAt === 'string' ? node.updatedAt : nowIso;
+    const labels = Array.isArray(node.labels?.nodes)
+      ? node.labels.nodes.map((l: any) => String(l?.name || '')).filter(Boolean)
+      : [];
+    const timeline = Array.isArray(node.timelineItems?.nodes) ? node.timelineItems.nodes : [];
+    const labelsCfg = await projectLabels(this.store, repositoryId);
+    const needsHuman = labelsCfg.needs_human_label;
+    const needsHumanLower = needsHuman ? needsHuman.toLowerCase() : null;
+    let waitingSince: string | null = null;
+    if (needsHumanLower && labels.some((l: string) => l.toLowerCase() === needsHumanLower)) {
+      for (const item of timeline) {
+        if (item?.__typename === 'LabeledEvent' && String(item.label?.name || '').toLowerCase() === needsHumanLower
+          && typeof item.createdAt === 'string') {
+          waitingSince = item.createdAt;
+        }
+      }
+    }
+    await upsertIssueLifecycleMetric(this.store, {
+      repositoryId,
+      issueNumber,
+      title: typeof node.title === 'string' ? node.title : '',
+      state,
+      isBotIssue: isBotUser(node.author),
+      authorGithubId: actorGithubId(node.author),
+      authorLogin: typeof node.author?.login === 'string' ? node.author.login : null,
+      createdAt,
+      closedAt: typeof node.closedAt === 'string' ? node.closedAt : null,
+      labels,
+      needsHumanLabel: needsHuman ?? null,
+      waitingSince,
+      updatedAt,
+      nowIso,
+    });
+
+    await recordIssueLifecycleEvent(this.store, {
+      repositoryId,
+      issueNumber,
+      eventType: 'opened',
+      actorGithubId: actorGithubId(node.author),
+      actorIsBot: isBotUser(node.author),
+      externalRef: `issue:bf:${issueNumber}:opened`,
+      meta: { actor_login: typeof node.author?.login === 'string' ? node.author.login : undefined },
+      occurredAt: createdAt,
+    });
+    if (state === 'closed' && typeof node.closedAt === 'string') {
+      await recordIssueLifecycleEvent(this.store, {
+        repositoryId,
+        issueNumber,
+        eventType: 'closed',
+        actorGithubId: null,
+        actorIsBot: true,
+        externalRef: `issue:bf:${issueNumber}:closed:${node.closedAt}`,
+        occurredAt: node.closedAt,
+      });
+    }
+    let reopenIndex = 0;
+    for (const item of timeline) {
+      if (item?.__typename === 'ReopenedEvent' && typeof item.createdAt === 'string') {
+        await recordIssueLifecycleEvent(this.store, {
+          repositoryId,
+          issueNumber,
+          eventType: 'reopened',
+          actorGithubId: null,
+          actorIsBot: true,
+          externalRef: `issue:bf:${issueNumber}:reopened:${item.createdAt}:${reopenIndex++}`,
+          occurredAt: item.createdAt,
+        });
+      }
+    }
+    const comments = Array.isArray(node.comments?.nodes) ? node.comments.nodes : [];
+    for (let i = 0; i < comments.length; i++) {
+      const comment = comments[i];
+      if (!comment || typeof comment !== 'object') continue;
+      const occurredAt = typeof comment.createdAt === 'string' ? comment.createdAt : createdAt;
+      const externalRef = comment.databaseId != null
+        ? `comment:${comment.databaseId}`
+        : `comment:bf:${issueNumber}:${i}:${occurredAt}`;
+      await recordIssueLifecycleEvent(this.store, {
+        repositoryId,
+        issueNumber,
+        eventType: 'comment',
+        actorGithubId: actorGithubId(comment.author),
+        actorIsBot: isBotUser(comment.author),
+        externalRef,
+        meta: { actor_login: typeof comment.author?.login === 'string' ? comment.author.login : undefined },
+        occurredAt,
+      });
+    }
+    await recomputeIssueLifecycleFromEvents(this.store, repositoryId, issueNumber, nowIso);
   }
 
   private async syncNightlyMainCiAndReleases(
@@ -609,6 +806,64 @@ export class PrMetricsBackfillWorker {
               },
               nowMs,
             );
+          }
+        });
+      }
+    } catch (error) {
+      if (error instanceof TaskError && error.code === 'github_rate_limited') throw error;
+    }
+
+    // 3b. Backfill recent PR gate workflow runs (#42); older pushes stay unobserved and are shown as "无数据".
+    try {
+      const res = await github.request(
+        'GET',
+        github.path('/actions/runs?event=pull_request&status=completed&per_page=50'),
+        undefined,
+        true,
+      );
+      const runs = Array.isArray(res?.workflow_runs) ? res.workflow_runs : [];
+      if (runs.length) {
+        await writeMetrics(this.store, repositoryId, async () => {
+          for (const run of runs) {
+            if (!run || typeof run !== 'object') continue;
+            const wfPath = String(run.path || run.name || '').trim();
+            const runId = Number(run.id);
+            if (!wfPath || !Number.isSafeInteger(runId) || runId < 1) continue;
+            const headBranch = String(run.head_branch || '');
+            if (defaultBranch && headBranch === defaultBranch) continue;
+            const headSha = typeof run.head_sha === 'string' ? run.head_sha : null;
+            let prNumber: number | null = null;
+            for (const pr of Array.isArray(run.pull_requests) ? run.pull_requests : []) {
+              const candidate = Number(pr?.number);
+              if (Number.isSafeInteger(candidate) && candidate >= 1) { prNumber = candidate; break; }
+            }
+            if (prNumber == null) prNumber = await resolvePrNumberForHead(this.store, repositoryId, headSha, headBranch);
+            if (prNumber == null) continue;
+            const concludedAt = String(run.updated_at || run.created_at || '');
+            if (!concludedAt || !Number.isFinite(Date.parse(concludedAt))) continue;
+            const startedAt = typeof run.run_started_at === 'string'
+              ? run.run_started_at
+              : (typeof run.created_at === 'string' ? run.created_at : null);
+            const startedMs = startedAt ? Date.parse(startedAt) : NaN;
+            const concludedMs = Date.parse(concludedAt);
+            const durationMs = Number.isFinite(startedMs) && Number.isFinite(concludedMs) && concludedMs >= startedMs
+              ? concludedMs - startedMs
+              : null;
+            await recordPrGateCiRun(this.store, {
+              repositoryId,
+              runId,
+              headSha,
+              headBranch,
+              prNumber,
+              workflowKey: wfPath,
+              workflowName: String(run.name || wfPath),
+              event: String(run.event || 'pull_request'),
+              runAttempt: Number.isSafeInteger(Number(run.run_attempt)) && Number(run.run_attempt) >= 1 ? Number(run.run_attempt) : 1,
+              conclusion: String(run.conclusion || '').toLowerCase(),
+              startedAt: startedAt && Number.isFinite(Date.parse(startedAt)) ? startedAt : null,
+              concludedAt,
+              durationMs,
+            });
           }
         });
       }

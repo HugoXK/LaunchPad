@@ -20,6 +20,30 @@ import {
   parseDeliveryWindow,
 } from './snapshot.js';
 import { queueRepositoryBackfill, type PrMetricsBackfillWorker } from './backfill.js';
+import {
+  computeDeliveryComparison,
+  computeDeliveryObservability,
+  listAiReviewFindings,
+  listCiGateRuns,
+  listIssueLifecycle,
+  observabilityDefinitions,
+  observabilityMetricValue,
+} from './observability.js';
+import { PR_METRICS_DEFINITIONS } from './definitions.js';
+import type { DeliveryWindowRange } from './types.js';
+
+function parseRangeMs(name: string, raw: string | null): number | null {
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) fail(400, 'pr_metrics_invalid_window', name);
+  return ms;
+}
+
+function csvCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  const text = typeof value === 'number' ? String(value) : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
 
 function canCapability(user: Actor, repositoryId: string, capability: string): boolean {
   try {
@@ -39,6 +63,11 @@ export async function prMetricsApi(
   backfill?: PrMetricsBackfillWorker,
 ): Promise<Json | undefined> {
   const path = url.pathname;
+
+  // Versioned metric definitions shared by console, exports and public board (#42).
+  if (method === 'GET' && path === '/api/pr-metrics/definitions') {
+    return observabilityDefinitions() as unknown as Json;
+  }
 
   // Cross-repo daily delivery health snapshot (scoped to authorized repositories)
   if (method === 'GET' && path === '/api/pr-metrics/cross-repo-snapshot') {
@@ -91,13 +120,170 @@ export async function prMetricsApi(
     return { ...snapshot, permissions } as unknown as Json;
   }
 
-  if (method === 'GET' && tail === 'timeseries') {
+  if (method === 'GET' && (tail === 'timeseries' || tail === 'trends')) {
     repository(store, user, repoId);
     const bucket = url.searchParams.get('bucket') || 'week';
     if (bucket !== 'week') fail(400, 'pr_metrics_invalid_bucket', 'bucket');
     const window = parseDeliveryWindow(url.searchParams.get('window'), '180d');
+    const metric = url.searchParams.get('metric') || undefined;
+    if (metric && !PR_METRICS_DEFINITIONS.some(d => d.id === metric)) {
+      fail(400, 'pr_metrics_invalid_metric', 'metric');
+    }
     const points = await getRepositoryDeliveryTimeseries(store, repoId, { window });
-    return { repository_id: repoId, bucket: 'week', window, points } as unknown as Json;
+    return {
+      repository_id: repoId,
+      bucket: 'week',
+      window,
+      definitions_version: PR_METRICS_DEFINITIONS[0] ? observabilityDefinitions().definitions_version : undefined,
+      metric: metric ?? null,
+      points,
+    } as unknown as Json;
+  }
+
+  if (method === 'GET' && tail === 'compare') {
+    repository(store, user, repoId);
+    const nowMs = Date.now();
+    const compareTo = parseRangeMs('compare_to', url.searchParams.get('compare_to')) ?? nowMs;
+    const compareFrom = parseRangeMs('compare_from', url.searchParams.get('compare_from')) ?? compareTo - 7 * 86_400_000;
+    const baseTo = parseRangeMs('base_to', url.searchParams.get('base_to')) ?? compareFrom;
+    const baseFrom = parseRangeMs('base_from', url.searchParams.get('base_from')) ?? baseTo - 7 * 86_400_000;
+    for (const [from, to, label] of [
+      [baseFrom, baseTo, 'base'],
+      [compareFrom, compareTo, 'compare'],
+    ] as const) {
+      if (from > to) fail(400, 'pr_metrics_invalid_window', `${label}_from`);
+      if (to - from > 366 * 86_400_000) fail(400, 'pr_metrics_invalid_window', label);
+    }
+    const base: DeliveryWindowRange = { from: new Date(baseFrom).toISOString(), to: new Date(baseTo).toISOString() };
+    const compare: DeliveryWindowRange = { from: new Date(compareFrom).toISOString(), to: new Date(compareTo).toISOString() };
+    const result = await computeDeliveryComparison(store, repoId, base, compare, nowMs);
+    return result as unknown as Json;
+  }
+
+  if (method === 'GET' && tail === 'drilldown') {
+    repository(store, user, repoId);
+    const kind = url.searchParams.get('kind') || '';
+    const allowed = ['aging', 'conflict_hotspots', 'ai_findings', 'issues', 'ci_runs', 'reverts', 'bot_vs_human'];
+    if (!allowed.includes(kind)) fail(400, 'pr_metrics_invalid_drilldown', 'kind');
+    const window = parseDeliveryWindow(url.searchParams.get('window'), '30d');
+    const limitRaw = Number(url.searchParams.get('limit') || 50);
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50;
+    const snapshot = await getRepositoryDeliverySnapshot(store, repoId, { window });
+    const obs = snapshot.observability;
+    const fromIso = obs.window.from;
+    const toIso = obs.window.to;
+    if (kind === 'aging') {
+      return { kind, repository_id: repoId, window, definitions_version: obs.definitions_version, items: obs.wip.oldest } as unknown as Json;
+    }
+    if (kind === 'conflict_hotspots') {
+      return {
+        kind,
+        repository_id: repoId,
+        window,
+        definitions_version: obs.definitions_version,
+        available: obs.conflicts.hotspots_available,
+        items: obs.conflicts.hotspots,
+      } as unknown as Json;
+    }
+    if (kind === 'ai_findings') {
+      const items = await listAiReviewFindings(store, repoId, { limit, fromIso, toIso });
+      return {
+        kind,
+        repository_id: repoId,
+        window,
+        definitions_version: obs.definitions_version,
+        available: obs.ai_review.available,
+        items,
+      } as unknown as Json;
+    }
+    if (kind === 'issues') {
+      const stateRaw = url.searchParams.get('state');
+      const state = stateRaw === 'open' || stateRaw === 'closed' ? stateRaw : undefined;
+      const items = await listIssueLifecycle(store, repoId, { limit, state });
+      return {
+        kind,
+        repository_id: repoId,
+        window,
+        definitions_version: obs.definitions_version,
+        available: obs.issues.available,
+        items,
+      } as unknown as Json;
+    }
+    if (kind === 'ci_runs') {
+      const items = await listCiGateRuns(store, repoId, { limit });
+      return {
+        kind,
+        repository_id: repoId,
+        window,
+        definitions_version: obs.definitions_version,
+        available: obs.ci_gate.available,
+        items,
+      } as unknown as Json;
+    }
+    if (kind === 'reverts') {
+      const reverts = await listRepositoryPrMetrics(store, repoId, { filter: 'reverted', limit });
+      const fixForward = await listRepositoryPrMetrics(store, repoId, { filter: 'fix_forward', limit });
+      return {
+        kind,
+        repository_id: repoId,
+        window,
+        definitions_version: obs.definitions_version,
+        items: reverts.prs,
+        fix_forward: fixForward.prs,
+      } as unknown as Json;
+    }
+    return {
+      kind,
+      repository_id: repoId,
+      window,
+      definitions_version: obs.definitions_version,
+      items: [],
+      funnel: { human: obs.funnel.human, bot: obs.funnel.bot },
+    } as unknown as Json;
+  }
+
+  if (method === 'GET' && tail === 'export') {
+    repository(store, user, repoId);
+    const format = (url.searchParams.get('format') || 'json').toLowerCase();
+    if (format !== 'json' && format !== 'csv') fail(400, 'pr_metrics_invalid_export_format', 'format');
+    const window = parseDeliveryWindow(url.searchParams.get('window'), '30d');
+    const snapshot = await getRepositoryDeliverySnapshot(store, repoId, { window });
+    const obs = snapshot.observability;
+    const generatedAt = new Date().toISOString();
+    if (format === 'csv') {
+      const header = ['metric_id', 'label', 'category', 'unit', 'value', 'samples', 'definitions_version', 'window_from', 'window_to'];
+      const lines = [header.join(',')];
+      for (const def of PR_METRICS_DEFINITIONS) {
+        const val = observabilityMetricValue(obs, def.id);
+        lines.push([
+          def.id,
+          def.label,
+          def.category,
+          def.unit,
+          val.value,
+          val.samples,
+          obs.definitions_version,
+          obs.window.from,
+          obs.window.to,
+        ].map(csvCell).join(','));
+      }
+      return {
+        format: 'csv',
+        filename: `pr-metrics-${repoId}-${obs.window.to.slice(0, 10)}.csv`,
+        content_type: 'text/csv; charset=utf-8',
+        content: `${lines.join('\r\n')}\r\n`,
+      } as unknown as Json;
+    }
+    return {
+      format: 'json',
+      filename: `pr-metrics-${repoId}-${obs.window.to.slice(0, 10)}.json`,
+      generated_at: generatedAt,
+      repository_id: repoId,
+      definitions_version: obs.definitions_version,
+      window: { name: window, from: obs.window.from, to: obs.window.to },
+      definitions: observabilityDefinitions().metrics,
+      observability: obs,
+    } as unknown as Json;
   }
 
   if (method === 'GET' && tail === 'prs') {

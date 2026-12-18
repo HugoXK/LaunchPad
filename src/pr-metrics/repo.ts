@@ -9,6 +9,12 @@ export const metrics = oldSqlTables('pr-metrics', [
   'repository_nightly_health',
   'repository_nightly_runs',
   'pr_metrics_backfill_jobs',
+  'pr_lifecycle_files',
+  'issue_lifecycle_metrics',
+  'issue_lifecycle_events',
+  'pr_ai_review_findings',
+  'pr_gate_ci_runs',
+  'repository_delivery_daily_snapshots',
 ]);
 
 /** A delivery can update events, counters and outcomes together. Serialize only that repository's writers. */

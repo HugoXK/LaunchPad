@@ -19,6 +19,7 @@ import {
   type MergeableState,
   type NightlyWorkflowSnapshot,
   type PublicBoardDeliveryHealth,
+  type PublicBoardObservability,
   type RepositoryDeliveryGuardrails,
   type RepositoryDeliverySnapshot,
   type StaleHighRiskPrItem,
@@ -26,6 +27,9 @@ import {
 import { mapBackfillJobRow, mapNightlyHealthRow, readDeliveryHealthRow, safeJsonArray } from './storage.js';
 import { findNightlyRegressionCandidates } from './attribution.js';
 import { computeReleaseOverdueDays, evaluateNightlyHealthLive } from './nightly-release.js';
+import { computeDeliveryObservability } from './observability.js';
+import { hoursBetween, pct, percentile, round1, round2 } from './math.js';
+export { percentile } from './math.js';
 
 export function parseDeliveryWindow(raw: string | null | undefined, fallback: DeliveryWindow = '7d'): DeliveryWindow {
   if (raw && (DELIVERY_WINDOWS as readonly string[]).includes(raw)) return raw as DeliveryWindow;
@@ -52,30 +56,6 @@ export function windowToDays(window: DeliveryWindow): number {
     case '90d': return 90;
     case '180d': return 180;
   }
-}
-
-/**
- * Standard linear-interpolated percentile (NIST / R-7) over numeric values.
- */
-export function percentile(values: number[], p: number): number | null {
-  const valid = values.filter(v => Number.isFinite(v)).sort((a, b) => a - b);
-  if (!valid.length) return null;
-  if (valid.length === 1) return Number(valid[0]!.toFixed(2));
-  const rank = (Math.max(0, Math.min(100, p)) / 100) * (valid.length - 1);
-  const lo = Math.floor(rank);
-  const hi = Math.ceil(rank);
-  const loVal = valid[lo]!;
-  const hiVal = valid[hi]!;
-  const result = lo === hi ? loVal : loVal + (hiVal - loVal) * (rank - lo);
-  return Number(result.toFixed(2));
-}
-
-function round2(n: number): number {
-  return Number(n.toFixed(2));
-}
-
-function round1(n: number): number {
-  return Number(n.toFixed(1));
 }
 
 function mergeDurationHours(row: Row): number | null {
@@ -497,6 +477,13 @@ export async function getRepositoryDeliverySnapshot(
   const hasHardBreach = breaches.some(b => b.severity === 'breach');
   const healthStatus: DeliveryHealthStatus = hasHardBreach ? 'breached' : breaches.length > 0 ? 'attention' : 'healthy';
 
+  const observability = await computeDeliveryObservability(store, repositoryId, {
+    fromIso: cutoffWindow,
+    toIso: sampledAt,
+    nowMs,
+    defaultBranch: health.default_branch,
+  });
+
   return {
     repository_id: repositoryId,
     full_name: fullName,
@@ -605,6 +592,7 @@ export async function getRepositoryDeliverySnapshot(
           finished_at: null,
           last_error: null,
         },
+    observability,
   };
 }
 
@@ -617,7 +605,8 @@ function weekStartIso(ms: number): string {
 }
 
 /**
- * Weekly delivery trend timeseries for default-branch merged PRs.
+ * Weekly delivery trend timeseries for default-branch merged PRs plus the #42 observability series.
+ * Absent samples are returned as null (never 0) so the console can show "无数据".
  */
 export async function getRepositoryDeliveryTimeseries(
   store: Store,
@@ -630,41 +619,114 @@ export async function getRepositoryDeliveryTimeseries(
   const startMs = nowMs - days * 86_400_000;
   const startIso = new Date(startMs).toISOString();
   const endIso = new Date(nowMs).toISOString();
+  const startDate = startIso.slice(0, 10);
+  const endDate = endIso.slice(0, 10);
 
-  // Seed continuous weekly buckets
-  const bucketMap = new Map<string, {
+  interface Bucket {
     merged: Row[];
+    opened: Row[];
+    closedUnmerged: Row[];
     reverts: Set<number>;
     fixForwards: number;
-  }>();
+    ttfr: Array<{ hours: number; feedbackAt: string }>;
+    findings: Row[];
+    issueCreated: number;
+    issueClosed: number;
+    issueCloseHours: number[];
+    ciRows: Row[];
+    dailyOpen: number;
+    dailyConflicted: number;
+    dailyRows: number;
+  }
+  const emptyBucket = (): Bucket => ({
+    merged: [], opened: [], closedUnmerged: [], reverts: new Set(), fixForwards: 0, ttfr: [],
+    findings: [], issueCreated: 0, issueClosed: 0, issueCloseHours: [], ciRows: [],
+    dailyOpen: 0, dailyConflicted: 0, dailyRows: 0,
+  });
+  const bucketMap = new Map<string, Bucket>();
   const firstMondayMs = Date.parse(weekStartIso(startMs) + 'T00:00:00.000Z');
   const lastMondayMs = Date.parse(weekStartIso(nowMs) + 'T00:00:00.000Z');
   for (let cur = firstMondayMs; cur <= lastMondayMs; cur += 7 * 86_400_000) {
-    bucketMap.set(new Date(cur).toISOString().slice(0, 10), { merged: [], reverts: new Set(), fixForwards: 0 });
+    bucketMap.set(new Date(cur).toISOString().slice(0, 10), emptyBucket());
   }
+  const bucketOf = (iso: string | null | undefined): Bucket | undefined => {
+    if (!iso) return undefined;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return undefined;
+    const key = weekStartIso(ms);
+    let bucket = bucketMap.get(key);
+    if (!bucket) {
+      bucket = emptyBucket();
+      bucketMap.set(key, bucket);
+    }
+    return bucket;
+  };
 
-  {
-    const rows = await metrics.all(store,
-      `SELECT pr_number, created_at, ready_for_review_at, merged_at,
-              human_approver_ids, bot_approver_ids, formal_non_author_approved
-       FROM pr_lifecycle_metrics
-       WHERE repository_id=? AND state='merged' AND target_is_default_branch=1
-         AND merged_at >= ? AND merged_at <= ?
-       ORDER BY merged_at ASC`,
-      repositoryId,
-      startIso,
-      endIso,
-    );
-    for (const row of rows) {
-      const mergedMs = Date.parse(String(row.merged_at));
-      if (!Number.isFinite(mergedMs)) continue;
-      const key = weekStartIso(mergedMs);
-      let bucket = bucketMap.get(key);
-      if (!bucket) {
-        bucket = { merged: [], reverts: new Set(), fixForwards: 0 };
-        bucketMap.set(key, bucket);
+  const prRows = await metrics.all(store,
+    `SELECT pr_number, created_at, ready_for_review_at, first_effective_feedback_at,
+            first_human_review_at, first_ai_review_at, merged_at, closed_at, state,
+            target_is_default_branch, ever_conflicted,
+            human_approver_ids, bot_approver_ids, formal_non_author_approved
+     FROM pr_lifecycle_metrics
+     WHERE repository_id=? AND (
+       (created_at >= ? AND created_at <= ?) OR
+       (ready_for_review_at >= ? AND ready_for_review_at <= ?) OR
+       (merged_at >= ? AND merged_at <= ?) OR
+       (closed_at >= ? AND closed_at <= ?)
+     )`,
+    repositoryId, startIso, endIso, startIso, endIso, startIso, endIso, startIso, endIso,
+  );
+  const eventRows = await metrics.all(store,
+    `SELECT pr_number, event_type, actor_github_id, actor_is_bot, meta, occurred_at
+     FROM pr_lifecycle_events WHERE repository_id=? AND occurred_at >= ? AND occurred_at <= ?
+     ORDER BY occurred_at ASC, seq ASC`,
+    repositoryId, startIso, endIso,
+  );
+  const feedbackFallback = (prNumber: number): string | null => {
+    const row = prRows.find(r => Number(r.pr_number) === prNumber);
+    const readyAt = typeof row?.ready_for_review_at === 'string' && row.ready_for_review_at
+      ? row.ready_for_review_at
+      : (typeof row?.created_at === 'string' ? row.created_at : null);
+    let first: string | null = null;
+    for (const ev of eventRows) {
+      if (Number(ev.pr_number) !== prNumber) continue;
+      const type = String(ev.event_type || '');
+      const occurredAt = String(ev.occurred_at || '');
+      if (!occurredAt || (readyAt && occurredAt < readyAt)) continue;
+      if (first && occurredAt >= first) continue;
+      if (type === 'ai_review_completed') { first = occurredAt; continue; }
+      if (!['human_review_commented', 'human_changes_requested', 'human_approved'].includes(type)) continue;
+      if (Number(ev.actor_is_bot) === 1) continue;
+      first = occurredAt;
+    }
+    return first;
+  };
+  for (const row of prRows) {
+    const state = String(row.state);
+    if (typeof row.created_at === 'string') {
+      const b = bucketOf(row.created_at);
+      if (b) b.opened.push(row);
+    }
+    if (state === 'closed' && typeof row.closed_at === 'string') {
+      const b = bucketOf(row.closed_at);
+      if (b) b.closedUnmerged.push(row);
+    }
+    if (state === 'merged' && typeof row.merged_at === 'string') {
+      const b = bucketOf(row.merged_at);
+      if (b) b.merged.push(row);
+    }
+    const readyAt = typeof row.ready_for_review_at === 'string' && row.ready_for_review_at
+      ? row.ready_for_review_at
+      : (typeof row.created_at === 'string' ? row.created_at : null);
+    if (readyAt) {
+      const feedbackAt = typeof row.first_effective_feedback_at === 'string' && row.first_effective_feedback_at
+        ? row.first_effective_feedback_at
+        : feedbackFallback(Number(row.pr_number));
+      if (feedbackAt) {
+        const h = hoursBetween(readyAt, feedbackAt);
+        const b = bucketOf(feedbackAt);
+        if (h !== null && b) b.ttfr.push({ hours: h, feedbackAt });
       }
-      bucket.merged.push(row);
     }
   }
 
@@ -677,36 +739,161 @@ export async function getRepositoryDeliveryTimeseries(
        WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
          AND m.state='merged' AND m.target_is_default_branch=1
          AND a.detected_at >= ? AND a.detected_at <= ?`,
-      repositoryId,
-      startIso,
-      endIso,
+      repositoryId, startIso, endIso,
     );
     for (const a of attrs) {
-      const ms = Date.parse(String(a.detected_at));
-      if (!Number.isFinite(ms)) continue;
-      const bucket = bucketMap.get(weekStartIso(ms));
-      if (!bucket) continue;
+      const b = bucketOf(typeof a.detected_at === 'string' ? a.detected_at : null);
+      if (!b) continue;
       const kind = String(a.outcome_kind);
-      if (kind === 'revert') bucket.reverts.add(Number(a.target_pr_number));
-      else if (kind === 'fix_forward') bucket.fixForwards++;
+      if (kind === 'revert') b.reverts.add(Number(a.target_pr_number));
+      else if (kind === 'fix_forward') b.fixForwards++;
     }
   }
 
+  {
+    const findings = await metrics.all(store,
+      `SELECT actionable, resolved_at, dismissed_at, created_at
+       FROM pr_ai_review_findings
+       WHERE repository_id=? AND created_at >= ? AND created_at <= ?`,
+      repositoryId, startIso, endIso,
+    );
+    for (const row of findings) {
+      const b = bucketOf(typeof row.created_at === 'string' ? row.created_at : null);
+      if (b) b.findings.push(row);
+    }
+  }
+
+  {
+    const issueRows = await metrics.all(store,
+      `SELECT created_at, closed_at
+       FROM issue_lifecycle_metrics
+       WHERE repository_id=? AND (
+         (created_at >= ? AND created_at <= ?) OR (closed_at >= ? AND closed_at <= ?)
+       )`,
+      repositoryId, startIso, endIso, startIso, endIso,
+    );
+    for (const row of issueRows) {
+      if (typeof row.created_at === 'string') {
+        const b = bucketOf(row.created_at);
+        if (b) b.issueCreated++;
+      }
+      if (typeof row.closed_at === 'string' && row.closed_at >= startIso && row.closed_at <= endIso) {
+        const b = bucketOf(row.closed_at);
+        if (b) {
+          b.issueClosed++;
+          const h = hoursBetween(typeof row.created_at === 'string' ? row.created_at : null, row.closed_at);
+          if (h !== null) b.issueCloseHours.push(h);
+        }
+      }
+    }
+  }
+
+  {
+    const ciRows = await metrics.all(store,
+      `SELECT pr_number, head_sha, run_attempt, workflow_key, workflow_name, conclusion, concluded_at, started_at, duration_ms
+       FROM pr_gate_ci_runs
+       WHERE repository_id=? AND concluded_at >= ? AND concluded_at <= ?`,
+      repositoryId, startIso, endIso,
+    );
+    for (const row of ciRows) {
+      const b = bucketOf(typeof row.concluded_at === 'string' ? row.concluded_at : null);
+      if (b) b.ciRows.push(row);
+    }
+  }
+
+  {
+    const daily = await metrics.all(store,
+      `SELECT snapshot_date, open_non_draft, conflicted
+       FROM repository_delivery_daily_snapshots
+       WHERE repository_id=? AND snapshot_date >= ? AND snapshot_date <= ?`,
+      repositoryId, startDate, endDate,
+    );
+    for (const row of daily) {
+      const date = typeof row.snapshot_date === 'string' ? row.snapshot_date.slice(0, 10) : '';
+      if (!date) continue;
+      const b = bucketMap.get(weekStartIso(Date.parse(date + 'T00:00:00.000Z')));
+      if (!b) continue;
+      b.dailyRows++;
+      b.dailyOpen += Number(row.open_non_draft || 0);
+      b.dailyConflicted += Number(row.conflicted || 0);
+    }
+  }
+
+  const passing = new Set(['success', 'neutral', 'skipped']);
   const keys = [...bucketMap.keys()].sort();
   return keys.map(weekStart => {
     const b = bucketMap.get(weekStart)!;
-    const durations = b.merged.map(mergeDurationHours).filter((v): v is number => v !== null);
+    const defaultMerged = b.merged.filter(r => Number(r.target_is_default_branch) === 1);
+    const durations = defaultMerged.map(mergeDurationHours).filter((v): v is number => v !== null);
     let formal = 0;
     let human = 0;
     let ai = 0;
-    for (const r of b.merged) {
+    let reviewed = 0;
+    for (const r of defaultMerged) {
       const a = rowFormalApprovals(r);
       if (a.formal) formal++;
       if (a.human) human++;
       if (a.ai) ai++;
+      if (
+        (typeof r.first_effective_feedback_at === 'string' && r.first_effective_feedback_at)
+        || (typeof r.first_ai_review_at === 'string' && r.first_ai_review_at)
+        || (typeof r.first_human_review_at === 'string' && r.first_human_review_at)
+      ) reviewed++;
     }
-    const mergedCount = b.merged.length;
+    const mergedCount = defaultMerged.length;
     const revertsCount = b.reverts.size;
+    const ttfrHours = b.ttfr.map(t => t.hours);
+    const findingsTotal = b.findings.length;
+    const findingsResolved = b.findings.filter(f => f.resolved_at != null).length;
+    const findingsDismissed = b.findings.filter(f => f.dismissed_at != null).length;
+    const everConflicted = defaultMerged.filter(r => Number(r.ever_conflicted) === 1).length;
+    let conflictRatio: number | null = null;
+    if (b.dailyRows > 0 && b.dailyOpen > 0) conflictRatio = round1((b.dailyConflicted / b.dailyOpen) * 100);
+    // CI gate signals for the week.
+    let ciFirstPass: number | null = null;
+    let ciRerun: number | null = null;
+    let ciP50: number | null = null;
+    if (b.ciRows.length) {
+      const groups = new Map<string, Row[]>();
+      for (const r of b.ciRows) {
+        const key = r.pr_number != null ? `pr:${r.pr_number}` : `sha:${r.head_sha || ''}`;
+        const arr = groups.get(key) ?? [];
+        arr.push(r);
+        groups.set(key, arr);
+      }
+      let firstGreen = 0;
+      let rerun = 0;
+      for (const list of groups.values()) {
+        const latest = [...list].sort((x, y) => String(y.concluded_at).localeCompare(String(x.concluded_at)))[0]?.head_sha;
+        const latestRows = list.filter(r => String(r.head_sha || '') === String(latest || ''));
+        const byWf = new Map<string, Row[]>();
+        for (const r of latestRows) {
+          const wf = String(r.workflow_key || r.workflow_name || '');
+          const arr = byWf.get(wf) ?? [];
+          arr.push(r);
+          byWf.set(wf, arr);
+        }
+        let ok = true;
+        let hasRerun = false;
+        for (const arr of byWf.values()) {
+          const firstAttempt = arr.find(r => Number(r.run_attempt || 1) === 1) ?? arr[0]!;
+          if (!passing.has(String(firstAttempt.conclusion || '').toLowerCase())) ok = false;
+          if (arr.length > 1 || arr.some(r => Number(r.run_attempt || 1) > 1)) hasRerun = true;
+        }
+        if (byWf.size && ok) firstGreen++;
+        if (hasRerun) rerun++;
+      }
+      ciFirstPass = pct(firstGreen, groups.size);
+      ciRerun = pct(rerun, groups.size);
+      const ciHours = b.ciRows.map(r => {
+        const ms = Number(r.duration_ms);
+        return Number.isFinite(ms) && ms > 0 ? ms / 3_600_000 : hoursBetween(
+          typeof r.started_at === 'string' ? r.started_at : null,
+          typeof r.concluded_at === 'string' ? r.concluded_at : null,
+        );
+      }).filter((v): v is number => v !== null);
+      ciP50 = percentile(ciHours, 50);
+    }
     return {
       week_start: weekStart,
       merged_count: mergedCount,
@@ -718,6 +905,24 @@ export async function getRepositoryDeliveryTimeseries(
       formal_approved_rate_pct: mergedCount > 0 ? round1((formal / mergedCount) * 100) : null,
       human_approved_rate_pct: mergedCount > 0 ? round1((human / mergedCount) * 100) : null,
       ai_approved_rate_pct: mergedCount > 0 ? round1((ai / mergedCount) * 100) : null,
+      opened_count: b.opened.length > 0 ? b.opened.length : null,
+      closed_unmerged_count: b.closedUnmerged.length > 0 ? b.closedUnmerged.length : null,
+      ttfr_p50_hours: percentile(ttfrHours, 50),
+      ttfr_p90_hours: percentile(ttfrHours, 90),
+      feedback_within_30m_pct: pct(b.ttfr.filter(t => t.hours <= 0.5).length, b.ttfr.length),
+      feedback_within_1h_pct: pct(b.ttfr.filter(t => t.hours <= 1).length, b.ttfr.length),
+      conflict_ratio_pct: conflictRatio,
+      ever_conflicted_rate_pct: pct(everConflicted, mergedCount),
+      review_coverage_rate_pct: pct(reviewed, mergedCount),
+      bare_merge_rate_pct: pct(mergedCount - reviewed, mergedCount),
+      ai_resolution_rate_pct: pct(findingsResolved, findingsTotal),
+      ai_dismissed_rate_pct: pct(findingsDismissed, findingsTotal),
+      issue_created_count: b.issueCreated > 0 ? b.issueCreated : null,
+      issue_closed_count: b.issueClosed > 0 ? b.issueClosed : null,
+      issue_close_p50_hours: percentile(b.issueCloseHours, 50),
+      ci_first_pass_rate_pct: ciFirstPass,
+      ci_rerun_rate_pct: ciRerun,
+      ci_duration_p50_hours: ciP50,
     };
   });
 }
@@ -1023,6 +1228,53 @@ export function sanitizeDeliverySnapshotForPublicBoard(
 
   const workflows = snapshot.nightly.workflows.map(sanitizeNightly);
   const primary = snapshot.nightly.primary ? sanitizeNightly(snapshot.nightly.primary) : null;
+  const obs = snapshot.observability;
+  const publicObservability: PublicBoardObservability | undefined = obs
+    ? {
+        definitions_version: obs.definitions_version,
+        window: { ...obs.window },
+        funnel: JSON.parse(JSON.stringify(obs.funnel)),
+        wip: {
+          open_total: obs.wip.open_total,
+          draft: obs.wip.draft,
+          non_draft: obs.wip.non_draft,
+          waiting_review: obs.wip.waiting_review,
+          waiting_author: obs.wip.waiting_author,
+          waiting_ci: obs.wip.waiting_ci,
+          conflicted: obs.wip.conflicted,
+          aging_buckets: { ...obs.wip.aging_buckets },
+        },
+        dwell: JSON.parse(JSON.stringify(obs.dwell)),
+        conflicts: {
+          open_non_draft: obs.conflicts.open_non_draft,
+          conflicted: obs.conflicts.conflicted,
+          open_conflict_ratio_pct: obs.conflicts.open_conflict_ratio_pct,
+          ever_conflicted_merged_samples: obs.conflicts.ever_conflicted_merged_samples,
+          ever_conflicted_rate_pct: obs.conflicts.ever_conflicted_rate_pct,
+          resolution_count: { ...obs.conflicts.resolution_count },
+          hotspots_available: obs.conflicts.hotspots_available,
+          hotspots_count: obs.conflicts.hotspots.length,
+        },
+        quality_review: {
+          merged_default_samples: obs.quality_review.merged_default_samples,
+          review_coverage_rate_pct: obs.quality_review.review_coverage_rate_pct,
+          bare_merge_rate_pct: obs.quality_review.bare_merge_rate_pct,
+          bare_merge_count: obs.quality_review.bare_merge_count,
+          formal_approved_rate_pct: obs.quality_review.formal_approved_rate_pct,
+          human_approved_rate_pct: obs.quality_review.human_approved_rate_pct,
+          ai_approved_rate_pct: obs.quality_review.ai_approved_rate_pct,
+          short_term_rework_files_count: obs.quality_review.short_term_rework_files.length,
+        },
+        ai_review: JSON.parse(JSON.stringify(obs.ai_review)),
+        issues: JSON.parse(JSON.stringify(obs.issues)),
+        ci_gate: JSON.parse(JSON.stringify(obs.ci_gate)),
+        ai_roi: {
+          non_working_share_pct: obs.ai_roi.non_working_share_pct,
+          non_working_samples: obs.ai_roi.non_working_samples,
+        },
+        notes: [...obs.notes],
+      }
+    : undefined;
 
   return {
     schema_version: 1,
@@ -1072,6 +1324,7 @@ export function sanitizeDeliverySnapshotForPublicBoard(
     },
     formal_approval: { ...snapshot.formal_approval },
     change_size_reference: { ...snapshot.change_size_reference },
+    ...(publicObservability ? { observability: publicObservability } : {}),
     weekly_trend: weeklyTrend.slice(-12),
   };
 }

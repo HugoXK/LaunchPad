@@ -208,7 +208,7 @@ export class Publisher {
     const body=summaryComment({language,kind:pr?'pr':'issue',conclusion,
       overview:text.overview,discussion:text.discussion,coverage,human,resolved,pending,skipped,humanDecision,recommendation,
       review:{count:count+1,at:new Date().toISOString().replace('T',' ').slice(0,16)+' UTC',sha:result.reviewed_sha,actor:options.trigger?.actor,url:options.trigger?.url,what:options.trigger?.what}});
-    outputs.push({...await this.summary(body,objectNumber,{semanticSha,skipUnchanged}),...(resolved.length?{resolved_threads:resolved.map(r=>r.id)}:{})});
+    outputs.push({...await this.summary(body,objectNumber,{semanticSha,skipUnchanged}),...(resolved.length?{resolved_threads:resolved.map(r=>r.id),resolved_comments:resolved.map(r=>Number(r.id))}:{})});
     await this.validate();return outputs;
   }
   // How many other reviews of this Issue or PR published a summary comment: other tasks, and this task's earlier rounds.

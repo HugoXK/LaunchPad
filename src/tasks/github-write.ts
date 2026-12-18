@@ -197,6 +197,34 @@ export async function publishReviewDelivery(
         const actionableCount = renderedFindings.filter((f: any) => f?.actionable === true).length;
         const verdict = actionableCount > 0 ? 'must_fix' : renderedFindings.length > 0 ? 'suggestions_only' : 'clean';
         const changedPaths = files.map((f: any) => String(f?.filename || '')).filter(Boolean);
+        const inlineByFinding = new Map<string, number>();
+        for (const output of outputs as any[]) {
+          for (const comment of output?.inline_comments ?? []) {
+            if (comment?.finding_id && Number.isSafeInteger(Number(comment.id))) {
+              inlineByFinding.set(String(comment.finding_id), Number(comment.id));
+            }
+          }
+        }
+        const summaryOut = outputs.at(-1) as any;
+        const reviewFindings = renderedFindings.map((f: any) => {
+          const explicitComment = Number.isSafeInteger(Number(f?.comment_id)) && Number(f?.comment_id) > 0
+            ? Number(f.comment_id)
+            : null;
+          const commentId = explicitComment ?? (f?.id != null ? inlineByFinding.get(String(f.id)) ?? null : null);
+          return {
+            ref: commentId != null ? `comment:${commentId}` : (f?.id != null ? `finding:${String(f.id)}` : null),
+            id: f?.id != null ? String(f.id) : null,
+            comment_id: commentId,
+            format: f?.format === 'inline' ? 'inline' : 'discussion',
+            actionable: f?.actionable === true,
+            severity: typeof f?.severity === 'string' ? f.severity : null,
+            title: typeof f?.title === 'string' ? f.title : '',
+            body: typeof f?.body === 'string' ? f.body : '',
+          };
+        });
+        const resolvedCommentIds = Array.isArray(summaryOut?.resolved_comments)
+          ? summaryOut.resolved_comments.map(Number).filter((n: number) => Number.isSafeInteger(n) && n > 0)
+          : [];
         await recordAiReviewMetric(store, {
           repositoryId: String(task.repository_id),
           prNumber: normalized.target.number,
@@ -204,6 +232,8 @@ export async function publishReviewDelivery(
           headSha: reviewedSha === 'HEAD' ? null : reviewedSha,
           verdict,
           files: changedPaths,
+          findings: reviewFindings,
+          resolved_comment_ids: resolvedCommentIds,
         });
       } catch {}
     }
