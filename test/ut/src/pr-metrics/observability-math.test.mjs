@@ -1,0 +1,221 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { oldSql } from '../../../../dist/db/old-sql.js';
+import { openStore, seed } from '../../../fixtures/store.mjs';
+import {
+  csvCell, hoursBetween, pct, pct2, percentile, round1, round2,
+} from '../../../../dist/pr-metrics/math.js';
+import {
+  PR_METRICS_DEFINITIONS, PR_METRICS_DEFINITIONS_VERSION, agingBucket, isEffectiveAiReviewer,
+  isNoiseBot, isNonWorkingHours, isWorkingHours, minutesOfLocalDay,
+} from '../../../../dist/pr-metrics/definitions.js';
+import {
+  computeDeliveryObservability, observabilityDefinitions, observabilityMetricValue,
+} from '../../../../dist/pr-metrics/observability.js';
+import {
+  recomputeIssueLifecycleFromEvents, recordIssueLifecycleEvent, upsertIssueLifecycleMetric,
+} from '../../../../dist/pr-metrics/collector.js';
+
+test('math helpers: rounding, percentile edges, ratios, hour deltas and CSV injection escaping', () => {
+  assert.equal(round1(1.25), 1.3);
+  assert.equal(round2(1.005), 1);
+  assert.equal(round2(1.234), 1.23);
+
+  assert.equal(percentile([], 50), null);
+  assert.equal(percentile([Number.NaN, Number.POSITIVE_INFINITY], 90), null);
+  assert.equal(percentile([7], 90), 7);
+  assert.equal(percentile([1, 2, 3, 4, 100], 50), 3);
+  assert.equal(percentile([1, 2, 3, 4, 100], 90), 61.6);
+  assert.equal(percentile([10, 20], 0), 10);
+  assert.equal(percentile([10, 20], 100), 20);
+
+  assert.equal(pct(0, 0), null);
+  assert.equal(pct(1, 3), 33.3);
+  assert.equal(pct2(2, 3), 66.67);
+  assert.equal(pct(1, Number.NaN), null);
+  assert.equal(pct2(-1, 3), -33.33);
+
+  assert.equal(hoursBetween(null, '2026-01-01T00:00:00Z'), null);
+  assert.equal(hoursBetween('2026-01-01T00:00:00Z', undefined), null);
+  assert.equal(hoursBetween('bad', '2026-01-01T00:00:00Z'), null);
+  assert.equal(hoursBetween('2026-01-01T02:00:00Z', '2026-01-01T00:00:00Z'), 0);
+  assert.equal(hoursBetween('2026-01-01T00:00:00Z', '2026-01-01T01:30:00Z'), 1.5);
+
+  // RFC 4180 quoting and spreadsheet formula neutralization (only strings are prefixed).
+  assert.equal(csvCell(null), '');
+  assert.equal(csvCell(undefined), '');
+  assert.equal(csvCell(42), '42');
+  assert.equal(csvCell(-1.5), '-1.5');
+  assert.equal(csvCell('plain'), 'plain');
+  assert.equal(csvCell('a,b'), '"a,b"');
+  assert.equal(csvCell('a"b'), '"a""b"');
+  assert.equal(csvCell('a\r\nb'), '"a\r\nb"');
+  assert.equal(csvCell('=1+1'), "'=1+1");
+  assert.equal(csvCell('+cmd'), "'+cmd");
+  assert.equal(csvCell('-cmd'), "'-cmd");
+  assert.equal(csvCell('@SUM(A1)'), "'@SUM(A1)");
+  assert.equal(csvCell('\tfoo'), "'\tfoo");
+  assert.equal(csvCell('=HYPERLINK("http://x","y")'), '"\'=HYPERLINK(""http://x"",""y"")"');
+});
+
+test('working hours, UTC+8 timezone boundaries, noise bots, AI reviewers, aging buckets and definition catalogue', () => {
+  // 2026-12-21 is a Monday; local time is UTC+8.
+  assert.equal(isWorkingHours('2026-12-21T00:59:00Z'), false); // Mon 08:59
+  assert.equal(isWorkingHours('2026-12-21T01:00:00Z'), true);  // Mon 09:00
+  assert.equal(isWorkingHours('2026-12-21T09:59:00Z'), true);  // Mon 17:59
+  assert.equal(isWorkingHours('2026-12-21T10:00:00Z'), false); // Mon 18:00
+  assert.equal(isWorkingHours('2026-12-20T16:00:00Z'), false); // Mon 00:00
+  assert.equal(isWorkingHours('2026-12-19T02:00:00Z'), false); // Sat 10:00
+  assert.equal(isWorkingHours('2026-12-20T02:00:00Z'), false); // Sun 10:00
+  assert.equal(isNonWorkingHours('2026-12-21T09:59:00Z'), false);
+  assert.equal(isNonWorkingHours('2026-12-21T10:00:00Z'), true);
+  assert.equal(isWorkingHours('not-a-date'), false);
+  assert.equal(isNonWorkingHours('not-a-date'), true);
+  assert.deepEqual(minutesOfLocalDay('2026-12-21T01:00:00Z'), { weekday: 1, minute: 540 });
+  assert.equal(minutesOfLocalDay('bad'), null);
+
+  assert.equal(isNoiseBot('dependabot[bot]'), true);
+  assert.equal(isNoiseBot(' Renovate[BOT] '), true);
+  assert.equal(isNoiseBot('alice'), false);
+  assert.equal(isNoiseBot(null), false);
+  assert.equal(isEffectiveAiReviewer('launchpad-ai'), true);
+  assert.equal(isEffectiveAiReviewer('human-reviewer'), false);
+
+  assert.equal(agingBucket(0), 'lt_24h');
+  assert.equal(agingBucket(23.99), 'lt_24h');
+  assert.equal(agingBucket(24), 'd1_3');
+  assert.equal(agingBucket(72), 'd3_7');
+  assert.equal(agingBucket(168), 'gt_7d');
+
+  const defs = observabilityDefinitions();
+  assert.equal(defs.definitions_version, PR_METRICS_DEFINITIONS_VERSION);
+  assert.equal(defs.metrics.length, PR_METRICS_DEFINITIONS.length);
+  assert.ok(defs.metrics.length >= 30);
+  assert.equal(new Set(defs.metrics.map(m => m.id)).size, defs.metrics.length);
+  for (const m of defs.metrics) {
+    assert.ok(m.id && m.label && m.formula, `incomplete definition ${m.id}`);
+    assert.ok(['count', 'pct', 'hours', 'rounds', 'per_1k', 'currency'].includes(m.unit));
+    assert.ok(['funnel', 'dwell', 'conflict', 'quality', 'review', 'ai_review', 'issue', 'ci_gate', 'ai_roi'].includes(m.category));
+  }
+});
+
+async function createTempStore(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-metrics-obs-ut-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = await openStore(join(dir, 'control.sqlite'), randomBytes(32));
+  t.after(() => store.closeAsync());
+  await seed(store,
+    "INSERT INTO accounts(id,name,type,credentials,created_at) VALUES('acc1','Test','bot_account','{}','2026-01-01T00:00:00Z')",
+  );
+  await seed(store,
+    "INSERT INTO repositories(id,full_name,owner_id,account_id) VALUES('101','acme/app','owner1','acc1')",
+  );
+  await seed(store, "INSERT INTO policies(repository_id,enabled) VALUES('101',1)");
+  return store;
+}
+
+test('observability with empty data and missing timestamps reports zero/null without NaN', async (t) => {
+  const store = await createTempStore(t);
+  const fromIso = '2026-11-01T00:00:00.000Z';
+  const toIso = '2026-12-01T00:00:00.000Z';
+  const nowMs = Date.parse(toIso);
+
+  const empty = await computeDeliveryObservability(store, '101', { fromIso, toIso, nowMs });
+  assert.equal(empty.definitions_version, PR_METRICS_DEFINITIONS_VERSION);
+  assert.equal(empty.funnel.opened, 0);
+  assert.equal(empty.funnel.merged_default, 0);
+  assert.equal(empty.funnel.closed_unmerged_rate_pct, null);
+  assert.equal(empty.wip.open_total, 0);
+  assert.equal(empty.dwell.ttfr.samples, 0);
+  assert.equal(empty.dwell.ttfr.p50_hours, null);
+  assert.equal(empty.conflicts.open_conflict_ratio_pct, null);
+  assert.equal(empty.quality_review.review_coverage_rate_pct, null);
+  assert.equal(empty.ai_review.available, false);
+  assert.equal(empty.ai_review.resolution_rate_pct, null);
+  assert.equal(empty.issues.available, false);
+  assert.equal(empty.issues.opened, null);
+  assert.equal(empty.ci_gate.available, false);
+  assert.equal(empty.ci_gate.first_pass_rate_pct, null);
+  assert.equal(empty.ai_roi.non_working_share_pct, null);
+  assert.ok(empty.notes.length > 0);
+  assert.ok(!JSON.stringify(empty).includes('NaN'));
+
+  // Open PR with missing ready/feedback/merged timestamps must not create bogus dwell samples.
+  await oldSql(store.pg).run(
+    `INSERT INTO pr_lifecycle_metrics(repository_id, pr_number, title, state, target_is_default_branch, is_draft, is_bot_pr,
+       author_login, created_at, updated_at, first_effective_feedback_at, ever_conflicted, conflict_count)
+     VALUES('101', 900, 'missing optional timestamps', 'open', 1, 0, 0, 'alice', ?, ?, NULL, 0, 0)`,
+    fromIso, fromIso,
+  );
+  const partial = await computeDeliveryObservability(store, '101', { fromIso, toIso, nowMs });
+  assert.equal(partial.wip.open_total, 1);
+  assert.equal(partial.wip.non_draft, 1);
+  assert.equal(partial.dwell.ttfr.samples, 0);
+  assert.equal(partial.dwell.ttfr.p50_hours, null);
+  assert.ok(partial.wip.oldest[0].age_hours >= 0);
+  assert.ok(!JSON.stringify(partial).includes('NaN'));
+  assert.equal(observabilityMetricValue(empty, 'pr_opened').value, 0);
+  assert.equal(observabilityMetricValue(empty, 'ttfr').value, null);
+  assert.equal(observabilityMetricValue(empty, 'unknown_metric').value, null);
+});
+
+test('issue lifecycle recomputation counts reopen, ignores author/noise-bot comments and missing timestamps', async (t) => {
+  const store = await createTempStore(t);
+  const createdAt = '2026-12-01T01:00:00.000Z';
+  await upsertIssueLifecycleMetric(store, {
+    repositoryId: '101',
+    issueNumber: 7,
+    title: 'Bug',
+    state: 'open',
+    isBotIssue: false,
+    authorGithubId: 'u1',
+    authorLogin: 'alice',
+    createdAt,
+    labels: [],
+    updatedAt: createdAt,
+  });
+  await recordIssueLifecycleEvent(store, {
+    repositoryId: '101', issueNumber: 7, eventType: 'opened', externalRef: 'open', occurredAt: createdAt,
+  });
+  // Author self-comment and noise bot are not effective responses.
+  await recordIssueLifecycleEvent(store, {
+    repositoryId: '101', issueNumber: 7, eventType: 'comment', externalRef: 'self',
+    actorGithubId: 'u1', meta: { actor_login: 'alice' }, occurredAt: '2026-12-01T02:00:00.000Z',
+  });
+  await recordIssueLifecycleEvent(store, {
+    repositoryId: '101', issueNumber: 7, eventType: 'comment', externalRef: 'bot',
+    actorGithubId: 'b1', actorIsBot: true, meta: { actor_login: 'dependabot[bot]' }, occurredAt: '2026-12-01T03:00:00.000Z',
+  });
+  // Human response arrives after reopen; missing timestamps on another event do not crash recomputation.
+  await recordIssueLifecycleEvent(store, {
+    repositoryId: '101', issueNumber: 7, eventType: 'reopened', externalRef: 'reopen-1', occurredAt: '2026-12-01T04:00:00.000Z',
+  });
+  await recordIssueLifecycleEvent(store, {
+    repositoryId: '101', issueNumber: 7, eventType: 'comment', externalRef: 'human',
+    actorGithubId: 'u2', meta: { actor_login: 'bob' }, occurredAt: '2026-12-01T05:00:00.000Z',
+  });
+  await recomputeIssueLifecycleFromEvents(store, '101', 7, '2026-12-02T00:00:00.000Z');
+
+  const row = await oldSql(store.pg).get(
+    'SELECT first_effective_response_at, first_response_kind, reopened_count FROM issue_lifecycle_metrics WHERE repository_id=? AND issue_number=?',
+    '101', 7,
+  );
+  assert.equal(row.first_effective_response_at, '2026-12-01T05:00:00.000Z');
+  assert.equal(row.first_response_kind, 'human');
+  assert.equal(Number(row.reopened_count), 1);
+
+  const obs = await computeDeliveryObservability(store, '101', {
+    fromIso: '2026-12-01T00:00:00.000Z',
+    toIso: '2026-12-02T00:00:00.000Z',
+    nowMs: Date.parse('2026-12-02T00:00:00.000Z'),
+  });
+  assert.equal(obs.issues.available, true);
+  assert.equal(obs.issues.opened, 1);
+  assert.equal(obs.issues.ttfr.samples, 1);
+  assert.equal(obs.issues.ttfr.p50_hours, 4);
+  assert.equal(obs.issues.ttfr.within_30m_pct, 0);
+});

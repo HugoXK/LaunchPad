@@ -39,3 +39,15 @@ export function hoursBetween(startIso: string | null | undefined, endIso: string
   if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
   return Math.max(0, (end - start) / 3_600_000);
 }
+
+/**
+ * Escapes a value for RFC 4180 CSV and neutralizes spreadsheet formula injection
+ * (`=`, `+`, `-`, `@`, tab/CR leading characters) in string cells.
+ * Numbers stay numeric; empty/null values become an empty cell.
+ */
+export function csvCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  let text = String(value);
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}

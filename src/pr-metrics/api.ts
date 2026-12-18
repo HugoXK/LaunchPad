@@ -30,6 +30,7 @@ import {
   observabilityMetricValue,
 } from './observability.js';
 import { PR_METRICS_DEFINITIONS } from './definitions.js';
+import { csvCell } from './math.js';
 import type { DeliveryWindowRange } from './types.js';
 
 function parseRangeMs(name: string, raw: string | null): number | null {
@@ -37,12 +38,6 @@ function parseRangeMs(name: string, raw: string | null): number | null {
   const ms = Date.parse(raw);
   if (!Number.isFinite(ms)) fail(400, 'pr_metrics_invalid_window', name);
   return ms;
-}
-
-function csvCell(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  const text = typeof value === 'number' ? String(value) : String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 function canCapability(user: Actor, repositoryId: string, capability: string): boolean {
@@ -134,7 +129,7 @@ export async function prMetricsApi(
       repository_id: repoId,
       bucket: 'week',
       window,
-      definitions_version: PR_METRICS_DEFINITIONS[0] ? observabilityDefinitions().definitions_version : undefined,
+      definitions_version: observabilityDefinitions().definitions_version,
       metric: metric ?? null,
       points,
     } as unknown as Json;
