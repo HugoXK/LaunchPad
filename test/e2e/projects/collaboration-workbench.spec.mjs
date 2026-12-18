@@ -154,8 +154,8 @@ test('human-AI collaboration workbench renders 4 sections + collapsed blockers, 
     await page.getByLabel('密码', { exact: true }).fill(password);
     await page.getByRole('button', { name: '登录', exact: true }).click();
 
-    // 1. Default view is the 5-tab Collaboration Workbench (协作看板, 角色视图, Issue 与 PR, 交付指标, AI 评估与路线图)
-    await expect(page.locator('.workbench-tabs [data-workbench-view]')).toHaveCount(5);
+    // 1. Default view is the 6-tab Collaboration Workbench (协作看板, 角色视图, Issue 与 PR, 交付指标, 现网指标, AI 评估与路线图)
+    await expect(page.locator('.workbench-tabs [data-workbench-view]')).toHaveCount(6);
     await expect(page.locator('[data-workbench-view="workbench"]')).toHaveAttribute('aria-current', 'page');
     const wb = page.getByTestId('project-collaboration-workbench');
     await expect(wb).toBeVisible();

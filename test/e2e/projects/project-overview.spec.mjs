@@ -271,3 +271,35 @@ test.describe('project-subpage-loading', () => {
     } finally { await h.stop(); }
   });
 });
+
+test('delivery custom dashboard renders saved widgets and ops tab states the missing data source explicitly',async({page})=>{
+  const {h,password}=await fixture(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  try {
+    const document = JSON.stringify({ schema_version: 1, dashboard: 'delivery', items: [
+      { item_id: 'merged', metric_id: 'pr_merged', chart_type: 'stat', title: '默认分支合入数', span: 'half' },
+    ] });
+    await h.store.pg.sql`INSERT INTO overview_dashboard_revisions (repository_id, dashboard, revision, document, change_note, actor_id)
+      VALUES ('101', 'delivery', 1, ${document}::text::jsonb, 'e2e layout', 'e2e-actor')`;
+    await h.store.pg.sql`INSERT INTO overview_dashboard_heads (repository_id, dashboard, active_revision, updated_at, updated_by)
+      VALUES ('101', 'delivery', 1, now(), 'e2e-actor')`;
+
+    await login(page,h,password,'administrator','#/projects/101/overview/delivery');
+    const custom=page.getByTestId('delivery-custom-dashboard');
+    await expect(custom).toBeVisible();
+    await expect(custom.locator('[data-testid="overview-dashboard-widget"]')).toHaveCount(1);
+    await expect(custom.locator('[data-metric-id="pr_merged"]')).toContainText('默认分支合入数');
+    await expect(custom).toContainText('第 1 版');
+    await expect(page.getByTestId('delivery-health-dashboard')).toBeVisible();
+
+    await page.locator('[data-workbench-view="ops"]').click();
+    await expect(page).toHaveURL(/#\/projects\/101\/overview\/ops$/);
+    await expect(page.locator('[data-workbench-view="ops"]')).toHaveAttribute('aria-current','page');
+    const ops=page.getByTestId('ops-dashboard');
+    await expect(ops).toBeVisible();
+    await expect(ops).toContainText('暂无现网数据源');
+    await expect(ops.getByTestId('ops-missing-catalog').locator('li')).toHaveCount(4);
+    await expect(ops.locator('[data-testid="overview-dashboard-widget"]')).toHaveCount(0);
+    await expect(page.getByTestId('project-ops-metrics')).toBeVisible();
+    expect(errors).toEqual([]);
+  } finally { await h.stop(); }
+});
