@@ -1,6 +1,7 @@
 import { botPrState, cancelClosedReviewWork, changeBotPrState, claimBotPrWork, lockBotPr, lockReviewDispatch, ownedBotPr, releaseBotPrClaim, renewBotPrClaim, reviewObject, revisionFacts, saveReviewObject, type BotPrClaim } from './repo.js';
 import { enqueueDispatchHandoff, type DispatchHandoff } from '../dispatch/handoffs.js';
 import { resumeDispatchHandoffs } from '../dispatch/store.js';
+import { drainStewardPendingEvents } from './steward.js';
 import type { Store, Row } from '../storage/database.js';
 import { taskInput } from '../storage/payloads.js';
 import { dispatchUpdateDataPg, readReviewUpdates } from '../storage/dispatch-payloads.js';
@@ -4001,6 +4002,8 @@ export class BotPrWakeScanner {
           isClosing: () => this.closing,
           skipMissingStateRepos: graphqlRateLimitedRepos,
         }).catch(() => {});
+        // PR Steward (#47): drain a bounded batch of deferred repairs for projects whose default branch recovered.
+        await drainStewardPendingEvents(this.store, input => recordEvent(this.store, input)).catch(() => {});
       }
     })().finally(() => { this.active = undefined; });
     return this.active;

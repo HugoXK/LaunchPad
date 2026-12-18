@@ -1,6 +1,7 @@
 import { lockProjectConfigurationForRead, readPolicy } from '../projects/repo/configuration.js';
 import { readEffectiveManagerPrompt, type ManagerPrompt } from './settings.js';
 import { recordBotPrRequests } from '../review/repo.js';
+import { deferStewardEvent, shouldDeferStewardEvent } from '../review/steward.js';
 import { reopenWorktree } from '../projects/worktrees.js';
 import { dispatchLeaseMs, lockDispatchKeys, readDispatchEvent, validDispatchLease } from './repo.js';
 import { deliverDispatchHandoffs, enqueueDispatchHandoff, type DispatchHandoff, type DispatchHookAction } from './handoffs.js';
@@ -207,6 +208,11 @@ function optionOffered(store: Store, repositoryId: string, work: string, eventTy
  */
 export async function recordEvent(store: Store, input: EventInput, notifyAfterCommit = false): Promise<number> {
   const policy = await readPolicy(store, input.repositoryId);
+  // PR Steward (#47): automatic PR maintenance waits while the default branch is red and replays after it turns green.
+  if (await shouldDeferStewardEvent(store, input.repositoryId, input, policy)) {
+    await deferStewardEvent(store, input);
+    return 0;
+  }
   // An event that offers no allowed work is still kept when it continues a task of its object, read from PostgreSQL.
   const continues = !!input.merge && !offersWork(store, input, policy) && (await continuations(store, {
     repository_id: input.repositoryId,

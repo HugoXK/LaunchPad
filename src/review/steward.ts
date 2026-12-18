@@ -231,3 +231,85 @@ export async function deferStewardEvent(store: Store, input: EventInput, nowMs =
     ON CONFLICT (repository_id,event_key) DO NOTHING RETURNING event_key`;
   return !!row;
 }
+
+export interface StewardReleaseOptions {
+  policy?: Row | null;
+  nowMs?: number;
+  batch?: number;
+}
+
+/**
+ * Replays deferred automatic PR maintenance events once the default branch is no longer paused. Replays are claimed by
+ * deleting them from the queue in one transaction, so concurrent resume ticks never deliver the same event twice.
+ * Ordering is deterministic: priority DESC, deferred_at ASC, event_key ASC. A failed delivery is deferred again.
+ */
+export async function releaseStewardPendingEvents(
+  store: Store,
+  repositoryId: string,
+  deliver: (input: EventInput) => Promise<number>,
+  options: StewardReleaseOptions = {},
+): Promise<number> {
+  const state = await stewardPauseState(store, repositoryId, options.policy);
+  if (!state.enabled || state.paused) return 0;
+  const limit = Math.max(1, Math.min(STEWARD_RESUME_BATCH, Math.trunc(options.batch ?? STEWARD_RESUME_BATCH)));
+  const claimed = await store.pg.transaction(async sql => {
+    return await sql`DELETE FROM steward_pending_events p
+      USING (
+        SELECT event_key FROM steward_pending_events
+        WHERE repository_id=${repositoryId}
+        ORDER BY priority DESC, deferred_at ASC, event_key ASC
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      ) picked
+      WHERE p.repository_id=${repositoryId} AND p.event_key=picked.event_key
+      RETURNING p.event_key,p.priority,p.deferred_at,p.event`;
+  }) as Row[];
+  if (!claimed.length) return 0;
+  const ordered = [...claimed].sort((a, b) => {
+    const priority = Number(b.priority || 0) - Number(a.priority || 0);
+    if (priority) return priority;
+    const at = new Date(a.deferred_at).getTime() - new Date(b.deferred_at).getTime();
+    if (at) return at;
+    return String(a.event_key).localeCompare(String(b.event_key));
+  });
+  let released = 0;
+  let failure: unknown = null;
+  for (const row of ordered) {
+    let input: EventInput;
+    try {
+      input = typeof row.event === 'string' ? JSON.parse(row.event) : row.event;
+    } catch {
+      continue;
+    }
+    try {
+      await deliver(input);
+      released++;
+    } catch (error) {
+      failure ??= error;
+      await deferStewardEvent(store, input, options.nowMs ?? Date.now()).catch(() => {});
+    }
+  }
+  if (failure) throw failure;
+  return released;
+}
+
+/** Drains a batch of deferred steward events for every opted-in project whose default branch is currently healthy. */
+export async function drainStewardPendingEvents(
+  store: Store,
+  deliver: (input: EventInput) => Promise<number>,
+  options: StewardReleaseOptions = {},
+): Promise<number> {
+  const repos = await store.pg.sql`SELECT p.repository_id FROM policies p
+    JOIN steward_branch_health h ON h.repository_id=p.repository_id
+      AND h.branch=coalesce(nullif(trim(p.base_branch),''),'main')
+    WHERE p.enabled=1 AND p.steward_enabled=1 AND h.paused=0
+      AND EXISTS (SELECT 1 FROM steward_pending_events e WHERE e.repository_id=p.repository_id)
+    ORDER BY p.repository_id`;
+  let released = 0;
+  for (const row of repos) {
+    const repositoryId = String(row.repository_id);
+    const policy = await readPolicy(store, repositoryId);
+    released += await releaseStewardPendingEvents(store, repositoryId, deliver, { ...options, policy });
+  }
+  return released;
+}

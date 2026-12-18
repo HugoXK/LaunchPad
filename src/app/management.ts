@@ -429,7 +429,7 @@ export async function management(store: Store, user: Actor, method: string, url:
 /** Shared policy mutation used by console and management commands. */
 export async function updatePolicy(store:Store,user:Actor,id:string,body:Json):Promise<Json> {
   repository(store,user,id);
-      fields(body, ['model_id', 'capability_ceiling', 'review_enabled', 'development_enabled', 'actions_failures_enabled', 'enabled', 'base_branch',
+      fields(body, ['model_id', 'capability_ceiling', 'review_enabled', 'development_enabled', 'actions_failures_enabled', 'steward_enabled', 'enabled', 'base_branch',
         'review_issues','review_pull_requests','review_pr_updates','review_issue_updates','review_pr_discussion','review_language','review_learning_mode','task_concurrency','role_concurrency','command_timeout_seconds','delivery_gates',
         'review_label','development_label','developing_label','needs_human_label','auto_merge_policy','direct_branch_writes']);
       const labels = Object.fromEntries(['review_label', 'development_label', 'developing_label', 'needs_human_label']
@@ -442,7 +442,7 @@ export async function updatePolicy(store:Store,user:Actor,id:string,body:Json):P
       for (const key of ['review_issues', 'review_pull_requests', 'review_pr_updates', 'review_issue_updates', 'review_pr_discussion']) if (body[key] !== undefined && typeof body[key] !== 'boolean') fail(400, 'invalid_policy');
       if (body.review_language !== undefined && (typeof body.review_language !== 'string' || !['auto', 'zh', 'en'].includes(body.review_language))) fail(400, 'invalid_review_language');
       if (body.review_learning_mode !== undefined && (typeof body.review_learning_mode !== 'string' || !['confirm', 'direct'].includes(body.review_learning_mode))) fail(400, 'invalid_review_learning_mode');
-      for (const key of ['review_enabled', 'development_enabled', 'actions_failures_enabled', 'enabled']) if (body[key] !== undefined && typeof body[key] !== 'boolean') fail(400, 'invalid_policy');
+      for (const key of ['review_enabled', 'development_enabled', 'actions_failures_enabled', 'steward_enabled', 'enabled']) if (body[key] !== undefined && typeof body[key] !== 'boolean') fail(400, 'invalid_policy');
       const policy = await store.pg.transaction(async sql => {
       await lockProjectConfiguration(sql, id);
       if (await removalMark(sql, id)) return fail(409, 'repository_deleting');
@@ -466,6 +466,7 @@ export async function updatePolicy(store:Store,user:Actor,id:string,body:Json):P
         const keep = (key: string, value: string | number) => body[key] === undefined ? previous[key] : value;
         await writePolicy(store, sql, id, {
           ...(body.actions_failures_enabled === undefined ? {} : { actions_failures_enabled: Number(body.actions_failures_enabled) }),
+          ...(body.steward_enabled === undefined ? {} : { steward_enabled: Number(body.steward_enabled) }),
           model_id: model, enabled: keep('enabled', Number(body.enabled)),
           review_issues: keep('review_issues', Number(body.review_issues)),
           review_pull_requests: keep('review_pull_requests', Number(body.review_pull_requests)),

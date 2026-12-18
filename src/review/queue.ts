@@ -13,6 +13,7 @@ import { repositoryActor } from '../tasks/repo/reads.js';
 import { findActiveObjectDevelopment, recordEvent, recordFiltered, type CreateOption, type EventInput } from '../dispatch/store.js';
 import { eventFilters, labelDispatched, type EventFilters } from '../dispatch/settings.js';
 import { botPrWakeEvents, syncBotPullRequestState, type BotWakePreflight } from './bot-pr-wake.js';
+import { recordStewardDefaultBranchEvent, releaseStewardPendingEvents } from './steward.js';
 import { hasRepositoryActiveWork, linkedIssuePullRequestEvents, queryRepositoryActiveWork } from './pr-overlap.js';
 import { bodyMentionsBot, resolveMentionSpec, type ResolvedMentionSpec } from '../github/mentions.js';
 import { insertTask } from '../tasks/repo/tasks.js';
@@ -481,7 +482,7 @@ export async function queueWebhook(
   payload: Json,
   delivery: string,
   currentPullRequest?: Json,
-  processing?: { botWakePreflight?: BotWakePreflight; githubUrl?: string },
+  processing?: { botWakePreflight?: BotWakePreflight; githubUrl?: string; now?: number },
 ): Promise<number> {
   const policy = await readPolicy(store, repositoryId);
   if (policy?.enabled) {
@@ -518,6 +519,9 @@ export async function queueWebhook(
   if (event === 'issues' && !policy.actions_failures_enabled && await actionsReport(store, repositoryId, number))
     return filtered('actions_failures_disabled', '这是 Actions 失败提报的 Issue，项目关闭了 Actions 失败处理。');
   const record = (input: EventInput) => recordEvent(store, input);
+  // PR Steward (#47): track default-branch CI health and replay deferred automatic PR repairs after recovery.
+  const steward = await recordStewardDefaultBranchEvent(store, repositoryId, event, payload, { policy, nowMs: processing?.now });
+  if (steward && !steward.paused) await releaseStewardPendingEvents(store, repositoryId, record, { policy });
   const wakeInputs = await botPrWakeEvents(store, repositoryId, event, payload, delivery, processing?.botWakePreflight);
   let wakeCreated = 0;
   for (const w of wakeInputs) wakeCreated += await record(w);
