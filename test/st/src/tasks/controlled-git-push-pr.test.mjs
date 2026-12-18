@@ -169,6 +169,12 @@ test('Plan B1 end-to-end: native git commit without manual config, push_bot_bran
 
   // QA ran exactly ONCE inside push_bot_branch and was reused on submit_report
   assert.equal(qaCalls, 1, 'push-gate QA verdict should be reused without duplicate QA run');
+  // The Bot PR's internal review/QA pass is published as a green launchpad/code-review Check Run on the pushed commit.
+  const codeReviewRuns = fx.state.checkRuns.filter(r => r.name === 'launchpad/code-review' && r.head_sha === localCommittedSha);
+  assert.equal(codeReviewRuns.length, 1);
+  assert.equal(codeReviewRuns[0].status, 'completed');
+  assert.equal(codeReviewRuns[0].conclusion, 'success');
+  assert.match(codeReviewRuns[0].output.summary, /QA/);
 
   // Scoped github_write refused non-bot-PR routes cleanly
   assert.equal(scopedRefusals.length, 2);

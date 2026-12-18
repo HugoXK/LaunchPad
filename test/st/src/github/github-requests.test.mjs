@@ -15,7 +15,7 @@ const head = 'a'.repeat(40), base = 'b'.repeat(40), tree = 'c'.repeat(40);
 // One PR review with a GitHub App account, run to the end against a GitHub that records every request, and the credential
 // it carried: the App's JWT or the installation token. The project computer is a stand-in whose agent returns a review.
 async function reviewFixture(t) {
-  const requests = [], reviews = [], comments = [];
+  const requests = [], reviews = [], comments = [], checkRuns = [];
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const url = new URL(req.url, 'http://fixture'), path = decodeURIComponent(url.pathname), method = req.method;
@@ -23,8 +23,8 @@ async function reviewFixture(t) {
     const send = (value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
     const repo = '/repos/fixture/project-101', pull = /\/(?:pulls|issues)\/(\d+)/.exec(path)?.[1], n = pull || '7';
     if (path === '/app') return send({ id: 123, slug: 'fixture-app' });
-    if (path === repo + '/installation') return send({ id: 55, account: { id: 10 }, permissions: { contents: 'read', issues: 'write', pull_requests: 'write', metadata: 'read' } });
-    if (path === '/app/installations/55/access_tokens') return send({ token: 'ghs_fixture', expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: { contents: 'read', issues: 'write', pull_requests: 'write' } }, 201);
+    if (path === repo + '/installation') return send({ id: 55, account: { id: 10 }, permissions: { contents: 'read', issues: 'write', pull_requests: 'write', checks: 'write', metadata: 'read' } });
+    if (path === '/app/installations/55/access_tokens') return send({ token: 'ghs_fixture', expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: { contents: 'read', issues: 'write', pull_requests: 'write', checks: 'write' } }, 201);
     if (path === '/users/fixture-app[bot]') return send({ id: 999, login: 'fixture-app[bot]' });
     if (path === '/repositories/101') return send({ id: 101, owner: { id: 10 }, full_name: 'fixture/project-101', default_branch: 'main' });
     if (path === repo + '/pulls/' + n) return send({ id: 7000 + Number(n), number: Number(n), state: 'open', draft: false, title: 'Change', body: 'Please review.', user: { id: 800, login: 'contributor' },
@@ -39,6 +39,22 @@ async function reviewFixture(t) {
     if (path === repo + `/issues/${n}/comments`) { if (method === 'POST') { comments.push(JSON.parse(raw)); return send({ id: 2, user: { id: 999 }, html_url: 'https://github.invalid/c/2' }, 201); } return send([]); }
     if (path === repo + '/labels') return send([]);
     if (path === repo + `/issues/${n}/labels`) return send(method === 'POST' ? JSON.parse(raw).labels.map(name => ({ name })) : []);
+    if (/^\/repos\/fixture\/project-101\/commits\/[a-f0-9]{40}\/check-runs$/.test(path) && method === 'GET') {
+      const sha = path.split('/').at(-2), name = url.searchParams.get('check_name');
+      const runs = checkRuns.filter(r => r.head_sha === sha && (!name || r.name === name));
+      return send({ total_count: runs.length, check_runs: runs });
+    }
+    if (path === repo + '/check-runs' && method === 'POST') {
+      const run = { id: 900 + checkRuns.length, ...JSON.parse(raw) };
+      checkRuns.push(run);
+      return send(run, 201);
+    }
+    if (/^\/repos\/fixture\/project-101\/check-runs\/\d+$/.test(path) && method === 'PATCH') {
+      const run = checkRuns.find(r => String(r.id) === path.split('/').at(-1));
+      if (!run) return send({ message: 'Not Found' }, 404);
+      Object.assign(run, JSON.parse(raw));
+      return send(run);
+    }
     return send({ message: 'Not Found' }, 404);
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise(resolve => server.close(resolve)));
@@ -63,7 +79,7 @@ async function reviewFixture(t) {
   const a = await account(admin, { type: 'github_app', app_id: '123', private_key: privateKey, token: undefined }); await repository(admin, a.id, '101');
   const model = (await admin('/api/models', 'POST', { repository_id: '101', api_url: 'https://model.invalid/v1', api_key: 'fixture-model-key', model_name: 'fixture' })).value.model;
   await admin('/api/repositories/101/policy', 'PATCH', { review_enabled: true, model_id: model.id });
-  return { h, engine, requests, reviews, comments, computer: value => { state = value; }, run: async (number = 7) => {
+  return { h, engine, requests, reviews, comments, checkRuns, computer: value => { state = value; }, run: async (number = 7) => {
     const id = 'review-pr-' + number;
     await seed(h.store, "INSERT INTO tasks(id,repository_id,kind,status,summary,object_number,head_sha,input) VALUES(?,'101','task.request','queued',?,?,?,?)",
       id, 'Review PR #' + number, number, head, JSON.stringify({ generic: true, intent: 'review', target: { type: 'pr', number, ref: head }, request: 'Review PR #' + number }));
@@ -83,12 +99,21 @@ test('a PR review stays within its GitHub request budget, and a second one skips
   };
   let task = await f.run(7);
   assert.equal(task.status, 'succeeded', task.error_code); assert.equal(f.reviews.length, 1); assert.equal(f.comments.length, 1);
+  // A PR review updates the launchpad/code-review Check Run for its reviewed commit using the pre-scan summary.
+  assert.equal(f.checkRuns.length, 1);
+  assert.equal(f.checkRuns[0].name, 'launchpad/code-review');
+  assert.equal(f.checkRuns[0].head_sha, head);
+  assert.equal(f.checkRuns[0].conclusion, 'action_required');
+  assert.match(f.checkRuns[0].output.summary, /review_scan/);
   // Unified task.request separates the least-privilege read token from the scoped review write token (+1 token exchange, still <= 22 installation requests).
-  budget(f.requests, 26, 22);
+  budget(f.requests, 28, 22);
   // Unified task.request reads the PR once to prepare and once to publish (well within the legacy 7-read budget).
   assert.ok((tally(f.requests)['GET /repos/fixture/project-101/pulls/7'] || 0) <= 7);
   task = await f.run(8); assert.equal(task.status, 'succeeded', task.error_code);
-  budget(f.requests, 24, 21);
+  // A second review of the same head updates the same Check Run instead of stacking a duplicate.
+  assert.equal(f.checkRuns.length, 1);
+  assert.ok(f.requests.some(r => r.request === 'PATCH /repos/fixture/project-101/check-runs/900'));
+  budget(f.requests, 26, 21);
   assert.deepEqual(['GET /app', 'GET /users/fixture-app[bot]'].map(request => tally(f.requests)[request] || 0), [0, 0]);
 });
 
