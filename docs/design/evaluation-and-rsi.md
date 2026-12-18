@@ -169,6 +169,26 @@
 
 每次模型调用在 `eval_run_usage` 记一行（后端、token、时长、HTTP 状态、费用），使用与生产账本**相同的 per-million 成本公式**，但表完全独立：生产 `model_requests` 的写入方（`beginModelRequest`/`finishModelRequest`/网关）从不被评测代码路径调用，生产用量读取路径也从不读评测账本。未知的 usage 记 `null` 而非已知零，缓存输入超出输入总量视为未知，缺失缓存费率时不凭空计费。
 
+## 真实 PR Diff 回放评测（`src/eval/replay/`，S1a）
+
+`src/eval/replay/` 在现有评测任务银行与独立用量账本之上实现"历史 PR Diff 回放"：`types.ts` 定义契约与上限，`snapshot.ts` 负责 GitHub 抓取/归一化/截断/指纹与 (repository, PR, head SHA) 缓存，`redact.ts` 复用 `src/core/redaction.ts` 的 `registeredRedactor` 做脱敏，`prompt.ts` 组装只含 PR 元数据与脱敏 diff 的评审提示词，`targets.ts` 校验 `ai_review` 输出并桥接 `scoreEvalTask`，`storage.ts` 做只读投影与指标聚合，`run-service.ts` 编排创建/唯一启动/取消/报告/重启恢复，`api.ts` 仅对 `super_admin` 开放。
+
+### 存储（`db/migrations/control/0059_eval_pr_replay.sql`）
+
+- `eval_pr_snapshots`：唯一 `(repository_id, pr_number, head_sha)`，存脱敏后的 `files`/`omitted_files`/`truncated`/`stats`/`fingerprint`/`fetched_at`。
+- `eval_replay_runs`：运行状态、目标、切分、计数与时间戳。
+- `eval_replay_results`：单题结果，只存评分与 `observed`，**永不存 `expected`**。
+- `eval_replay_usage`：回放私有用量账本，与生产 `model_requests` 零关联。
+
+### 契约与隔离边界
+
+- **默认休眠**：平台设置 `eval.pr_replay` 默认关闭；关闭时所有 `/api/eval/replay-*` 在鉴权后返回 `409 eval_pr_replay_disabled`。没有任何定时器、事件、webhook 或任务钩子可创建或启动回放运行；唯一启动入口是超管 `POST /api/eval/replay-runs/:id/start`。
+- **单题隔离与指标分母**：`recall` 与 `false_block_rate` 只统计 `eligible && status='scored' && !truncated` 的题；`stale_pr`、`ineligible`、`no_contract` 记入覆盖率而非主分母。`test` 为主口径，同时给出 `train`/`validation`/`overall`。
+- **私有数据零泄漏**：期望检查只存在 `eval_tasks.expected`，运行/列表/报告/结果摘要均不返回 `expected` 或 `observed` 原文，只有 `GET /api/eval/replay-results/:id` 返回 `observed`；提示词只读取 PR 的合并前元数据和脱敏 diff，标签、归因证据、合并时间与 `expected` 永不进入提示词或快照。
+- **成本隔离**：模型调用走 `evalModelCompletion`，usage 写入 `eval_replay_usage`；回放路径不调用生产会计写入方，UT/ST 断言 `model_requests` 零新增。
+- **重启恢复**：`Store.open` 调用 `failInterruptedEvalReplayRuns`，把残留 `running` 行置为 `failed`（`eval_replay_run_interrupted`）。
+- **切片边界**：S1a 只落 `ai_review` 目标（`target` 列与 `REPLAY_TARGETS` 可扩展）；`security_scan`、`risk_classifier` 与半自动调度留到 S1b/后续切片。
+
 ## 技能变体注入评测与配对执行
 
 `src/roles/skill-candidate-evals.ts`（配对引擎）加上 `src/roles/skill-candidates.ts` 的流转扩展，构成演进计划第 3 步的配对评测阶段：把评测运行真正接到技能候选上——候选提案作为「技能变体」注入提示，与基线版本在同一题库上成对对照，为晋升门禁提供可复算的比较证据。

@@ -97,6 +97,17 @@
 
 报告与结果接口永不返回题目的期望答案（`expected`）；单题结果详情（`GET /api/eval/run-results/:id`）是唯一能读取模型原始产物（`observed`）的入口。
 
+## 真实 PR Diff 回放评测（实验性 · 默认关闭）
+
+评测任务银行里的历史结果题（`source` 为 `outcome` / `outcome_escape`）可以走"真实 PR Diff 回放"：平台按题目记录的历史 PR 编号与 head SHA 从 GitHub 抓取并缓存 diff 快照，脱敏后交给目标适配器评审，再用题目自带的确定性 `checks` 打分，衡量目标在真实历史故障与安全对照上的召回与误报。
+
+- **开关与权限**：平台设置 `eval.pr_replay` 默认关闭（超管在设置页或 `PATCH /api/settings` 开启）；关闭时所有回放接口返回 `409 eval_pr_replay_disabled`，非超管一律 `403`。本切片不提供控制台 UI，仅 API。
+- **两个显式步骤**：`POST /api/eval/replay-runs` 只创建 `pending` 运行（不调用模型）；`POST /api/eval/replay-runs/:id/start` 是唯一启动入口，在请求内同步串行执行全部题目；`POST /api/eval/replay-runs/:id/cancel` 取消排队或运行中的运行。不接任何定时或事件自动触发。
+- **抓取与快照**：使用控制面 GitHub 客户端按分页读取 PR 文件，校验实时 `head.sha` 与题目记录的 `head_sha`。不一致记为 `stale_pr` 跳过；权限/缺字段记为 `ineligible`；超出文件数、单文件或总字节上限时截断并记录 `omitted_files`，截断题不计入主指标分母。快照与提示词在落库/发送前统一脱敏，绝不包含 `expected`、历史结论或归因证据。
+- **目标与评分**：S1a 只支持 `ai_review` 目标，输出 `{verdict: must_fix|clean, findings[]}`；`outcome_escape`（fault）期望 `must_fix`，`outcome`（safe）期望 `clean`，用现有确定性检查器（如 `json_path_equals`）评分。后续切片再接入 `security_scan` 与 `risk_classifier`。
+- **报告与指标**：`GET /api/eval/replay-runs/:id/report` 按 `train/validation/test`（主口径为 `test`）给出 `recall`（fault 命中 `must_fix` ÷ eligible fault）、`false_block_rate`（safe 命中 `must_fix` ÷ eligible safe）及覆盖率、截断率、失败率；usage 汇总 token、费用、耗时 P50/P95、未计价请求数与失败率，全部沿用独立账本，不写入生产 `model_requests`。列表、运行摘要和报告永不返回 `expected` 或 `observed` 原文；`GET /api/eval/replay-results/:id` 是唯一返回单题 `observed` 的入口。
+- **状态与恢复**：运行状态为 `pending → running → completed / failed / cancelled`；单题失败不拖垮整次运行；服务重启时残留的 `running` 运行会被标为 `failed`（`eval_replay_run_interrupted`）。
+
 ## 注意
 
 - 题目面向平台的角色行为，不是仓库里的单元测试。

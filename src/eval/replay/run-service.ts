@@ -371,7 +371,7 @@ export async function startReplayRun(
   } catch (error) {
     const detail = error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 300) : String(error);
     await markReplayRunFailed(store, id, 'eval_replay_run_error: ' + detail);
-    return getReplayRun(store, id);
+    return await getReplayRun(store, id);
   } finally {
     activeControllers.delete(id);
   }
