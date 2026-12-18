@@ -222,11 +222,12 @@ export function assertOwnedDraft(
   repositoryId: string,
   dashboard: OverviewDashboardKind,
   principalId: string,
+  allowCancelled = false,
 ): OverviewDashboardDraft {
   if (!draft || draft.repository_id !== repositoryId || draft.dashboard !== dashboard || draft.principal_id !== principalId) {
     return fail(404, 'overview_dashboard_draft_not_found');
   }
-  if (draft.state === 'cancelled') return fail(409, 'overview_dashboard_draft_cancelled');
+  if (draft.state === 'cancelled' && !allowCancelled) return fail(409, 'overview_dashboard_draft_cancelled');
   if (draft.state === 'applied') return fail(409, 'overview_dashboard_draft_applied');
   if (Date.parse(draft.updated_at) + OVERVIEW_DASHBOARD_DRAFT_TTL_MS < Date.now()) {
     return fail(409, 'overview_dashboard_draft_expired');

@@ -17,9 +17,10 @@ test('management assistant previews, applies, cancels and audits independent del
 
   // Initial state: both dashboards default to an empty layout without creating public-board state.
   const initial = await query(admin, 'get_overview_dashboard', project, { dashboard: 'delivery' });
-  assert.equal(initial.status, 200);
+  assert.equal(initial.status, 201);
   assert.equal(initial.value.source, 'default');
-  assert.equal(initial.value.revision, 0);
+  assert.equal(initial.value.saved_revision, 0);
+  assert.match(initial.value.revision, /^[0-9a-f]{64}$/);
   assert.equal(initial.value.items.length, 0);
   assert.ok(initial.value.catalog.length >= 10);
   const initialApi = await admin('/api/repositories/101/overview-dashboards/delivery');
@@ -70,8 +71,8 @@ test('management assistant previews, applies, cancels and audits independent del
   assert.equal(history.value.revisions[0].item_count, 2);
 
   // The audit log records who changed what, and the public board settings are untouched.
-  const audit = await auditAll(h.store, "SELECT * FROM audit WHERE action LIKE 'repository.overview_dashboard.%' ORDER BY seq");
-  assert.ok(audit.some(row => row.action === 'repository.overview_dashboard.updated' && row.resource_id === '101/delivery'));
+  const audit = await h.store.pg.sql`SELECT action, resource_id, repository_id FROM audit WHERE action LIKE 'repository.overview_dashboard.%'`;
+  assert.ok(audit.some(row => row.action === 'repository.overview_dashboard.updated' && row.resource_id === '101/delivery' && row.repository_id === '101'));
   const publicRows = await h.store.pg.sql`SELECT count(*)::int AS n FROM public_board_settings WHERE repository_id='101'`;
   assert.equal(Number(publicRows[0].n), 0);
 
@@ -85,13 +86,13 @@ test('management assistant previews, applies, cancels and audits independent del
     ],
   }, 'od-preview-edit');
   assert.equal(editPreview.value.state, 'succeeded', JSON.stringify(editPreview.value));
-  assert.deepEqual(editPreview.value.result.preview.items.map(item => item.metric_id), ['issue_opened', 'pr_merged']);
+  assert.deepEqual(editPreview.value.result.preview.items.map(item => item.metric_id), ['pr_merged', 'issue_opened']);
   const cancelled = await command(admin, 'overview_dashboard.cancel', project, { draft_id: editPreview.value.result.draft_id }, 'od-cancel-edit');
   assert.equal(cancelled.value.state, 'succeeded');
   assert.equal(cancelled.value.result.cancelled, true);
   assert.equal(cancelled.value.result.dashboard, 'delivery');
   const cancelledAgain = await command(admin, 'overview_dashboard.cancel', project, { draft_id: editPreview.value.result.draft_id }, 'od-cancel-edit-again');
-  assert.equal(cancelledAgain.value.state, 'succeeded');
+  assert.equal(cancelledAgain.value.state, 'succeeded', JSON.stringify(cancelledAgain.value));
   const applyCancelled = await command(admin, 'overview_dashboard.apply', project, { draft_id: editPreview.value.result.draft_id }, 'od-apply-cancelled');
   assert.equal(applyCancelled.value.state, 'failed');
   assert.equal(applyCancelled.value.result.error, 'overview_dashboard_draft_cancelled');

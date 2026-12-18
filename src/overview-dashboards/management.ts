@@ -183,7 +183,7 @@ export async function executeOverviewDashboardManagementCommand(
   if (operation === 'overview_dashboard.cancel') {
     if (typeof args.draft_id !== 'string' || !args.draft_id) return fail(400, 'invalid_management_arguments', 'draft_id');
     const draft = await readOverviewDashboardDraft(store, args.draft_id);
-    const owned = assertOwnedDraft(draft, projectId, draft?.dashboard as OverviewDashboardKind, actor.principal_id);
+    const owned = assertOwnedDraft(draft, projectId, draft?.dashboard as OverviewDashboardKind, actor.principal_id, true);
     const cancelled = await cancelOverviewDashboardDraft(store, projectId, owned.dashboard, owned.id, actor.principal_id);
     store.audit(actor.principal_id, 'repository.overview_dashboard.draft_cancelled', `${projectId}/${owned.dashboard}/${owned.id}`, projectId);
     return {
