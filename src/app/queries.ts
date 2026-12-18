@@ -25,6 +25,7 @@ import { rejectedArchiveState } from './delivery-audit.js';
 import { listBrowserEvidence } from '../browser/evidence.js';
 import { attachExternalLinks, externalLinkFacts } from '../tasks/external-links.js';
 import { taskRoleTrace } from '../roles/flow.js';
+import { readTaskProgress } from '../tasks/progress.js';
 import { taskEventSubscriptionsDetail } from '../tasks/event-subscriptions.js';
 import {
   faultDetails,
@@ -195,6 +196,12 @@ export async function queries(store: Store, user: Actor, url: URL): Promise<Json
   const runs = await runsApi(store, user, url);
   if (runs !== undefined) return runs;
   const visibleTask = async (id: string) => (await sql`SELECT t.id FROM tasks t WHERE t.id = ${id} AND ${visible('t.repository_id')}`)[0];
+  const progress = /^\/api\/tasks\/([^/]+)\/progress$/.exec(path);
+  if (progress) {
+    const row = await visibleTask(progress[1]!);
+    if (!row) fail(404, 'task_not_found');
+    return await readTaskProgress(store, String(row!.id), { now: Date.now() }) as any;
+  }
   const relations=/^\/api\/tasks\/([^/]+)\/relations$/.exec(path);
   if(relations){const task=await visibleTask(relations[1]!);if(!task)fail(404,'task_not_found');const offset=Number(url.searchParams.get('offset')??0);if(!Number.isSafeInteger(offset)||offset<0)fail(400,'invalid_pagination');return await taskRelations(store,task!.id,offset);}
   const trace=/^\/api\/tasks\/([^/]+)\/(events|runs|source|lineage)$/.exec(path);

@@ -487,6 +487,34 @@ button.danger{background:#a02b31;border-color:#a02b31;color:#fff}
 .task-next{flex-shrink:0;display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 12px;padding:9px 16px;border-bottom:1px solid #d7e3f3;background:#f4f8fd;min-width:0}
 .task-next h3{margin:0;font-size:var(--font-size-label);color:#2c5791;flex-shrink:0}.task-next .task-next-text{flex:1 1 260px;min-width:0;margin:0;font-size:var(--font-size-2);line-height:1.6;color:var(--color-text);overflow-wrap:anywhere}
 @media(max-width:860px){.task-next{padding:8px 12px}}
+/* Read-only process progress (#49 S1): five stages, the current action, proposed/changed files and local verification. */
+.task-progress{display:grid;gap:8px;min-width:0;margin-top:10px;padding:10px 12px;border:1px solid #d7e3f3;border-radius:6px;background:#f8fbff}
+.task-progress[hidden]{display:none}
+.task-progress-head{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;min-width:0}
+.task-progress-title{margin:0;font-size:var(--font-size-label);color:#2c5791}
+.task-progress-meta{display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap;min-width:0;font-size:var(--font-size-1)}
+.task-progress-stages{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;min-width:0}
+.task-progress-stage{display:grid;gap:2px;min-width:0;padding:5px 6px;border-radius:5px;border:1px solid #e1eaf3;background:#fff}
+.task-progress-stage-label{font-size:var(--font-size-1);font-weight:600;line-height:1.35;overflow-wrap:anywhere}
+.task-progress-stage-state{font-size:11px;color:var(--color-text-muted)}
+.task-progress-stage-done{border-color:#bfe3cd;background:#f2fbf5}.task-progress-stage-done .task-progress-stage-state{color:#1f7a43}
+.task-progress-stage-active{border-color:#9dc3ee;background:#eef6ff}.task-progress-stage-active .task-progress-stage-state{color:#1f5ba8}
+.task-progress-stage-skipped{opacity:.72;border-style:dashed}
+.task-progress-stage-current{box-shadow:0 0 0 1px #2c5791 inset}
+.task-progress-action{margin:0;font-size:var(--font-size-label);line-height:1.55;overflow-wrap:anywhere;min-width:0}
+.task-progress-key{color:#2c5791;font-size:var(--font-size-1);margin-right:4px;white-space:nowrap}
+.task-progress-files,.task-progress-verification{display:grid;gap:4px;min-width:0;font-size:var(--font-size-label)}
+.task-progress-file-row{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;min-width:0}
+.task-progress-file-row>.muted{font-size:var(--font-size-1)}
+.task-progress-file-list{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%}
+.task-progress-file-list li{min-width:0;max-width:100%}
+.task-progress-file-list code{display:inline-block;max-width:100%;box-sizing:border-box;padding:1px 5px;border-radius:4px;background:#eef3f8;font-size:var(--font-size-1);overflow-wrap:anywhere;word-break:break-word}
+.task-progress-verify-list{list-style:none;margin:0;padding:0;display:grid;gap:3px;min-width:0}
+.task-progress-verify-list li{display:flex;align-items:baseline;gap:4px 6px;flex-wrap:wrap;min-width:0}
+.task-progress-verify-list code{min-width:0;max-width:100%;font-size:var(--font-size-1);overflow-wrap:anywhere;word-break:break-word;background:#eef3f8;border-radius:4px;padding:1px 5px;box-sizing:border-box}
+.task-progress p{margin:0}
+@media(max-width:640px){.task-progress{padding:8px 9px}.task-progress-stages{grid-template-columns:repeat(2,minmax(0,1fr))}.task-progress-stage:last-child{grid-column:1/-1}}
+
 .task-facts{display:grid;gap:0}.task-facts>h3{margin-bottom:4px}
 .task-fact{padding:9px 0;border-top:1px solid #edf1f4;min-width:0}.task-fact:first-of-type{border-top:0;padding-top:4px}
 .task-fact-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.task-fact-head h4{margin:0;font-size:var(--font-size-label);color:var(--color-text)}

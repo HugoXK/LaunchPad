@@ -182,7 +182,7 @@ async function startTaskDetailSession(id, routeRequest = null) {
   $('task-next-text').textContent = '';
   $('task-fault-box').hidden = true;
   $('task-fault-box').replaceChildren();
-  for (const part of ['timeline', 'role-runs-list', 'task-side', 'task-badges', 'task-actions', 'task-goal-box', 'task-external-bar', 'task-flow-bar', 'task-browser-evidence']) {
+  for (const part of ['timeline', 'role-runs-list', 'task-side', 'task-badges', 'task-actions', 'task-goal-box', 'task-progress', 'task-external-bar', 'task-flow-bar', 'task-browser-evidence']) {
     $(part)?.replaceChildren();
   }
   $('role-runs-list').hidden = true;
@@ -197,6 +197,7 @@ async function startTaskDetailSession(id, routeRequest = null) {
   taskPollError = '';
   notice('task-error');
   $('timeline-live').hidden = true;
+  $('task-progress').hidden = true;
   if (typeof scrollTo === 'function') scrollTo(0, 0);
   if (routeRequest !== null && typeof renderVersion !== 'undefined' && routeRequest !== renderVersion) return;
   await refreshTask();
@@ -303,10 +304,11 @@ async function refreshTask() {
   const current = () => openTaskId === id && taskView.open && request === taskReadVersion;
   try {
     const after = logState?.page && logState.logs.at(-1)?.sequence;
-    const [detail, logResult, roleView] = await Promise.all([
+    const [detail, logResult, roleView, progress] = await Promise.all([
       api('/api/tasks/' + encodeURIComponent(id)),
       api('/api/tasks/' + encodeURIComponent(id) + '/logs' + (after ? '?after=' + after : '')).catch(error => ({ error })),
       taskRoleView(id),
+      api('/api/tasks/' + encodeURIComponent(id) + '/progress').catch(() => null),
     ]);
     const environment = detail?.task?.repository_id ? await api('/api/environments/' + detail.task.repository_id).catch(() => null) : null;
     const roles = roleRecords(roleView), purposes = await rolePurposes(id, roles);
@@ -323,6 +325,7 @@ async function refreshTask() {
     renderTaskHeader(detail.task, detail);
     renderTaskNext(detail.task, roles, purposes);
     renderTaskSummaryBody(detail.task, detail);
+    if (typeof renderTaskProgress === 'function') renderTaskProgress(progress);
 
     if (logResult.error && pollAfterError(logResult.error).terminal) throw logResult.error;
     if (logResult.error) logState.error = readErrorText(logResult.error);
@@ -348,7 +351,7 @@ async function refreshTask() {
     if (poll.terminal) {
       resetTaskRendering();
       taskLogState = { id, logs: [], page: null, error: '', olderPending: false, roleRuns: [] };
-      for (const part of ['timeline', 'role-runs-list', 'task-side', 'task-badges', 'task-actions', 'task-log-controls', 'task-goal-box', 'task-external-bar', 'task-flow-bar', 'task-fault-box', 'task-browser-evidence']) {
+      for (const part of ['timeline', 'role-runs-list', 'task-side', 'task-badges', 'task-actions', 'task-log-controls', 'task-goal-box', 'task-progress', 'task-external-bar', 'task-flow-bar', 'task-fault-box', 'task-browser-evidence']) {
         $(part)?.replaceChildren();
       }
       $('task-next').hidden = $('timeline-command').hidden = $('timeline-live').hidden = $('task-fault-box').hidden = true;

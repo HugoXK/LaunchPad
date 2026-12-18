@@ -4,6 +4,92 @@ function renderTaskNext(task, roles, purposes) {
   if (line.textContent !== text) line.textContent = text;
   $('task-next').hidden = false;
 }
+// Read-only process progress (#49 S1): stages, the latest readable action, the files the task proposes/changed and the
+// latest local verification commands. The server sends only whitelisted, redacted fields; the panel never reads raw
+// model output or secrets.
+const progressStageStateLabels = { done: '已完成', active: '进行中', pending: '未开始', skipped: '已跳过' };
+const progressVerifyLabels = { passed: ['通过', 'success'], failed: ['失败', 'danger'], running: ['运行中', 'info'] };
+function renderTaskProgress(progress) {
+  const host = $('task-progress');
+  if (!host) return;
+  host.replaceChildren();
+  if (!progress || !Array.isArray(progress.stages)) { host.hidden = true; return; }
+  host.hidden = false;
+
+  const head = element('div', '', 'task-progress-head');
+  head.append(element('h3', '过程进度', 'task-progress-title'));
+  const meta = element('div', '', 'task-progress-meta');
+  if (progress.stage?.label) meta.append(badge('当前阶段：' + progress.stage.label, 'info'));
+  if (typeof progress.elapsed_ms === 'number') meta.append(element('span', '已耗时 ' + formatDurationMs(progress.elapsed_ms), 'muted'));
+  if (progress.running) meta.append(badge('运行中', 'info'));
+  head.append(meta);
+
+  const stages = element('ol', '', 'task-progress-stages');
+  for (const stage of progress.stages) {
+    const state = progressStageStateLabels[stage.state] ? stage.state : 'pending';
+    const item = element('li', '', 'task-progress-stage task-progress-stage-' + state + (progress.stage?.key === stage.key ? ' task-progress-stage-current' : ''));
+    item.dataset.stage = stage.key;
+    item.dataset.state = state;
+    const label = element('span', stage.label, 'task-progress-stage-label');
+    const stateText = element('span', progressStageStateLabels[state], 'task-progress-stage-state');
+    item.append(label, stateText);
+    stages.append(item);
+  }
+  host.append(head, stages);
+
+  if (progress.current_action) {
+    const action = element('p', '', 'task-progress-action');
+    action.dataset.testid = 'task-progress-action';
+    action.append(element('strong', '当前动作：', 'task-progress-key'), element('span', progress.current_action.text || '—'));
+    host.append(action);
+  }
+
+  const files = progress.files || { proposed: [], changed: [] };
+  const fileBox = element('div', '', 'task-progress-files');
+  fileBox.dataset.testid = 'task-progress-files';
+  const fileList = (title, items, state) => {
+    const row = element('div', 'task-progress-file-row');
+    row.append(element('span', title, 'task-progress-key'));
+    if (!items.length) { row.append(element('span', '尚无记录', 'muted')); return row; }
+    const list = element('ul', '', 'task-progress-file-list');
+    for (const path of items) {
+      const item = element('li', '');
+      item.dataset.fileState = state;
+      item.append(element('code', path));
+      list.append(item);
+    }
+    row.append(list);
+    return row;
+  };
+  fileBox.append(fileList('拟改文件', files.proposed || [], 'proposed'), fileList('已改文件', files.changed || [], 'changed'));
+  host.append(fileBox);
+
+  const verification = progress.verification || { total: 0, passed: 0, failed: 0, running: 0, latest: [] };
+  const verifyBox = element('div', '', 'task-progress-verification');
+  verifyBox.dataset.testid = 'task-progress-verification';
+  const verifyHead = element('div', '', 'task-progress-file-row');
+  verifyHead.append(element('span', '最近验证', 'task-progress-key'), element('span', progressElapsedSummary(verification), 'muted'));
+  verifyBox.append(verifyHead);
+  if (verification.latest?.length) {
+    const list = element('ul', '', 'task-progress-verify-list');
+    for (const item of verification.latest) {
+      const [label, tone] = progressVerifyLabels[item.state] || [item.state || '已执行', ''];
+      const row = element('li', '');
+      row.append(badge(label, tone), element('code', item.command || '—'));
+      if (item.state !== 'running' && item.exit_code !== null && item.exit_code !== undefined) row.append(element('span', '退出码 ' + item.exit_code, 'muted'));
+      list.append(row);
+    }
+    verifyBox.append(list);
+  } else verifyBox.append(element('p', '尚无本地验证命令记录。', 'muted'));
+  host.append(verifyBox);
+}
+function progressElapsedSummary(v) {
+  const parts = [];
+  if (v.passed) parts.push(`通过 ${v.passed}`);
+  if (v.failed) parts.push(`失败 ${v.failed}`);
+  if (v.running) parts.push(`运行中 ${v.running}`);
+  return v.total ? `共 ${v.total} 条${parts.length ? ' · ' + parts.join(' · ') : ''}` : '暂无';
+}
 const evidenceSource = source => source === 'policy_validation' ? '历史策略校验' : /^task_history:\d+$/.test(source) ? '任务记录 #' + source.slice(13) : source;
 // Goal, candidate, evidence, acceptance and publication, each read from the task's own record. A part that has not
 // happened yet says what produces it, so the card never looks like a plan the page made up.
