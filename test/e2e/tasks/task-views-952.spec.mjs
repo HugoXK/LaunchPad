@@ -61,8 +61,8 @@ async function build952Fixture() {
   });
 
   // A settled development-progress row so the read-only progress panel can show a planned file path (#49 S1).
-  await seed(h.store, `INSERT INTO issue_development_progress(task_id,repository_id,number,language,milestones,pending,final,created_at,updated_at)
-    VALUES('t-952','101',952,'zh',?,0,1,'2026-11-16T08:00:00Z','2026-11-16T08:01:00Z')`, JSON.stringify({ plan: { at: '2026-11-16T08:01:00Z', conclusion: 'plan', changes: ['static/views/timeline.js'] } }));
+  await h.store.pg.sql`INSERT INTO issue_development_progress(task_id,repository_id,number,language,milestones,pending,final,created_at,updated_at)
+    VALUES('t-952','101',952,'zh',${JSON.stringify({ plan: { at: '2026-11-16T08:01:00Z', conclusion: 'plan', changes: ['static/views/timeline.js'] } })}::text,0,1,'2026-11-16T08:00:00Z','2026-11-16T08:01:00Z')`;
   await seed(h.store, "INSERT OR REPLACE INTO board_objects(repository_id,object_type,object_number,title,github_state,draft,last_seen) VALUES('101','issue',952,'项目角色队列视图与极简任务详情页','open',0,'2026-11-16T08:00:00Z')");
   await seed(h.store, "INSERT OR REPLACE INTO board_objects(repository_id,object_type,object_number,title,github_state,draft,last_seen) VALUES('101','pr',958,'feat(console): role queue view and two-level task detail','open',0,'2026-11-16T08:11:00Z')");
   await h.hook(a.path, a.secret, 'e2e-chk-10', { repository: { id: 101 }, check_run: { id: 10, name: 'unit', head_sha: sha, status: 'completed', conclusion: 'success', html_url: 'https://github.com/fixture/project-101/runs/10' } }, { 'X-GitHub-Event': 'check_run' });
@@ -237,7 +237,9 @@ test('role view, task flow list view, and #/tasks/:id two-level collapsible deta
     await expect(progress).toBeVisible();
     await expect(progress).toContainText('过程进度');
     await expect(progress.locator('[data-stage="code"]')).toHaveAttribute('data-state', 'done');
-    await expect(progress.locator('[data-stage="verify"]')).toHaveAttribute('data-state', 'active');
+    await expect(progress.locator('[data-stage="verify"]')).toHaveAttribute('data-state', 'done');
+    // The fixture task already carries a PR result, so delivery is the active stage while the task runs.
+    await expect(progress.locator('[data-stage="publish"]')).toHaveAttribute('data-state', 'active');
     await expect(progress.locator('[data-testid="task-progress-action"]')).toContainText('npm run check');
     await expect(progress.locator('[data-testid="task-progress-files"]')).toContainText('static/views/timeline.js');
     await expect(progress.locator('[data-testid="task-progress-files"]')).toContainText('static/workspace.js');
