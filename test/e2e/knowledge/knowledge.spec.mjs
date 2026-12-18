@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { harness, setup, account, repository } from '../../fixtures/helpers.mjs';
 import { managerFixture } from '../../fixtures/project-manager-fixture.mjs';
 import { switchConsoleProject } from '../helpers/console-scope-picker.mjs';
+import { processReviewLearningEvent } from '../../../dist/review/learnings.js';
 
 async function fixture(page) {
   const cleanup=[],f=await managerFixture({after:fn=>cleanup.push(fn)}),h=await harness(undefined,f.manager),{admin,password}=await setup(h),a=await account(admin);
@@ -454,6 +455,46 @@ test('a moved file keeps the old path in its history and that version stays rest
     const mobile = await measure();
     expect(mobile.hit).toBe(true); expect(mobile.top).toBeGreaterThanOrEqual(0); expect(mobile.bottom).toBeLessThanOrEqual(844);
     expect(mobile.scrollWidth).toBeLessThanOrEqual(mobile.innerWidth);
+    expect(f.errors).toEqual([]);
+  } finally { await f.close(); }
+});
+
+test('review learnings tab confirms, edits and switches back to knowledge files', async ({ page }) => {
+  test.setTimeout(60000);
+  const f = await fixture(page);
+  try {
+    await page.clock.install();
+    await f.h.store.pg.sql`INSERT INTO github_repository_collaborators(installation_ref, repository_id, github_user_id, login, role)
+      VALUES ('i', '101', '5', 'alice', 'write')`;
+    const created = await processReviewLearningEvent(f.h.store, '101', 'pull_request_review_comment', {
+      action: 'created',
+      pull_request: { number: 7, state: 'open', html_url: 'https://github.com/fixture/project-101/pull/7', head: { repo: { id: 101 } }, base: { repo: { id: 101 } } },
+      sender: { type: 'User', id: 5, login: 'alice' },
+      comment: { id: 700, body: '记住：test/fixtures/ 下刻意保留的旧数据以后不用报。', html_url: 'https://github.com/fixture/project-101/pull/7#discussion_r700', path: 'test/fixtures/legacy.json' },
+    }, undefined, { enabled: true, review_learning_mode: 'confirm' });
+    expect(created.status).toBe('pending');
+    await f.login();
+    await page.goto(f.h.admin + '/#/projects/101/knowledge?tab=learnings');
+    await expect(page.locator('.knowledge-learnings')).toBeVisible();
+    await expect(page.getByRole('heading', { name: '检视偏好（Learnings）', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: '来源 PR #7', exact: true })).toHaveAttribute('href', 'https://github.com/fixture/project-101/pull/7');
+    const card = page.locator('.learning-card').filter({ hasText: 'test/fixtures/ 下刻意保留的旧数据以后不用报' });
+    await expect(card).toContainText('待确认');
+    const confirmResponse = page.waitForResponse(response => response.url().endsWith('/api/repositories/101/review-learnings/' + created.id) && response.request().method() === 'PATCH');
+    await card.getByRole('button', { name: '确认生效', exact: true }).click();
+    expect((await confirmResponse).status()).toBe(200);
+    await expect(card).toContainText('生效中');
+    await card.getByRole('button', { name: '编辑', exact: true }).click();
+    await page.getByLabel('规则摘要', { exact: true }).fill('test/fixtures/ 的旧数据刻意保留，不用报');
+    await page.getByLabel('适用路径范围（每行一个；留空表示全仓库）', { exact: true }).fill('test/fixtures/');
+    const editResponse = page.waitForResponse(response => response.url().endsWith('/api/repositories/101/review-learnings/' + created.id) && response.request().method() === 'PATCH');
+    await page.getByRole('button', { name: '保存检视偏好', exact: true }).click();
+    expect((await editResponse).status()).toBe(200);
+    await expect(page.locator('.learning-card')).toContainText('test/fixtures/ 的旧数据刻意保留，不用报');
+    await expect(page.locator('.learning-card')).toContainText('适用范围：test/fixtures/');
+    await page.locator('.project-subtabs').getByRole('link', { name: '知识文件', exact: true }).click();
+    await expect(page).toHaveURL(/\/projects\/101\/knowledge$/);
+    await expect(page.locator('.knowledge-workspace')).toBeVisible();
     expect(f.errors).toEqual([]);
   } finally { await f.close(); }
 });
