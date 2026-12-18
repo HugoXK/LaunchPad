@@ -300,8 +300,9 @@ export interface BlobScanResult {
 /**
  * Streams a Git blob through `git cat-file blob` in bounded chunks so large blobs never spike control-plane memory.
  * Maintains an overlap tail of `max(needle.length) - 1` bytes across chunks so secrets straddling chunk boundaries are
- * always detected. Text heuristics (private keys and conflict markers) stay bounded to `maxTextBytes`, while large
- * non-binary blobs still stream-scan for private key headers.
+ * always detected. Private-key headers, credential-shape patterns and conflict markers are also detected across chunks
+ * for every blob (binary and larger-than-`maxTextBytes` included); `maxTextBytes` only bounds the optional full-text
+ * collection used for the exact text heuristics.
  */
 export async function scanBlobStreaming(
   cwd: string,
@@ -337,11 +338,34 @@ export async function scanBlobStreaming(
     let tail = Buffer.alloc(0);
     let prefixChecked = 0;
     let isBinary = false;
-    const collectText = size <= options.maxTextBytes && (options.checkPrivateKey || options.checkConflictMarkers || (options.patterns?.length ?? 0) > 0);
+    const patterns = options.patterns ?? [];
+    const collectText = size <= options.maxTextBytes && (options.checkPrivateKey || options.checkConflictMarkers || patterns.length > 0);
     const textChunks: Buffer[] = [];
     let collectedBytes = 0;
-    let textTail = '';
-    let largePrivateKeyHit = false;
+    const patternHits = new Set<string>();
+    let patternTail = '';
+    let keyTail = '';
+    let streamPrivateKeyHit = false;
+    let conflictStart = false;
+    let conflictSeparator = false;
+    let linePrefix = '';
+    const inspectLine = (line: string) => {
+      const normalized = line.endsWith('\r') ? line.slice(0, -1) : line;
+      if (normalized.startsWith('<<<<<<< ') || normalized.startsWith('>>>>>>> ')) conflictStart = true;
+      if (normalized === '=======') conflictSeparator = true;
+    };
+    const feedConflictLines = (textChunk: string) => {
+      let start = 0;
+      for (let index = 0; index < textChunk.length; index++) {
+        if (textChunk.charCodeAt(index) !== 10) continue;
+        inspectLine(linePrefix + textChunk.slice(start, index));
+        linePrefix = '';
+        start = index + 1;
+      }
+      if (start < textChunk.length && linePrefix.length < 256) {
+        linePrefix += textChunk.slice(start, start + (256 - linePrefix.length));
+      }
+    };
 
     child.stdout.on('data', (chunk: Buffer) => {
       if (secretHit) return;
@@ -364,15 +388,25 @@ export async function scanBlobStreaming(
           tail = Buffer.from(win.subarray(Math.max(0, win.length - overlap)));
         }
       }
+      const textChunk = (options.checkPrivateKey || options.checkConflictMarkers || patterns.length > 0) ? chunk.toString('latin1') : '';
+      if (options.checkPrivateKey && !streamPrivateKeyHit) {
+        const keyWin = keyTail + textChunk;
+        if (STREAM_PRIVATE_KEY_PATTERN.test(keyWin)) streamPrivateKeyHit = true;
+        keyTail = keyWin.slice(-128);
+      }
+      if (patterns.length) {
+        const win = patternTail + textChunk;
+        for (const item of patterns) {
+          if (!patternHits.has(item.name) && item.pattern.test(win)) patternHits.add(item.name);
+        }
+        patternTail = win.slice(-4096);
+      }
+      if (options.checkConflictMarkers) feedConflictLines(textChunk);
       if (collectText && !isBinary) {
         if (collectedBytes + chunk.length <= options.maxTextBytes) {
           textChunks.push(chunk);
           collectedBytes += chunk.length;
         }
-      } else if (!collectText && !isBinary && options.checkPrivateKey && !largePrivateKeyHit) {
-        const textWin = textTail + chunk.toString('utf8');
-        if (STREAM_PRIVATE_KEY_PATTERN.test(textWin)) largePrivateKeyHit = true;
-        textTail = textWin.slice(-64);
       }
     });
     child.stderr.on('data', (chunk: Buffer) => {
@@ -388,19 +422,21 @@ export async function scanBlobStreaming(
         reject(new Error(`git cat-file blob ${sha} failed: ${stderr.trim() || 'exit ' + code}`));
         return;
       }
-      if (isBinary) {
-        resolve({ secretHit: false, privateKeyHit: false, conflictMarkerHit: false, patternHits: [] });
-        return;
+      if (options.checkConflictMarkers && linePrefix) inspectLine(linePrefix);
+      const streamConflictHit = options.checkConflictMarkers && conflictStart && conflictSeparator;
+      const text = collectText && !isBinary ? Buffer.concat(textChunks).toString('utf8') : '';
+      const fullPrivateKeyHit = Boolean(options.checkPrivateKey && text) ? STREAM_PRIVATE_KEY_PATTERN.test(text) : false;
+      const fullConflictHit = Boolean(options.checkConflictMarkers && text)
+        && /^(?:<<<<<<< |>>>>>>> )/m.test(text) && /^=======\r?$/m.test(text);
+      for (const item of patterns) {
+        if (!patternHits.has(item.name) && text && item.pattern.test(text)) patternHits.add(item.name);
       }
-      if (collectText) {
-        const text = Buffer.concat(textChunks).toString('utf8');
-        const privateKeyHit = options.checkPrivateKey && STREAM_PRIVATE_KEY_PATTERN.test(text);
-        const conflictMarkerHit = options.checkConflictMarkers && /^(?:<<<<<<< |>>>>>>> )/m.test(text) && /^=======\r?$/m.test(text);
-        const patternHits = (options.patterns ?? []).filter(item => item.pattern.test(text)).map(item => item.name);
-        resolve({ secretHit: false, privateKeyHit, conflictMarkerHit, patternHits });
-        return;
-      }
-      resolve({ secretHit: false, privateKeyHit: largePrivateKeyHit, conflictMarkerHit: false, patternHits: [] });
+      resolve({
+        secretHit: false,
+        privateKeyHit: options.checkPrivateKey && (streamPrivateKeyHit || fullPrivateKeyHit),
+        conflictMarkerHit: streamConflictHit || fullConflictHit,
+        patternHits: patterns.filter(item => patternHits.has(item.name)).map(item => item.name),
+      });
     });
   });
 }

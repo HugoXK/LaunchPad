@@ -67,7 +67,7 @@ export const clip = (value: unknown, limit = 8000): string => {
   return text.length <= limit ? text : text.slice(0, limit * 0.6) + `\n[… ${text.length - limit} characters omitted …]\n` + text.slice(-limit * 0.4);
 };
 export function safePath(path: unknown): string {
-  if (typeof path !== 'string' || !path || path.length > 1024 || path.startsWith('/') || path.includes('\\') || path.includes('\0') || path.split('/').some(p => !p || p === '..' || p === '.' || p.toLowerCase() === '.git')) return stop('unsafe_repository_path',undefined,`Unsafe repository path: ${JSON.stringify(path)}`);
+  if (typeof path !== 'string' || !path || path.length > 1024 || path.startsWith('/') || path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path) || path.split('/').some(p => !p || p === '..' || p === '.' || p.toLowerCase() === '.git')) return stop('unsafe_repository_path',undefined,`Unsafe repository path: ${JSON.stringify(path)}`);
   return path;
 }
 

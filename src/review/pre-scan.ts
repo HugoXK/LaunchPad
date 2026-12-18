@@ -75,6 +75,12 @@ export function reviewScanNeedles(store: Store, redactor: Redactor): Buffer[] {
     .map(value => Buffer.from(value));
 }
 
+/** Paths in findings/skips are untrusted PR data: escape control characters and bound the displayed length. */
+function displayPath(path: string): string {
+  const clipped = path.length > 200 ? path.slice(0, 200) + '…' : path;
+  return clipped.replace(/[\u0000-\u001f\u007f]/g, ch => JSON.stringify(ch).slice(1, -1));
+}
+
 function unavailable(baseSha: string | null, headSha: string, reason: string): ReviewScanResult {
   return {
     version: REVIEW_SCAN_VERSION,
@@ -147,19 +153,21 @@ export async function scanPullRequestChanges(options: {
         safePath(p);
       } catch {
         safe = false;
-        if (entry.status !== 'D' && p === entry.path) {
-          skipped.push({ path: p, reason: 'unsafe_path' });
-          findings.push({ rule: 'unsafe_path', severity: 'high', path: p, message: `Unsafe repository path in pull request: ${p}` });
+        if (entry.status !== 'D') {
+          const shown = displayPath(p);
+          skipped.push({ path: shown, reason: 'unsafe_path' });
+          findings.push({ rule: 'unsafe_path', severity: 'high', path: shown, message: `Unsafe repository path in pull request: ${shown}` });
         }
       }
     }
     if (!safe || entry.status === 'D') continue;
+    const entryPath = displayPath(entry.path);
     if (dirtyPathPattern.test(entry.path)) {
       findings.push({
         rule: 'dirty_path',
         severity: 'high',
-        path: entry.path,
-        message: `Forbidden or dirty file changed in pull request: ${entry.path} (remove .env, private keys, .DS_Store, or node_modules).`,
+        path: entryPath,
+        message: `Forbidden or dirty file changed in pull request: ${entryPath} (remove .env, private keys, .DS_Store, or node_modules).`,
       });
     }
     scannedFiles += 1;
@@ -184,11 +192,11 @@ export async function scanPullRequestChanges(options: {
       const pathList = [...paths].sort();
       const size = blobSizes.get(blobSha.toLowerCase());
       if (size === undefined) {
-        for (const p of pathList) skipped.push({ path: p, reason: 'blob_size_unavailable' });
+        for (const p of pathList) skipped.push({ path: displayPath(p), reason: 'blob_size_unavailable' });
         continue;
       }
       if (size > MAX_BLOB_SCAN_BYTES) {
-        for (const p of pathList) skipped.push({ path: p, reason: 'blob_too_large' });
+        for (const p of pathList) skipped.push({ path: displayPath(p), reason: 'blob_too_large' });
         continue;
       }
       const nonTest = pathList.filter(p => !isTestFixturePath(p));
@@ -202,51 +210,55 @@ export async function scanPullRequestChanges(options: {
           patterns: nonTest.length ? patterns : [],
         });
       } catch {
-        for (const p of pathList) skipped.push({ path: p, reason: 'blob_scan_failed' });
+        for (const p of pathList) skipped.push({ path: displayPath(p), reason: 'blob_scan_failed' });
         continue;
       }
       if (scanned.secretHit) {
         for (const p of pathList) {
+          const shown = displayPath(p);
           findings.push({
             rule: 'registered_credential',
             severity: 'high',
-            path: p,
+            path: shown,
             blob_sha: blobSha,
-            message: `Registered secret/credential leaked in ${p} (blob ${blobSha.slice(0, 12)}).`,
+            message: `Registered secret/credential leaked in ${shown} (blob ${blobSha.slice(0, 12)}).`,
           });
         }
       }
       if (scanned.privateKeyHit) {
         for (const p of nonTest) {
+          const shown = displayPath(p);
           findings.push({
             rule: 'private_key',
             severity: 'high',
-            path: p,
+            path: shown,
             blob_sha: blobSha,
-            message: `Private key block found in ${p}.`,
+            message: `Private key block found in ${shown}.`,
           });
         }
       }
       if (scanned.conflictMarkerHit) {
         for (const p of pathList) {
+          const shown = displayPath(p);
           findings.push({
             rule: 'conflict_marker',
             severity: 'high',
-            path: p,
+            path: shown,
             blob_sha: blobSha,
-            message: `Unresolved Git merge conflict markers found in ${p}.`,
+            message: `Unresolved Git merge conflict markers found in ${shown}.`,
           });
         }
       }
       for (const pattern of scanned.patternHits ?? []) {
         for (const p of nonTest) {
+          const shown = displayPath(p);
           findings.push({
             rule: 'credential_pattern',
             severity: 'high',
-            path: p,
+            path: shown,
             blob_sha: blobSha,
             pattern,
-            message: `Credential-like secret (${pattern}) found in ${p}.`,
+            message: `Credential-like secret (${pattern}) found in ${shown}.`,
           });
         }
       }
@@ -258,10 +270,12 @@ export async function scanPullRequestChanges(options: {
   const unique = [...new Map(findings.map(item => [JSON.stringify(item), item] as const)).values()].sort(order);
   const truncated = unique.length > maxFindings;
   const kept = truncated ? unique.slice(0, maxFindings) : unique;
+  const unverifiedSkips = skipped.filter(item => item.reason === 'blob_too_large' || item.reason === 'blob_scan_failed' || item.reason === 'blob_size_unavailable');
+  const status = kept.length ? 'issues' : unverifiedSkips.length ? 'unavailable' : 'pass';
   return {
     version: REVIEW_SCAN_VERSION,
     scanner: 'deterministic-pre-scan',
-    status: kept.length ? 'issues' : 'pass',
+    status,
     base_sha: baseSha,
     head_sha: headSha,
     comparison_base_sha: comparisonBaseSha,
@@ -270,6 +284,7 @@ export async function scanPullRequestChanges(options: {
     findings: kept,
     truncated,
     skipped_files: skipped.sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason)),
+    ...(status === 'unavailable' ? { reason: `unverified_skipped_files:${unverifiedSkips.length}` } : {}),
   };
 }
 
@@ -285,6 +300,7 @@ export function reviewScanSummary(result: ReviewScanResult | undefined) {
     scanned_files: result.scanned_files,
     findings: result.findings,
     truncated: result.truncated,
+    skipped_files: result.skipped_files,
     ...(result.reason ? { reason: result.reason } : {}),
   };
 }
