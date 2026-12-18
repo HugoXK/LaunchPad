@@ -4,6 +4,9 @@ import { repository, type Actor } from '../app/auth.js';
 import { memoryAuthorize } from '../memory/access.js';
 import { githubMaintainer, principalMaintainer } from '../github/merge-policy.js';
 import { resolveBotIdentity } from '../github/identity.js';
+import { GitHub } from '../github/client.js';
+import { Redactor } from '../agent/common.js';
+import { readRepository } from '../tasks/repo/reads.js';
 import { readPolicy } from '../projects/repo/configuration.js';
 
 export const reviewLearningModes = ['confirm', 'direct'] as const;
@@ -107,7 +110,7 @@ function scopesFromText(text: string, commentPath: unknown): string[] {
       add(slash > 0 ? path.slice(0, slash + 1) : path);
     }
   }
-  for (const match of String(text || '').matchAll(/(?:^|[\s`'"(（])((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.\-/]*)/g)) {
+  for (const match of String(text || '').matchAll(/(?:^|[\s`'"(（：，；、])((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.\-/]*)/g)) {
     const token = match[1]!.replace(/[.,;:!?)）]+$/, '');
     if (/^(?:https?|ftp):?\/?/i.test(token) || token.includes('//')) continue;
     const last = token.split('/').filter(Boolean).at(-1) || '';
@@ -117,8 +120,10 @@ function scopesFromText(text: string, commentPath: unknown): string[] {
   return scopes;
 }
 
-const cuePattern = /(?:误报|不用报|无需报|不需要报|不要报|不该报|别报|不是问题|刻意|有意|故意|约定|规范|统一|保持一致|保留|例外|记住|记一下|记下来|沉淀|以后|后续|下次|避免|遵循|改用|而不是|by\s+design|intentional(?:ly)?|false\s+positive|(?:don'?t|do\s+not|no\s+need\s+to)\s+report|convention|keep\s+in\s+mind|remember|next\s+time|avoid|instead\s+of|prefer|should\s+(?:use|not))/i;
-const directivePattern = /(?:记住|记一下|记下来|记录一下|沉淀(?:这条|一下|为)?|以后(?:不要|别|请)?|后续(?:不要|请)?|下次(?:不要|请)?|remember|keep\s+in\s+mind|note\s+for\s+future|add\s+(?:a\s+)?learning|from\s+now\s+on)/i;
+// A correction cue: a review reply saying the finding is a false positive or must not be reported. Neutral words such
+// as "保留/约定/以后/统一" do not qualify; an explicit directive (directivePattern) can still request a learning.
+const cuePattern = /(?:误报|不用报|无需报|不需要报|不要报|不该报|别报|不是问题|刻意|有意|故意|避免(?:再)?误报|by\s+design|intentional(?:ly)?|false\s+positive|(?:don'?t|do\s+not|no\s+need\s+to)\s+report|should\s+not\s+report|instead\s+of\s+reporting)/i;
+const directivePattern = /(?:记住|记一下|记下来|记录一下|沉淀(?:这条|一下|为)?|以后(?:不要|别|请|改用|统一|都)|后续(?:不要|请|改用)|下次(?:不要|请|改用)|remember|keep\s+in\s+mind|note\s+for\s+future|add\s+(?:a\s+)?learning|from\s+now\s+on)/i;
 const confirmPattern = /(?:确认沉淀|确认记住|确认入库|沉淀这条|记住这条|confirm\s+(?:the\s+)?learning|approve\s+(?:the\s+)?learning)/i;
 // A confirmation that is negated or retracted never activates a candidate: "不要记住这条" contains the same phrase.
 const confirmNegationPattern = /(?:不要|不能|不用|无需|不需要|不确认|没确认|暂不|先不|先别|别再|别|勿|取消|撤回|拒绝|否认|作废|don'?t|do\s+not|not\s+confirm|no\s+need|never|cancel(?:led)?|reject(?:ed)?|retract(?:ed)?|undo)/i;
@@ -133,7 +138,7 @@ function candidateText(body: unknown): string {
 /** True when a body likely carries a learning candidate or a confirmation; used to decide whether to fetch the PR. */
 export function reviewLearningBodyCandidate(body: unknown): boolean {
   const text = candidateText(body);
-  return text.length >= 4 && (cuePattern.test(text) || confirmPattern.test(text));
+  return text.length >= 4 && (cuePattern.test(text) || directivePattern.test(text) || confirmPattern.test(text));
 }
 export function reviewLearningBodyExplicit(body: unknown): boolean {
   return directivePattern.test(candidateText(body));
@@ -222,7 +227,7 @@ const rowView = (row: any): Json => ({
   injection_count: Number(row.injection_count ?? 0),
 });
 
-export interface ReviewLearningEventResult { created: number; confirmed: number; id?: string; status?: string; skipped?: string }
+export interface ReviewLearningEventResult { created: number; confirmed: number; id?: string; status?: string; summary?: string; notify?: { kind: 'direct_receipt'; prNumber: number; id: string; summary: string }; skipped?: string }
 
 /**
  * Handles a trusted PR review reply/comment: activates pending candidates on a maintainer's confirmation, otherwise
@@ -307,7 +312,33 @@ export async function processReviewLearningEvent(
     ON CONFLICT (repository_id, source_event_key) WHERE source_event_key <> '' DO NOTHING RETURNING id`;
   if (!inserted.length) return { ...result, skipped: 'duplicate' };
   store.audit(actor, status === 'active' ? 'review_learning.created' : 'review_learning.candidate_created', id, repositoryId);
-  return { created: 1, confirmed: 0, id, status };
+  const notify = status === 'active' ? { kind: 'direct_receipt' as const, prNumber, id, summary: extracted.summary } : undefined;
+  return { created: 1, confirmed: 0, id, status, summary: extracted.summary, ...(notify ? { notify } : {}) };
+}
+
+/** Posts a best-effort GitHub reply confirming a direct-written learning, so the maintainer sees it took effect. */
+export async function postReviewLearningReceipt(
+  store: Store,
+  repositoryId: string,
+  notify: { kind: 'direct_receipt'; prNumber: number; id: string; summary: string },
+  githubUrl?: string,
+): Promise<boolean> {
+  if (!Number.isSafeInteger(notify.prNumber) || notify.prNumber < 1 || !/^[a-z0-9]{24,64}$/i.test(notify.id)) return false;
+  const repository = await readRepository(store, repositoryId);
+  if (!repository) return false;
+  const github = new GitHub(store, repository, new Redactor(), async () => {}, githubUrl);
+  try {
+    await github.connect(false, undefined, { issues: 'write' }, false);
+    const body = `已按维护者的显式指令将这条项目检视偏好直写为生效：「${clip(notify.summary, 300)}」\n\n可在项目知识页「检视偏好」中查看、编辑或停用。\n\n<!-- dept-bot-learning:${notify.id} -->`;
+    await github.request('POST', github.path(`/issues/${notify.prNumber}/comments`), { body });
+    store.audit('system', 'review_learning.receipt_posted', notify.id, repositoryId);
+    return true;
+  } catch {
+    store.audit('system', 'review_learning.receipt_failed', notify.id, repositoryId);
+    return false;
+  } finally {
+    if (github.token) await github.revokeTokens('review-learning-receipt').catch(() => {});
+  }
 }
 
 const stopWords = new Set([

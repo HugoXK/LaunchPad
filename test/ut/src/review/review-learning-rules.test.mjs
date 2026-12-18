@@ -72,6 +72,16 @@ test('candidate extraction requires a correction or explicit directive and drops
   assert.equal(reviewLearningBodyExplicit('这里误报了，不用报'), false);
 });
 
+test('neutral review comments and retracted confirmations are not learning candidates', () => {
+  for (const body of ['保留现状即可', '按约定处理', '以后再说', '这个文件需要保留', '统一一下命名', '这里的实现符合规范']) {
+    assert.equal(reviewLearningBodyCandidate(body), false, body);
+    assert.equal(extractReviewLearning(body), null, body);
+  }
+  assert.equal(reviewLearningBodyCandidate('记住：test/fixtures/ 的旧数据刻意保留，以后不用报'), true);
+  assert.equal(reviewLearningBodyCandidate('这里误报了，test/fixtures/ 下的数据不用报'), true);
+  assert.equal(extractReviewLearning('这里误报了，test/fixtures/ 下的数据不用报')?.directive, false);
+});
+
 test('the learning mode defaults to confirmation and only an explicit direct setting opts into direct writes', () => {
   assert.equal(reviewLearningMode(undefined), 'confirm');
   assert.equal(reviewLearningMode('confirm'), 'confirm');

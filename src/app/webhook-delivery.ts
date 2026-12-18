@@ -118,7 +118,7 @@ export async function processWebhookDelivery(
       });
     }
     tasks.tasks_created = await queueWebhook(store, ownerId, item.event, payload, item.delivery_record_id, currentPullRequest,
-      { botWakePreflight });
+      { botWakePreflight, githubUrl: options.githubUrl });
     const eventTriggerMatch = policy?.enabled
       ? await evaluateWebhookEventTriggers(store, ownerId, item.event, payload, item.delivery_record_id, { now: nowMs })
       : { matched: 0, createdTaskIds: [], skipped: [] };

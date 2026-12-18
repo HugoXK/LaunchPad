@@ -16,7 +16,7 @@ import { botPrWakeEvents, syncBotPullRequestState, type BotWakePreflight } from 
 import { hasRepositoryActiveWork, linkedIssuePullRequestEvents, queryRepositoryActiveWork } from './pr-overlap.js';
 import { bodyMentionsBot, resolveMentionSpec, type ResolvedMentionSpec } from '../github/mentions.js';
 import { insertTask } from '../tasks/repo/tasks.js';
-import { processReviewLearningEvent, reviewLearningIssueCommentNeeded } from './learnings.js';
+import { postReviewLearningReceipt, processReviewLearningEvent, reviewLearningIssueCommentNeeded } from './learnings.js';
 
 export const sameLabel = (name: unknown, label: string) => String(name ?? '').toLowerCase() === label.toLowerCase();
 // A person's go-ahead for development: the development label is on the Issue. Whether the Issue should be developed
@@ -481,10 +481,13 @@ export async function queueWebhook(
   payload: Json,
   delivery: string,
   currentPullRequest?: Json,
-  processing?: { botWakePreflight?: BotWakePreflight },
+  processing?: { botWakePreflight?: BotWakePreflight; githubUrl?: string },
 ): Promise<number> {
   const policy = await readPolicy(store, repositoryId);
-  if (policy?.enabled) await processReviewLearningEvent(store, repositoryId, event, payload, currentPullRequest, policy);
+  if (policy?.enabled) {
+    const learningEvent = await processReviewLearningEvent(store, repositoryId, event, payload, currentPullRequest, policy);
+    if (learningEvent.notify) await postReviewLearningReceipt(store, repositoryId, learningEvent.notify, processing?.githubUrl);
+  }
   const object = (event === 'issues' ? payload.issue : payload.pull_request) as Json | undefined;
   const number = Number(object?.number || payload.number), action = payload.action;
   if (object && Number.isSafeInteger(number) && number > 0 && ['issues','pull_request'].includes(event)) {
