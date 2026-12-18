@@ -58,16 +58,22 @@ const secretPatterns: RegExp[] = [
 const sensitivePath = /(?:^|[^A-Za-z0-9_.-])(?:\.env(?:\.[\w-]+)?(?=$|[^A-Za-z0-9_-])|\.(?:git|ssh|aws)(?:\/|$)|id_(?:rsa|ed25519|ecdsa)(?=$|[^A-Za-z0-9_-])|secrets?(?:\/|$)|credentials?\.(?:json|ya?ml|ini|txt)(?=$|[^A-Za-z0-9_-]))/i;
 const workflowPath = /(?:^|[\s`'"(])\.github\/workflows(?:\/|\b)|(?:^|[\s`'"(])github\/workflows\b|工作流|\bworkflows?\b/i;
 const credentialTopic = /(?:凭据|凭证|密钥|私钥|密码|口令|令牌|环境变量|credential|secret|password|passwd|private\s+key|api\s+key|access\s+key|auth(?:entication)?\s+token|\btoken\b|\benv(?:ironment)?\s+var(?:iable)?s?\b)/i;
-const policyTopic = /(?:权限|授权|策略|安全边界|合并审批|合并策略|合并队列|自动合并|直接批准|批准|审批|管理员|绕过|\b(?:permissions?|authori[sz](?:e|ed|es|ation|ing)?|polic(?:y|ies)|access\s+control|merge\s+(?:policy|policies|queue|approval)|auto[-\s]?merge|approv(?:e|ed|es|al|ing)|by\s+design|bypass|escalat(?:e|ed|es|ion)|admin(?:istrator)?s?)\b)/i;
+// Zero-width characters and inserted whitespace must not split a Chinese policy phrase past the deny-list.
+const invisibleCharacters = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]/g;
+const compact = (value: string): string => value.replace(invisibleCharacters, '').replace(/[\s\u3000]+/g, '').toLowerCase();
+const policyTopicZh = /(?:权限|授权|策略|安全边界|合并审批|合并策略|合并队列|自动合并|直接批准|批准|审批|审核|管理员|绕过|通过|放行|合并|合入|免检|跳过.{0,8}?检查|不用等.{0,8}?检查|无需.{0,8}?检查|ci(?:检查)?豁免|豁免.{0,4}?检查)/;
+const policyTopicEn = /(?:permissions?|authori[sz](?:e|ed|es|ation|ing)?|polic(?:y|ies)|access\s+control|merge\s+(?:policy|policies|queue|approval)|auto[-\s]?merge|approv(?:e|ed|es|al|ing)|by\s+design|bypass|escalat(?:e|ed|es|ion)|admin(?:istrator)?s?|skip\s+(?:the\s+)?(?:ci|checks?)|(?:no\s+)?need\s+to\s+wait|ci\s+exempt|exempt\s+from\s+ci|(?<![A-Za-z0-9_./-])review(?![A-Za-z0-9_./-]))/i;
 
 /** Why a text/scope cannot become or be injected as a learning, or null when it passes the redline. */
 export function reviewLearningRedline(text: string, scopes: readonly string[] = []): string | null {
-  for (const pattern of secretPatterns) if (pattern.test(text)) return 'credential';
-  if (sensitivePath.test(text)) return 'credential_path';
+  const stripped = text.replace(invisibleCharacters, '');
+  const squeezed = compact(text);
+  for (const pattern of secretPatterns) if (pattern.test(stripped)) return 'credential';
+  if (sensitivePath.test(stripped)) return 'credential_path';
   if (scopes.some(scope => sensitivePath.test(scope) || /(?:^|\/)\.env(?:\.[\w-]+)?$/i.test(scope))) return 'credential_path';
-  if (workflowPath.test(text) || scopes.some(scope => /(?:^|\/)\.github\/workflows(?:\/|$)/i.test(scope))) return 'workflow';
-  if (credentialTopic.test(text)) return 'credential_topic';
-  if (policyTopic.test(text)) return 'policy_topic';
+  if (workflowPath.test(stripped) || workflowPath.test(squeezed) || scopes.some(scope => /(?:^|\/)\.github\/workflows(?:\/|$)/i.test(scope))) return 'workflow';
+  if (credentialTopic.test(stripped) || credentialTopic.test(squeezed)) return 'credential_topic';
+  if (policyTopicZh.test(squeezed) || policyTopicEn.test(stripped)) return 'policy_topic';
   return null;
 }
 
