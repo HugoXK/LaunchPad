@@ -1,0 +1,224 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { oldSql } from '../../../../dist/db/old-sql.js';
+import { harness, setup, account, repository, testPassword } from '../../../fixtures/helpers.mjs';
+import { PR_METRICS_DEFINITIONS } from '../../../../dist/pr-metrics/definitions.js';
+import { getRepositoryDeliverySnapshot, sanitizeDeliverySnapshotForPublicBoard } from '../../../../dist/pr-metrics/snapshot.js';
+
+test('observability APIs: definitions/RBAC/cross-project isolation, compare/trends/drilldown, CSV and JSON export', async (t) => {
+  const h = await harness(t);
+  const { admin } = await setup(h);
+  const acc = await account(admin);
+  await repository(admin, acc.id, '101');
+  await repository(admin, acc.id, '102');
+
+  const pAdminPassword = testPassword();
+  const pAdminRes = await admin('/api/users', 'POST', {
+    username: 'obs101admin', password: pAdminPassword, repository_ids: ['101'],
+  });
+  assert.equal(pAdminRes.status, 201);
+  const pAdmin = h.client();
+  assert.equal((await pAdmin('/api/auth/login', 'POST', { username: 'obs101admin', password: pAdminPassword })).status, 200);
+
+  const now = Date.now();
+  const ago = (hours) => new Date(now - hours * 3_600_000).toISOString();
+  const sql = oldSql(h.store.pg);
+
+  await sql.run(
+    `INSERT INTO pr_lifecycle_metrics(repository_id, pr_number, title, state, is_draft, is_bot_pr, author_login,
+       base_ref, head_ref, mergeable_state, created_at, ready_for_review_at, first_effective_feedback_at,
+       first_approved_at, merged_at, review_rounds, formal_non_author_approved, ever_conflicted, conflict_count,
+       additions, deletions, updated_at)
+     VALUES('101', 10, 'TOP-SECRET-PR-TITLE-101', 'merged', 0, 0, 'secret-author-101', 'main', 'feat/secure', 'clean',
+       ?, ?, ?, ?, ?, 1, 1, 1, 1, 10, 5, ?)`,
+    ago(72), ago(66), ago(60), ago(48), ago(36), ago(36),
+  );
+  await sql.run(
+    `INSERT INTO pr_lifecycle_metrics(repository_id, pr_number, title, state, is_draft, is_bot_pr, author_login,
+       base_ref, head_ref, head_sha, mergeable_state, created_at, updated_at)
+     VALUES('101', 20, 'TOP-SECRET-WIP-TITLE-101', 'open', 0, 0, 'secret-wip-101', 'main', 'feat/wip', 'sha20', 'dirty', ?, ?)`,
+    ago(30), ago(1),
+  );
+  await sql.run(
+    `INSERT INTO pr_lifecycle_metrics(repository_id, pr_number, title, state, is_draft, is_bot_pr, author_login,
+       base_ref, head_ref, mergeable_state, created_at, merged_at, updated_at)
+     VALUES('102', 30, 'TOP-SECRET-PR-TITLE-102', 'merged', 0, 0, 'secret-author-102', 'main', 'feat/other', 'clean', ?, ?, ?)`,
+    ago(80), ago(60), ago(60),
+  );
+  await sql.run(
+    `INSERT INTO pr_lifecycle_metrics(repository_id, pr_number, title, state, is_draft, is_bot_pr, author_login,
+       base_ref, head_ref, mergeable_state, created_at, updated_at)
+     VALUES('102', 31, 'TOP-SECRET-PR-TITLE-102B', 'open', 0, 0, 'secret-wip-102', 'main', 'feat/other2', 'clean', ?, ?)`,
+    ago(20), ago(1),
+  );
+
+  for (const [repo, pr, file] of [
+    ['101', 10, 'secret/path/hot-101.ts'],
+    ['101', 20, 'secret/path/hot-101.ts'],
+    ['102', 30, 'secret/path/other-102.ts'],
+  ]) {
+    await sql.run('INSERT INTO pr_lifecycle_files(repository_id, pr_number, path) VALUES(?, ?, ?)', repo, pr, file);
+  }
+
+  await sql.run(
+    `INSERT INTO pr_ai_review_findings(id, repository_id, pr_number, task_id, finding_ref, actionable, title,
+       body_excerpt, created_at, resolved_at)
+     VALUES('f1', '101', 10, 'TOP-SECRET-TASK-ID', 'ref-1', 1, 'TOP-SECRET-FINDING-TITLE', 'TOP-SECRET-FINDING-BODY', ?, ?)`,
+    ago(54), ago(40),
+  );
+  await sql.run(
+    `INSERT INTO issue_lifecycle_metrics(repository_id, issue_number, title, state, author_login, created_at,
+       first_effective_response_at, first_response_kind, closed_at, updated_at)
+     VALUES('101', 1, 'TOP-SECRET-ISSUE-TITLE', 'closed', 'secret-issue-author', ?, ?, 'human', ?, ?)`,
+    ago(90), ago(89), ago(40), ago(40),
+  );
+  await sql.run(
+    `INSERT INTO pr_gate_ci_runs(repository_id, run_id, head_sha, head_branch, pr_number, workflow_key, workflow_name,
+       event, run_attempt, conclusion, started_at, concluded_at, duration_ms)
+     VALUES('101', 5001, 'sha20', 'feat/wip', 20, 'ci', 'CI', 'pull_request', 1, 'success', ?, ?, 3600000)`,
+    ago(20), ago(19),
+  );
+
+  // Versioned definitions are readable by an authenticated user but not anonymous callers.
+  const defRes = await pAdmin('/api/pr-metrics/definitions');
+  assert.equal(defRes.status, 200);
+  assert.ok(defRes.value.definitions_version);
+  assert.equal(defRes.value.metrics.length, PR_METRICS_DEFINITIONS.length);
+  assert.equal((await h.client()('/api/pr-metrics/definitions')).status, 401);
+
+  const ov = await pAdmin('/api/repositories/101/pr-metrics/overview?window=30d&include_timeseries=1');
+  assert.equal(ov.status, 200);
+  const obs = ov.value.observability;
+  assert.equal(obs.funnel.opened, 2);
+  assert.equal(obs.funnel.merged_default, 1);
+  assert.equal(obs.conflicts.open_non_draft, 1);
+  assert.equal(obs.conflicts.conflicted, 1);
+  assert.equal(obs.conflicts.hotspots.length, 1);
+  assert.equal(obs.conflicts.hotspots[0].path, 'secret/path/hot-101.ts');
+  assert.equal(obs.quality_review.review_coverage_rate_pct, 100);
+  assert.equal(obs.ai_review.available, true);
+  assert.equal(obs.ai_review.resolution_rate_pct, 100);
+  assert.equal(obs.issues.available, true);
+  assert.equal(obs.issues.opened, 1);
+  assert.equal(obs.ci_gate.available, true);
+  assert.equal(obs.ci_gate.runs, 1);
+  assert.ok(!JSON.stringify(ov.value).includes('TOP-SECRET-PR-TITLE-102'));
+
+  // Cross-project isolation: the project admin of 101 cannot read any 102 endpoint.
+  for (const tail of [
+    'overview?window=7d',
+    'trends?window=30d&metric=pr_merged',
+    'timeseries?window=30d',
+    'compare',
+    'drilldown?kind=aging',
+    'export?format=csv',
+    'export?format=json',
+  ]) {
+    const res = await pAdmin(`/api/repositories/102/pr-metrics/${tail}`);
+    assert.equal(res.status, 403, `expected 403 for ${tail}`);
+  }
+  // Super admin sees 102's own data only.
+  const otherOv = await admin('/api/repositories/102/pr-metrics/overview?window=30d');
+  assert.equal(otherOv.status, 200);
+  assert.equal(otherOv.value.observability.funnel.opened, 2);
+  assert.equal(otherOv.value.observability.conflicts.hotspots[0].path, 'secret/path/other-102.ts');
+
+  const trends = await pAdmin('/api/repositories/101/pr-metrics/trends?window=30d&metric=pr_merged');
+  assert.equal(trends.status, 200);
+  assert.equal(trends.value.bucket, 'week');
+  assert.equal(trends.value.metric, 'pr_merged');
+  assert.equal(trends.value.definitions_version, defRes.value.definitions_version);
+  assert.ok(Array.isArray(trends.value.points));
+  assert.equal((await pAdmin('/api/repositories/101/pr-metrics/trends?window=30d&metric=nope')).status, 400);
+  assert.equal((await pAdmin('/api/repositories/101/pr-metrics/trends?bucket=day')).status, 400);
+
+  const compareTo = new Date(now - 1 * 86_400_000).toISOString();
+  const compareFrom = new Date(now - 10 * 86_400_000).toISOString();
+  const baseTo = compareFrom;
+  const baseFrom = new Date(now - 20 * 86_400_000).toISOString();
+  const cmp = await pAdmin(`/api/repositories/101/pr-metrics/compare?base_from=${encodeURIComponent(baseFrom)}&base_to=${encodeURIComponent(baseTo)}&compare_from=${encodeURIComponent(compareFrom)}&compare_to=${encodeURIComponent(compareTo)}`);
+  assert.equal(cmp.status, 200);
+  assert.equal(cmp.value.definitions_version, defRes.value.definitions_version);
+  const openedRow = cmp.value.rows.find(r => r.id === 'pr_opened');
+  assert.equal(openedRow.base, 0);
+  assert.equal(openedRow.compare, 2);
+  assert.equal(openedRow.relative_delta_pct, null);
+  assert.equal((await pAdmin('/api/repositories/101/pr-metrics/compare?base_from=2026-12-10T00:00:00Z&base_to=2026-12-01T00:00:00Z')).status, 400);
+  assert.equal((await pAdmin('/api/repositories/101/pr-metrics/compare?base_from=2020-01-01T00:00:00Z&base_to=2026-12-01T00:00:00Z')).status, 400);
+
+  const drillAging = await pAdmin('/api/repositories/101/pr-metrics/drilldown?kind=aging&window=30d');
+  assert.equal(drillAging.status, 200);
+  assert.ok(drillAging.value.items.some(item => item.pr_number === 20 && item.title === 'TOP-SECRET-WIP-TITLE-101'));
+  assert.ok(!JSON.stringify(drillAging.value).includes('TOP-SECRET-WIP-TITLE-102'));
+  const drillHot = await pAdmin('/api/repositories/101/pr-metrics/drilldown?kind=conflict_hotspots');
+  assert.equal(drillHot.status, 200);
+  assert.equal(drillHot.value.items[0].path, 'secret/path/hot-101.ts');
+  const drillFindings = await pAdmin('/api/repositories/101/pr-metrics/drilldown?kind=ai_findings');
+  assert.equal(drillFindings.status, 200);
+  assert.equal(drillFindings.value.available, true);
+  assert.equal(drillFindings.value.items.length, 1);
+  const drillIssues = await pAdmin('/api/repositories/101/pr-metrics/drilldown?kind=issues');
+  assert.equal(drillIssues.status, 200);
+  assert.equal(drillIssues.value.items[0].title, 'TOP-SECRET-ISSUE-TITLE');
+  const drillCi = await pAdmin('/api/repositories/101/pr-metrics/drilldown?kind=ci_runs');
+  assert.equal(drillCi.status, 200);
+  assert.equal(drillCi.value.items.length, 1);
+  assert.equal((await pAdmin('/api/repositories/101/pr-metrics/drilldown?kind=bad')).status, 400);
+
+  const csv = await pAdmin('/api/repositories/101/pr-metrics/export?format=csv&window=30d');
+  assert.equal(csv.status, 200);
+  assert.equal(csv.value.format, 'csv');
+  assert.equal(csv.value.content_type, 'text/csv; charset=utf-8');
+  assert.match(csv.value.filename, /^pr-metrics-101-\d{4}-\d{2}-\d{2}\.csv$/);
+  const lines = String(csv.value.content).trimEnd().split('\r\n');
+  assert.equal(lines[0], 'metric_id,label,category,unit,value,samples,definitions_version,window_from,window_to');
+  assert.equal(lines.length, PR_METRICS_DEFINITIONS.length + 1);
+  for (const line of lines.slice(1)) {
+    // Count RFC 4180 fields; every data row has the same nine columns.
+    let fields = 1, quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (quoted && line[i + 1] === '"') i++;
+        else quoted = !quoted;
+      } else if (ch === ',' && !quoted) fields++;
+    }
+    assert.equal(fields, 9, line.slice(0, 80));
+  }
+  assert.ok(!String(csv.value.content).includes('TOP-SECRET'));
+  assert.equal((await pAdmin('/api/repositories/101/pr-metrics/export?format=xml')).status, 400);
+
+  const json = await pAdmin('/api/repositories/101/pr-metrics/export?format=json&window=30d');
+  assert.equal(json.status, 200);
+  assert.equal(json.value.format, 'json');
+  assert.equal(json.value.repository_id, '101');
+  assert.match(json.value.filename, /^pr-metrics-101-\d{4}-\d{2}-\d{2}\.json$/);
+  assert.equal(json.value.definitions_version, defRes.value.definitions_version);
+  assert.equal(json.value.definitions.length, PR_METRICS_DEFINITIONS.length);
+  assert.equal(json.value.observability.funnel.opened, 2);
+  assert.ok(!JSON.stringify(json.value).includes('TOP-SECRET-PR-TITLE-102'));
+
+  // Public-board projection carries counts only: no titles, logins, paths, finding bodies or task ids.
+  const snapshot = await getRepositoryDeliverySnapshot(h.store, '101', { window: '30d', nowMs: now });
+  assert.ok(JSON.stringify(snapshot.observability.conflicts.hotspots).includes('secret/path/hot-101.ts'));
+  assert.ok(snapshot.observability.wip.oldest.some(item => item.title === 'TOP-SECRET-WIP-TITLE-101'));
+  const safe = sanitizeDeliverySnapshotForPublicBoard(snapshot, []);
+  assert.ok(safe.observability);
+  assert.equal(safe.observability.funnel.opened, 2);
+  assert.equal(safe.observability.conflicts.hotspots_count, 1);
+  assert.equal(safe.observability.conflicts.hotspots_available, true);
+  assert.equal('hotspots' in safe.observability.conflicts, false);
+  assert.equal('oldest' in safe.observability.wip, false);
+  assert.equal('short_term_rework_files' in safe.observability.quality_review, false);
+  assert.equal(typeof safe.observability.quality_review.short_term_rework_files_count, 'number');
+  assert.equal('tasks' in safe.observability.ai_roi, false);
+  assert.equal(safe.observability.ai_review.available, true);
+  const publicText = JSON.stringify(safe);
+  for (const secret of [
+    'TOP-SECRET-PR-TITLE-101', 'TOP-SECRET-WIP-TITLE-101', 'TOP-SECRET-PR-TITLE-102',
+    'secret-author-101', 'secret-wip-101', 'secret/path/hot-101.ts',
+    'TOP-SECRET-TASK-ID', 'TOP-SECRET-FINDING-TITLE', 'TOP-SECRET-FINDING-BODY', 'TOP-SECRET-ISSUE-TITLE',
+  ]) {
+    assert.ok(!publicText.includes(secret), `public board leaked ${secret}`);
+  }
+});
