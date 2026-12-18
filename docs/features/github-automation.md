@@ -88,3 +88,12 @@
 1. bot 在项目电脑内按仓库实际技术栈与脚本修改 workflow（涉及 `.github/workflows/` 或门禁设计时自动附带内置 `layered-ci-gates` Skill），经过自主验证与独立 QA 后提交候选快照。
 2. 发布阶段当候选改动实际涉及 `.github/workflows/` 时，控制面仅在推送该 bot 分支前自动在 GitHub App 安装令牌中按需申请 `workflows: write` 权限；若 GitHub App 安装未开通 `Workflows: Read and write`，任务会停在 `waiting_permission` 并给出 `github_workflows_permission_missing` 指引：App 所有者先在 `Permissions & events` 设置权限并保存，安装管理员再接受新权限，完成后回控制台同步并重试。
 3. CI 改动必须由人类维护者在 GitHub 检视并合并 PR 后才在默认分支生效（控制面 `github_write` 永不直接写 `.github/workflows/`，且即使在 `auto_merge_policy=allow_all` 下也强制拒绝合并或入队包含 `.github/workflows/` 改动的 PR）。
+
+## 6. PR Steward：默认分支红灯熔断（切片 1）
+
+PR Steward 的第一切片只做**默认分支 CI 红灯时的全局协调熔断**，默认关闭，不影响现有项目。通过管理命令/API `project.update` 或项目策略 `PATCH` 设置 `steward_enabled: true` 开启（控制台项目设置页暂未提供独立勾选框）。
+
+- **健康状态来源**：控制面根据项目的默认分支（`base_branch`，空值按 `main`）接收 `push`、`workflow_run`、`check_suite`、`check_run` 与 `status` Webhook。`push` 将当前 head 置为 `pending`；完成态检查中 `failure`/`timed_out`/`startup_failure`/`action_required`/`error` 记为红灯，`success` 记为绿灯；非完成态或非默认分支事件被忽略。同一 head 上任一红灯检查都会让仓库进入暂停（`paused`）；只有当前 head 上所有红灯检查（以及暂停前失败、在新 head 上必须重新通过的检查键）都变绿后才恢复。
+- **暂停范围**：暂停期间，自动 PR 维护事件（`pull_request.checks_failed`、`pull_request.conflicted`、`pull_request.patrol`）不会立即分派，而是按事件键去重写入持久挂起队列；人工触发的事件（评论、mention、标签、开 PR 等）和项目被禁用/未开启 `steward_enabled` 时的行为完全不变。
+- **恢复与限流**：默认分支转绿后，按 `priority DESC, deferred_at ASC, event_key ASC` 的确定性顺序重放，单次最多释放 3 条；余下事件由后台巡检每轮继续按批排空。新 head 推送后保持暂停，直到此前失败的检查在新 head 上重新通过，避免被无关的第一条绿灯检查提前放行。
+- **边界与后续切片**：本切片只做默认分支红灯的健康闸门、挂起/恢复状态机与事件延后释放，不授予任何批准或合入权限，也不自动强推或改动 `.github/workflows/`。**尚未实现**：按“已获批准优先”排序（当前所有挂起事件优先级相同）、暂停发生时已在既有分派队列里的 pending 事件迁移、基于本人显式授权的人类 PR 协助（授权看护/解冲突/落实简单检视意见、未授权或 Fork 降级 suggestion）、身份与执行解耦及精准推送防护；这些留待后续切片。

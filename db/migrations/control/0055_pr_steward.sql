@@ -14,6 +14,7 @@ CREATE TABLE steward_branch_health (
   paused_at timestamptz,
   resumed_at timestamptz,
   reason TEXT NOT NULL DEFAULT '',
+  required_checks text[] NOT NULL DEFAULT '{}',
   updated_at timestamptz NOT NULL,
   PRIMARY KEY (repository_id, branch)
 );

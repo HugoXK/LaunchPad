@@ -124,3 +124,10 @@ flowchart LR
   - `src/releases/` 强校验 SemVer 递增与新增提交，创建注释标签跟踪 Release 工作流，基于提交区间事实生成草稿，最终发布权始终留给人。
   - PostgreSQL 的部分唯一索引限制每项目一个活跃发版记录。阶段、轮询及发布回执的写入核对修订和租约。远端操作在事务外执行，超时后从远端标签、工作流 attempt 或发布记录恢复回执。说明与 CI 观察继续由任务交付，观察结果按请求及运行 attempt 核对。
 - **通用 GitHub 写入回执**：媒体准备与授权复核后，以 PostgreSQL 短事务占用 `(scope, key)`。已确认的回执可原样重放，疑似已发的操作用远端证据查证。完成回执和对应的 PR 投影同事务落库。历史回执可能有多条已发记录时保留每一条并冻结该键。
+
+## 4. PR Steward 默认分支健康闸门（`src/review/steward.ts`）
+
+- **职责与边界**：`src/review/steward.ts` 负责默认分支 CI 健康状态机与自动 PR 维护事件的延迟重放，只做协调闸门，不授予批准/合入权限、不写 GitHub、不改 `.github/workflows/`。项目通过迁移 `db/migrations/control/0055_pr_steward.sql` 新增的 `policies.steward_enabled`（默认 0）显式开启，并已加入 `policyColumns`、`updatePolicy` 与管理目录 `project.update`。
+- **状态存储**：`steward_branch_health`（`(repository_id, branch)` 主键）保存当前 `head_sha`、`status`（`pending`/`green`/`red`）、`paused`、暂停/恢复时间、`reason` 与 `required_checks text[]`；`steward_check_states` 按 `(repository_id, branch, head_sha, check_key)` 保存每个检查键的最近状态；`steward_pending_events` 保存被延后事件的完整 `EventInput` JSON（按 `(repository_id, event_key)` 去重）及 `priority`/`deferred_at`。检查键对 `workflow_run` 用稳定 `workflow_id`、`check_suite` 用 app slug、`check_run` 用检查名、`status` 用 context，保证同一检查在新 head 上可重新对齐。
+- **事件路径**：`queueWebhook`（`src/review/queue.ts`）在项目启用时调用 `recordStewardDefaultBranchEvent` 解析 `push`/`workflow_run`/`check_suite`/`check_run`/`status`。红灯将仓库置为暂停并把失败检查键并入 `required_checks`；推送到新 head 清理旧 head 的检查记录但保留暂停与 `required_checks`；当前 head 上无红灯且所有 `required_checks` 均已绿灯时恢复并把状态置为 `green`。旧 head 的迟到检查返回 `ignored: 'stale_head'`。`recordEvent`（`src/dispatch/store.ts`）入口统一拦截 `pull_request.checks_failed`/`pull_request.conflicted`/`pull_request.patrol`，当项目开启且处于暂停时写入 `steward_pending_events` 并返回 0，其余事件不受影响。
+- **恢复语义与并发**：恢复后 `queueWebhook` 与 `BotPrWakeScanner.tick` 调用 `releaseStewardPendingEvents` / `drainStewardPendingEvents`。重放在一个事务中以 `DELETE ... USING (SELECT ... ORDER BY priority DESC, deferred_at ASC, event_key ASC LIMIT 3 FOR UPDATE SKIP LOCKED)` 先认领再逐条调用 `recordEvent`，避免并发重复投递；单批上限为 `STEWARD_RESUME_BATCH = 3`，失败的事件会重新挂起。当前 `stewardEventPriority` 恒为 0（审批优先排序与限流策略留待后续切片），`required_checks` 只覆盖暂停期间失败过的检查键（未知的新检查不会被推断为必过）。

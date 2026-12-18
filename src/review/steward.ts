@@ -19,6 +19,12 @@ function normSha(value: unknown): string | null {
   return typeof value === 'string' && HEX40.test(value) ? value.toLowerCase() : null;
 }
 
+/** Bounds a webhook-derived check name before it is stored in keys and reasons. */
+function cleanCheckKey(value: string): string {
+  const cleaned = String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160);
+  return cleaned || 'unknown';
+}
+
 export function stewardDefaultBranch(policy: Row | undefined | null): string {
   return String(policy?.base_branch || '').trim() || 'main';
 }
@@ -65,7 +71,7 @@ export function parseStewardDefaultBranchEvent(event: string, payload: unknown, 
     sha = normSha(cs.head_sha);
     status = String(cs.status || '');
     conclusion = String(cs.conclusion || '').toLowerCase();
-    checkKey = `suite:${cs.app?.slug ?? cs.app?.id ?? ''}:${cs.id ?? sha}`;
+    checkKey = `suite:${cs.app?.slug ?? cs.app?.id ?? 'default'}`;
     if (status !== 'completed') return null;
   } else if (event === 'check_run') {
     const cr = p.check_run;
@@ -74,7 +80,7 @@ export function parseStewardDefaultBranchEvent(event: string, payload: unknown, 
     sha = normSha(cr.head_sha ?? cr.check_suite?.head_sha);
     status = String(cr.status || '');
     conclusion = String(cr.conclusion || '').toLowerCase();
-    checkKey = `check:${cr.name ?? cr.id ?? sha}`;
+    checkKey = `check:${cr.name ?? cr.app?.slug ?? cr.check_suite?.app?.slug ?? 'default'}`;
     if (status !== 'completed') return null;
   } else if (event === 'status') {
     const branches = Array.isArray(p.branches) ? p.branches : [];
@@ -90,7 +96,7 @@ export function parseStewardDefaultBranchEvent(event: string, payload: unknown, 
   if (branch !== defaultBranch || !sha) return null;
   const checkStatus = GREEN_CONCLUSIONS.has(conclusion) ? 'green' : RED_CONCLUSIONS.has(conclusion) ? 'red' : null;
   if (!checkStatus) return null;
-  return { branch, headSha: sha, kind: 'check', checkKey, checkStatus, conclusion };
+  return { branch, headSha: sha, kind: 'check', checkKey: cleanCheckKey(checkKey), checkStatus, conclusion };
 }
 
 export interface StewardHealthUpdate {
@@ -130,15 +136,17 @@ export async function recordStewardDefaultBranchEvent(
     if (parsed.kind === 'push') {
       const paused = existing ? Number(existing.paused) === 1 : false;
       const pausedAt = paused && existing?.paused_at ? existing.paused_at : null;
+      // While paused, the checks that were red stay required on the new head so a single unrelated green check cannot resume.
+      const required = paused && Array.isArray(existing?.required_checks) ? existing.required_checks.map(String) : [];
       const reason = `default_branch_push:${parsed.headSha.slice(0, 12)}`;
       await sql`DELETE FROM steward_check_states
         WHERE repository_id=${repositoryId} AND branch=${branch} AND head_sha<>${parsed.headSha}`;
       await sql`INSERT INTO steward_branch_health
-        (repository_id,branch,head_sha,status,paused,paused_at,resumed_at,reason,updated_at)
-        VALUES (${repositoryId},${branch},${parsed.headSha},'pending',${paused ? 1 : 0},${pausedAt},${existing?.resumed_at ?? null},${reason},${nowIso})
+        (repository_id,branch,head_sha,status,paused,paused_at,resumed_at,reason,required_checks,updated_at)
+        VALUES (${repositoryId},${branch},${parsed.headSha},'pending',${paused ? 1 : 0},${pausedAt},${existing?.resumed_at ?? null},${reason},${required}::text[],${nowIso})
         ON CONFLICT (repository_id,branch) DO UPDATE SET
           head_sha=EXCLUDED.head_sha,status='pending',paused=EXCLUDED.paused,paused_at=EXCLUDED.paused_at,
-          reason=EXCLUDED.reason,updated_at=EXCLUDED.updated_at`;
+          reason=EXCLUDED.reason,required_checks=EXCLUDED.required_checks,updated_at=EXCLUDED.updated_at`;
       return { branch, headSha: parsed.headSha, status: 'pending', paused, changed: true, resumed: false, reason };
     }
 
@@ -163,7 +171,10 @@ export async function recordStewardDefaultBranchEvent(
     if (parsed.checkStatus === 'red') {
       const reason = `default_branch_ci_red:${parsed.checkKey}`;
       const pausedAt = pausedBefore && existing?.paused_at ? existing.paused_at : nowIso;
-      await sql`UPDATE steward_branch_health SET status='red',paused=1,paused_at=${pausedAt},reason=${reason},updated_at=${nowIso}
+      const prior = Array.isArray(existing?.required_checks) ? existing.required_checks.map(String) : [];
+      const required = prior.includes(parsed.checkKey!) ? prior : [...prior, parsed.checkKey!];
+      await sql`UPDATE steward_branch_health SET status='red',paused=1,paused_at=${pausedAt},reason=${reason},
+        required_checks=${required}::text[],updated_at=${nowIso}
         WHERE repository_id=${repositoryId} AND branch=${branch}`;
       return { branch, headSha: parsed.headSha, status: 'red', paused: true, changed: !pausedBefore, resumed: false, reason };
     }
@@ -173,8 +184,22 @@ export async function recordStewardDefaultBranchEvent(
         WHERE repository_id=${repositoryId} AND branch=${branch}`;
       return { branch, headSha: parsed.headSha, status: 'red', paused: true, changed: false, resumed: false, reason };
     }
+    const required = Array.isArray(existing?.required_checks) ? existing.required_checks.map(String) : [];
+    if (required.length) {
+      const [doneRow] = await sql`SELECT count(*)::int AS n FROM steward_check_states
+        WHERE repository_id=${repositoryId} AND branch=${branch} AND head_sha=${parsed.headSha}
+          AND status='green' AND check_key=ANY(${required}::text[])`;
+      const missing = required.length - Number(doneRow?.n || 0);
+      if (missing > 0) {
+        const reason = `default_branch_ci_waiting:${missing}`;
+        await sql`UPDATE steward_branch_health SET status='pending',paused=1,paused_at=coalesce(paused_at,${nowIso}),reason=${reason},updated_at=${nowIso}
+          WHERE repository_id=${repositoryId} AND branch=${branch}`;
+        return { branch, headSha: parsed.headSha, status: 'pending', paused: true, changed: false, resumed: false, reason };
+      }
+    }
     const reason = 'default_branch_ci_green';
-    await sql`UPDATE steward_branch_health SET status='green',paused=0,resumed_at=${nowIso},reason=${reason},updated_at=${nowIso}
+    await sql`UPDATE steward_branch_health SET status='green',paused=0,resumed_at=${nowIso},reason=${reason},
+      required_checks='{}'::text[],updated_at=${nowIso}
       WHERE repository_id=${repositoryId} AND branch=${branch}`;
     return { branch, headSha: parsed.headSha, status: 'green', paused: false, changed: !pausedBefore && existing?.status !== 'green', resumed: pausedBefore, reason };
   });
