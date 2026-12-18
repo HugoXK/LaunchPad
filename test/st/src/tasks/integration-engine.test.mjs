@@ -47,6 +47,7 @@ export async function fixture(t,mode='clean',options={}){
  const gitSrv=await gitServer(t,gitRoot,'fixture-token-for-GitHub');
  const gitCache=new GitCache(join(root,'git-cache'));
  let main=base,pr=null,puts=0,restBranchWrites=0,modelCalls=0,qaCalls=0,factsWait=null,factsEntered=false,staleBase=false,failedChecks=options.failedChecks??0;
+ const reviewCheckRuns=[];let nextCheckRunId=9000;
  const server=createServer(async(req,res)=>{try{
   let raw='';for await(const chunk of req)raw+=chunk;const body=raw?JSON.parse(raw):{},url=new URL(req.url,'http://fixture'),p=url.pathname;
   const send=(v,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(v));};
@@ -113,6 +114,18 @@ export async function fixture(t,mode='clean',options={}){
   if(p.endsWith('/pulls')&&req.method==='POST'){pr={id:1,node_id:'PR_fixture',number:1,state:'open',draft:false,user:{id:999},head:{ref:body.head},title:body.title,body:body.body,html_url:'https://github.invalid/pull/1'};return send(currentPR());}
   if(p.endsWith('/pulls')&&req.method==='GET')return send(pr?[currentPR()]:[]);
   if(p.endsWith('/pulls/1')){if(req.method==='PATCH')Object.assign(pr,body);return send(currentPR());}
+  if(p.endsWith('/check-runs')&&req.method==='POST'){
+   if(body.external_id&&reviewCheckRuns.some(run=>run.external_id===body.external_id))return send({message:'already_exists'},422);
+   const run={id:nextCheckRunId++,name:body.name,head_sha:body.head_sha,external_id:body.external_id,status:body.status,conclusion:body.conclusion,output:body.output};
+   reviewCheckRuns.push(run);return send(run,201);
+  }
+  const checkRunPatch=/\/check-runs\/(\d+)$/.exec(p);
+  if(checkRunPatch&&req.method==='PATCH'){
+   const run=reviewCheckRuns.find(item=>item.id===Number(checkRunPatch[1]));if(!run)return send({message:'not_found'},404);
+   Object.assign(run,{status:body.status??run.status,conclusion:body.conclusion??run.conclusion,output:body.output??run.output});return send(run);
+  }
+  if(p.endsWith('/check-runs')&&req.method==='GET'&&url.searchParams.has('check_name'))
+   return send({total_count:reviewCheckRuns.length,check_runs:reviewCheckRuns.filter(run=>run.name===url.searchParams.get('check_name'))});
   if(p.endsWith('/check-runs'))return send({check_runs:failedChecks-->0?[{id:99,name:'Install packages',status:'completed',conclusion:'failure'}]:[]});
   if(p.endsWith('/status'))return send({state:'pending',statuses:[]});
   if(p.endsWith('/pulls/1/merge')&&req.method==='PUT'){
