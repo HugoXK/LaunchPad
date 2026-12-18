@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { oldSql } from '../../../dist/db/old-sql.js';
 import { harness, setup, account, repository, testPassword } from '../../fixtures/helpers.mjs';
 import { consoleSave } from '../helpers/console-save.mjs';
 
@@ -18,6 +19,34 @@ async function fixture() {
       repo, number, title, state, at, at, at, at,
     );
   };
+  // #54: internal Issue/PR daily flow facts (same UTC-day contract as the public board).
+  const flowDaysAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const control = oldSql(h.store.pg);
+  await control.run(
+    `INSERT INTO issue_lifecycle_metrics(repository_id,issue_number,title,state,author_login,created_at,closed_at,updated_at)
+     VALUES('101',501,'Flow issue open','open','flow',?,NULL,?)`,
+    flowDaysAgo(2), flowDaysAgo(0),
+  );
+  await control.run(
+    `INSERT INTO issue_lifecycle_metrics(repository_id,issue_number,title,state,author_login,created_at,closed_at,updated_at)
+     VALUES('101',502,'Flow issue closed','closed','flow',?,?,?)`,
+    flowDaysAgo(3), flowDaysAgo(1), flowDaysAgo(1),
+  );
+  await control.run(
+    `INSERT INTO pr_lifecycle_metrics(repository_id,pr_number,title,state,is_draft,is_bot_pr,author_login,base_ref,head_ref,mergeable_state,created_at,merged_at,closed_at,updated_at)
+     VALUES('101',601,'Flow PR merged','merged',0,0,'flow','main','flow/a','clean',?,?,?,?)`,
+    flowDaysAgo(2), flowDaysAgo(1), flowDaysAgo(1), flowDaysAgo(1),
+  );
+  await control.run(
+    `INSERT INTO pr_lifecycle_metrics(repository_id,pr_number,title,state,is_draft,is_bot_pr,author_login,base_ref,head_ref,mergeable_state,created_at,closed_at,updated_at)
+     VALUES('101',602,'Flow PR closed','closed',0,0,'flow','main','flow/b','clean',?,?,?)`,
+    flowDaysAgo(3), flowDaysAgo(1), flowDaysAgo(1),
+  );
+  await control.run(
+    `INSERT INTO pr_metrics_backfill_jobs(repository_id,status,lookback_days,next_run_at,updated_at)
+     VALUES('101','completed',180,0,?)`,
+    flowDaysAgo(0),
+  );
 
   // #101: pr_opened
   await seedIssue('101', 101, 'Fix webhook retry backoff overflow', 'open', '2026-11-20T11:30:00.000Z');
@@ -124,6 +153,19 @@ test('Issue Progress view displays clear auto-dev statuses, filters, expandable 
     await expect(page.locator('[data-issue-group="needs_human"] strong')).toHaveText('3');
     await expect(page.locator('[data-issue-group="skipped"] strong')).toHaveText('1');
     await expect(page.locator('.workbench-issue-row')).toHaveCount(6);
+    const flow = page.locator('[data-testid="objects-flow-stats"]');
+    await expect(flow).toBeVisible();
+    await expect(flow.locator('[data-flow-stat="issues:opened"]')).toHaveText('2');
+    await expect(flow.locator('[data-flow-stat="issues:closed"]')).toHaveText('1');
+    await expect(flow.locator('[data-flow-stat="issues:open"]')).toHaveText('1');
+    await expect(flow.locator('[data-flow-stat="prs:opened"]')).toHaveText('2');
+    await expect(flow.locator('[data-flow-stat="prs:merged"]')).toHaveText('1');
+    await expect(flow.locator('[data-flow-stat="prs:closed_unmerged"]')).toHaveText('1');
+    await expect(flow.locator('[data-flow-stat="prs:open"]')).toHaveText('0');
+    await expect(flow).toContainText('历史数据已回填');
+    await flow.locator('[data-flow-window="7d"]').click();
+    await expect(flow.locator('[data-flow-window="7d"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(flow.locator('[data-flow-stat="issues:opened"]')).toHaveText('2');
     await expect(page.locator('[data-issue-number="101"]')).toContainText('→ PR #205');
     await expect(page.locator('[data-issue-number="103"]')).toContainText('请补充浏览器报错日志');
     await expect(page.locator('[data-issue-number="104"]')).toContainText('决定是否保留旧长期令牌');

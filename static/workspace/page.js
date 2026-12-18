@@ -111,6 +111,57 @@ function workspaceOverview() {
   if (isPrsView) subPrLink.setAttribute('aria-current', 'page');
   objectsSwitch.append(subIssueLink, subPrLink);
 
+  // Internal Issue/PR daily flow (#54), shown above the detail lists in the Issue & PR tab.
+  const objectsFlow = element('section', '', 'wb-objects-flow');
+  objectsFlow.dataset.testid = 'objects-flow-stats';
+  objectsFlow.setAttribute('aria-label', 'Issue 与 PR 统计');
+  const flowHead = element('div', '', 'wb-objects-flow-head');
+  flowHead.append(element('h2', 'Issue 与 PR 统计', 'wb-objects-flow-title'));
+  const flowRanges = element('div', '', 'wb-objects-flow-ranges');
+  flowRanges.setAttribute('role', 'group');
+  flowRanges.setAttribute('aria-label', '统计时间范围');
+  let flowWindow = '30d';
+  const flowRangeButtons = new Map();
+  for (const [key, label] of [['7d', '近 7 天'], ['30d', '近 30 天'], ['90d', '近 90 天'], ['all', '全部']]) {
+    const btn = button(label, () => {
+      if (flowWindow === key) return;
+      flowWindow = key;
+      for (const [k, node] of flowRangeButtons) node.setAttribute('aria-pressed', String(k === flowWindow));
+      void loadFlow();
+    }, 'quiet wb-objects-flow-range');
+    btn.dataset.flowWindow = key;
+    btn.setAttribute('aria-pressed', String(key === flowWindow));
+    flowRangeButtons.set(key, btn);
+    flowRanges.append(btn);
+  }
+  flowHead.append(flowRanges);
+  const flowStatus = note('正在读取 Issue 与 PR 统计…');
+  flowStatus.classList.add('wb-objects-flow-status');
+  flowStatus.setAttribute('role', 'status');
+  const flowCards = element('div', '', 'wb-objects-flow-cards');
+  const makeFlowGroup = (kind, title, specs) => {
+    const group = element('div', '', 'wb-objects-flow-group');
+    group.dataset.flowGroup = kind;
+    group.append(element('h3', title, 'wb-objects-flow-group-title'));
+    const stats = element('div', '', 'wb-objects-flow-stats');
+    for (const [key, label] of specs) {
+      const tile = element('div', '', 'wb-objects-flow-stat');
+      tile.dataset.flowStatTile = `${kind}:${key}`;
+      const value = element('strong', '—');
+      value.dataset.flowStat = `${kind}:${key}`;
+      tile.append(element('span', label), value);
+      stats.append(tile);
+    }
+    group.append(stats);
+    return group;
+  };
+  flowCards.append(
+    makeFlowGroup('issues', 'Issue', [['opened', '新增'], ['closed', '关闭'], ['open', '存量']]),
+    makeFlowGroup('prs', 'PR', [['opened', '新增'], ['merged', '合入'], ['closed_unmerged', '关闭未合入'], ['open', '存量']]),
+  );
+  const flowNote = element('p', '', 'wb-objects-flow-note');
+  objectsFlow.append(flowHead, flowStatus, flowCards, flowNote);
+
   // Drill-down bar for full task list route (overview/tasks) with one-click return to 角色视图.
   const drillBar = element('div', '', 'wb-drill-bar');
   drillBar.hidden = viewMode !== 'tasks';
@@ -447,6 +498,7 @@ function workspaceOverview() {
   footer.append(healthStatus, quickLinks);
 
   root.append(
+    ...(viewMode === 'objects' ? [objectsFlow] : []),
     ...(viewMode === 'workbench' ? [workbenchSection] : []),
     ...(viewMode === 'delivery' ? [deliverySection] : []),
     ...(viewMode === 'health' ? [summarySection] : []),
@@ -461,6 +513,7 @@ function workspaceOverview() {
   let roleSignature = '', signature = '', issueSignature = '', prSignature = '', taskReqSeq = 0, issueReqSeq = 0, prReqSeq = 0;
   let latestIssuesList = [];
   let latestPrsList = [];
+  let flowReqSeq = 0, flowLoadedAt = null;
   const expandedIssues = new Set();
   const issueDetails = new Map();
   const issueDetailLoading = new Set();
@@ -643,6 +696,35 @@ function workspaceOverview() {
       issueDetailLoading.delete(issueNumber);
       if (alive() && isIssuesView) renderIssueListNodes();
     }
+  }
+
+  async function loadFlow() {
+    const req = ++flowReqSeq;
+    objectsFlow.setAttribute('aria-busy', 'true');
+    try {
+      const data = await api(`/api/repositories/${encodeURIComponent(id)}/pr-metrics/issue-pr-flow?window=${encodeURIComponent(flowWindow)}`);
+      if (!alive() || req !== flowReqSeq) return;
+      flowLoadedAt = data.generated_at || null;
+      const setBlock = (kind, block, keys) => {
+        for (const key of keys) {
+          const node = objectsFlow.querySelector(`[data-flow-stat="${kind}:${key}"]`);
+          if (node) node.textContent = block?.available ? String(block[key] ?? 0) : '—';
+        }
+      };
+      setBlock('issues', data.issues, ['opened', 'closed', 'open']);
+      setBlock('prs', data.prs, ['opened', 'merged', 'closed_unmerged', 'open']);
+      const rangeLabel = { '7d': '近 7 天', '30d': '近 30 天', '90d': '近 90 天', all: '全部' }[data.window] || data.window;
+      const availability = !data.issues?.available && !data.prs?.available
+        ? '暂无 Issue/PR 统计数据（等待 webhook 或历史回填）'
+        : (data.complete ? '历史数据已回填' : '历史回填中，较早日期数量可能偏少');
+      flowStatus.classList.remove('view-error');
+      flowStatus.setAttribute('role', 'status');
+      flowStatus.textContent = `${rangeLabel} · 按 UTC 日期统计 · ${availability} · 更新于 ${timestamp(flowLoadedAt)}`;
+      flowNote.textContent = '存量按每个 Issue/PR 当前的创建和关闭时间回推；关闭后重开的从创建起算开放；合入的 PR 不计入「关闭未合入」。';
+    } catch (err) {
+      if (!alive() || req !== flowReqSeq || revoke(err)) return;
+      expired(flowStatus, err, flowLoadedAt);
+    } finally { if (req === flowReqSeq) objectsFlow.removeAttribute('aria-busy'); }
   }
 
   async function loadIssues() {
@@ -917,7 +999,7 @@ function workspaceOverview() {
         }
       } else if (viewMode === 'objects') {
         initialLoaded = true;
-        await Promise.all([loadIssues(), loadPrs(), loadRoleBoard(), environment()]);
+        await Promise.all([loadIssues(), loadPrs(), loadFlow(), loadRoleBoard(), environment()]);
       } else if (viewMode === 'roles') {
         initialLoaded = true;
         await Promise.all([loadRoleBoard(), environment()]);

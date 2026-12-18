@@ -645,3 +645,49 @@ button.role-task-chip:hover {
   .ai-profile-head .ai-caption { min-width: 120px; }
   .ai-tabs { gap: 12px; }
 }
+
+/* Issue & PR daily flow stats (#54) */
+.wb-objects-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface, #fff);
+}
+.wb-objects-flow-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.wb-objects-flow-title { margin: 0; font-size: var(--font-size-3, 1rem); }
+.wb-objects-flow-ranges { display: flex; flex-wrap: wrap; gap: 6px; }
+.wb-objects-flow-range[aria-pressed="true"] {
+  background: var(--color-brand);
+  border-color: var(--color-brand);
+  color: var(--color-text-inverse, #fff);
+}
+.wb-objects-flow-status { margin: 0; }
+.wb-objects-flow-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+.wb-objects-flow-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-alt);
+}
+.wb-objects-flow-group-title { margin: 0; font-size: var(--font-size-2, 0.875rem); color: var(--color-text-muted); }
+.wb-objects-flow-stats { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.wb-objects-flow-stat { display: flex; flex-direction: column; gap: 2px; min-width: 72px; }
+.wb-objects-flow-stat span { font-size: var(--font-size-1); color: var(--color-text-muted); }
+.wb-objects-flow-stat strong { font-size: var(--font-size-4, 1.35rem); font-variant-numeric: tabular-nums; }
+.wb-objects-flow-note { margin: 0; font-size: var(--font-size-1); color: var(--color-text-muted); }
