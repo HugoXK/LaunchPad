@@ -448,7 +448,8 @@ test('PrMetricsBackfillWorker supports checkpointed cursor pagination, rate-limi
   const done = await oldSql(h.store.pg).get('SELECT * FROM pr_metrics_backfill_jobs WHERE repository_id=?', '101');
   assert.equal(done.status, 'completed');
   assert.equal(done.scanned_prs, 2);
-  assert.equal(graphqlCalls, 3);
+  // 3 PR pages/calls + 1 optional issues backfill call (the fixture returns no issues nodes)
+  assert.equal(graphqlCalls, 4);
 
   // Verify backfilled Nightly discovery, release, main CI, and formal approval distinction (PR 201 approved vs PR 200 COMMENTED-only)
   const pr201 = await oldSql(h.store.pg).get('SELECT formal_non_author_approved, is_revert FROM pr_lifecycle_metrics WHERE repository_id=? AND pr_number=201', '101');
