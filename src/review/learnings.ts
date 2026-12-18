@@ -399,7 +399,7 @@ export async function reviewLearningsForInjection(
     rows = await store.pg.sql`SELECT * FROM review_learnings WHERE repository_id=${repositoryId}
       AND status='active' AND deleted_at IS NULL ORDER BY updated_at DESC, id`;
   } catch (error) {
-    // The table arrives with migration 0053; a test fixture that opens an older snapshot simply has no learnings.
+    // The table arrives with migration 0055; a test fixture that opens an older snapshot simply has no learnings.
     if ((error as any)?.code === '42P01') return { version: 1, learnings: [] };
     throw error;
   }
