@@ -74,15 +74,18 @@ const cleaner = (redactor?: Redactor) => (value: unknown, limit: number) => {
   return oneLine(text, limit);
 };
 const iso = (value: unknown): string | null => {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (typeof value === 'number') return Number.isFinite(value) ? new Date(value).toISOString() : null;
   if (typeof value !== 'string' || !value) return null;
   const ms = Date.parse(value);
   return Number.isNaN(ms) ? null : new Date(ms).toISOString();
 };
 const timeOf = (value: unknown): number => {
+  if (value instanceof Date) return value.getTime();
   const ms = typeof value === 'string' ? Date.parse(value) : typeof value === 'number' ? value : NaN;
   return Number.isNaN(ms) ? 0 : ms;
 };
-const pathLike = /^[A-Za-z0-9_.@+#-]+(?:\/[A-Za-z0-9_.@+#-]+)+$|^[A-Za-z0-9_.@+#-]+\.[A-Za-z0-9]{1,8}$/;
+const pathLike = /^(?!.*\s)[^/]+(?:\/[^/\s]+)+$|^(?!.*\s)[^/\s]+\.[A-Za-z0-9]{1,8}$/;
 const cleanPath = (clean: (value: unknown, limit: number) => string, value: unknown): string | null => {
   let path = String(value ?? '').trim().replace(/^\.\//, '').replace(/^\/+/, '').replace(/\\/g, '/');
   if (!path || path.length > 300 || !pathLike.test(path)) return null;

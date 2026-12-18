@@ -3,45 +3,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { harness, setup, account, repository } from '../../../fixtures/helpers.mjs';
-import { seed } from '../../../fixtures/store.mjs';
 import { queries } from '../../../../dist/app/queries.js';
 
 test('progress endpoint derives stages, files and verification from task events and enforces visibility', async t => {
   const h = await harness(t), { admin } = await setup(h), a = await account(admin);
   await repository(admin, a.id, '101');
   const secret = 'SECRET_ST_VALUE_12345';
-  await seed(h.store, `INSERT INTO tasks(id,repository_id,kind,status,summary,phase,created_at,updated_at)
-    VALUES('t-49','101','development.issue','running','实现控制台只读过程进度','model','2026-12-18T08:00:00Z','2026-12-18T08:05:00Z')`);
-  await seed(h.store, "UPDATE tasks SET runtime_ms=12000, active_since=NULL, updated_at='2026-12-18T08:05:00Z' WHERE id='t-49'");
-  await seed(h.store, `INSERT INTO issue_development_progress(task_id,repository_id,number,language,milestones,created_at,updated_at)
-    VALUES('t-49','101',49,'zh',?,'2026-12-18T08:00:00Z','2026-12-18T08:05:00Z')`, JSON.stringify({
+  const sql = h.store.pg.sql;
+  await sql`INSERT INTO tasks(id,repository_id,kind,status,summary,phase,created_at,updated_at)
+    VALUES('t-49','101','development.issue','running','实现控制台只读过程进度','model','2026-12-18T08:00:00Z','2026-12-18T08:05:00Z')`;
+  await sql`UPDATE tasks SET runtime_ms=12000, active_since=NULL, updated_at='2026-12-18T08:05:00Z' WHERE id='t-49'`;
+  await sql`INSERT INTO issue_development_progress(task_id,repository_id,number,language,milestones,created_at,updated_at)
+    VALUES('t-49','101',49,'zh',${JSON.stringify({
     plan: { at: '2026-12-18T08:01:00Z', conclusion: 'PRIVATE_PLAN_CONCLUSION', changes: ['src/a.ts', 'src/c.ts', 'and some prose'] },
     start: { goal: 'PRIVATE_START_PROSE' },
-  }));
-  await seed(h.store, `INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
-    VALUES('t-49','tool_started',?,'2026-12-18T08:02:00Z','run-dev','agent')`,
-    JSON.stringify({ call_id: 'w1', name: 'write_file', arguments: { path: 'src/a.ts', content: 'PRIVATE_FILE_CONTENT' } }));
-  await seed(h.store, `INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
-    VALUES('t-49','tool_observation',?,'2026-12-18T08:02:05Z','run-dev','tool')`,
-    JSON.stringify({ call_id: 'w1', name: 'write_file', observation: { bytes: 42 } }));
-  await seed(h.store, `INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
-    VALUES('t-49','tool_started',?,'2026-12-18T08:03:00Z','run-dev','agent')`,
-    JSON.stringify({ call_id: 'r1', name: 'run_command', arguments: { command: `GH_TOKEN=${secret} npm test --token abc123456789` } }));
-  await seed(h.store, `INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
-    VALUES('t-49','tool_observation',?,'2026-12-18T08:03:20Z','run-dev','tool')`,
-    JSON.stringify({ call_id: 'r1', name: 'run_command', observation: { exit_code: 0, output: `PRIVATE_RAW_OUTPUT ${secret}` } }));
-  await seed(h.store, `INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
-    VALUES('t-49','tool_started',?,'2026-12-18T08:04:00Z','run-dev','agent')`,
-    JSON.stringify({ call_id: 'rd1', name: 'read_file', arguments: { path: 'src/b.ts' } }));
-  await seed(h.store, `INSERT INTO task_runs(id,task_id,kind,attempt,revision,started_at,status,context_snapshot,config_snapshot,role,harness)
-    VALUES('run-dev','t-49','execution',1,1,'2026-12-18T08:00:05Z','running','{}','{}','dev','pi')`);
-  // Task logs: legacy tool/command logs plus a model log the endpoint must not read or expose.
-  await seed(h.store, `INSERT INTO task_logs(id,task_id,repository_id,content,created_at)
-    VALUES('log-model','t-49','101',?,'2026-12-18T08:00:10Z')`,
-    JSON.stringify({ type: 'model', content: 'PRIVATE_MODEL_THOUGHT', tool_calls: [] }));
-  await seed(h.store, `INSERT INTO task_logs(id,task_id,repository_id,content,created_at)
-    VALUES('log-lint','t-49','101',?,'2026-12-18T08:04:10Z')`,
-    JSON.stringify({ type: 'command', command: 'npm run lint', exit_code: 1, output: 'PRIVATE_LINT_OUTPUT' }));
+  })}::text,'2026-12-18T08:00:00Z','2026-12-18T08:05:00Z')`;
+  await sql`INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
+    VALUES('t-49','tool_started',${JSON.stringify({ call_id: 'w1', name: 'write_file', arguments: { path: 'src/a.ts', content: 'PRIVATE_FILE_CONTENT' } })},'2026-12-18T08:02:00Z','run-dev','agent')`;
+  await sql`INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
+    VALUES('t-49','tool_observation',${JSON.stringify({ call_id: 'w1', name: 'write_file', observation: { bytes: 42 } })},'2026-12-18T08:02:05Z','run-dev','tool')`;
+  await sql`INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
+    VALUES('t-49','tool_started',${JSON.stringify({ call_id: 'r1', name: 'run_command', arguments: { command: `GH_TOKEN=${secret} npm test --token abc123456789` } })},'2026-12-18T08:03:00Z','run-dev','agent')`;
+  await sql`INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
+    VALUES('t-49','tool_observation',${JSON.stringify({ call_id: 'r1', name: 'run_command', observation: { exit_code: 0, output: `PRIVATE_RAW_OUTPUT ${secret}` } })},'2026-12-18T08:03:20Z','run-dev','tool')`;
+  await sql`INSERT INTO task_history(task_id,type,data,created_at,run_id,actor)
+    VALUES('t-49','tool_started',${JSON.stringify({ call_id: 'rd1', name: 'read_file', arguments: { path: 'src/b.ts' } })},'2026-12-18T08:04:00Z','run-dev','agent')`;
+  await sql`INSERT INTO task_runs(id,task_id,kind,attempt,revision,started_at,status,context_snapshot,config_snapshot,role,harness)
+    VALUES('run-dev','t-49','execution',1,1,'2026-12-18T08:00:05Z','running','{}','{}','dev','pi')`;
+  // Task logs: legacy command logs plus a model log the endpoint must not read or expose.
+  await sql`INSERT INTO task_logs(id,task_id,repository_id,content,created_at)
+    VALUES('log-model','t-49','101',${JSON.stringify({ type: 'model', content: 'PRIVATE_MODEL_THOUGHT', tool_calls: [] })},'2026-12-18T08:00:10Z')`;
+  await sql`INSERT INTO task_logs(id,task_id,repository_id,content,created_at)
+    VALUES('log-lint','t-49','101',${JSON.stringify({ type: 'command', command: 'npm run lint', exit_code: 1, output: 'PRIVATE_LINT_OUTPUT' })},'2026-12-18T08:04:10Z')`;
 
   const res = await admin('/api/tasks/t-49/progress');
   assert.equal(res.status, 200);
