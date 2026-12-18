@@ -36,7 +36,28 @@
 .knowledge-more[open]{flex-basis:100%}
 .knowledge-more>div{margin:4px 0 0;padding:8px;border:1px solid var(--color-border);border-radius:var(--radius-card)}
 .knowledge-editor{margin-top:20px;min-width:0;display:flex;flex-direction:column;gap:12px}.knowledge-editor label{display:flex;flex-direction:column;gap:8px;min-width:0}.knowledge-editor textarea{width:100%;min-width:0;min-height:220px;max-height:65vh;resize:vertical;box-sizing:border-box}.knowledge-editor-actions{display:flex;gap:10px;position:sticky;bottom:0;padding:12px 0;background:var(--color-surface);z-index:1}.knowledge-conflict{padding:12px;border:1px solid var(--color-border);min-width:0}.knowledge-dialog{max-width:520px;width:calc(100vw - 40px)}.knowledge-dialog form{display:flex;flex-direction:column;gap:16px}.knowledge-dialog label{display:flex;flex-direction:column;gap:8px}
+.learning-list{display:flex;flex-direction:column;gap:12px;margin-top:14px}
+.learning-list>.muted{margin:0}
+.learning-card{border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-surface);padding:16px;min-width:0}
+.learning-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.learning-card-head h3{margin:0;font-size:15px;line-height:1.5;overflow-wrap:anywhere;flex:1;min-width:180px}
+.learning-meta{display:flex;flex-wrap:wrap;gap:4px 8px;margin:8px 0;font-size:12px;color:var(--color-text-muted);overflow-wrap:anywhere}
+.learning-meta a{overflow-wrap:anywhere}
+.learning-card p{margin:6px 0;overflow-wrap:anywhere}
+.learning-example{font-size:13px;line-height:1.5}
+.learning-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.learning-card button.quiet{background:transparent;color:var(--color-text);border:1px solid var(--color-border);box-shadow:none}
+.learning-editor{display:flex;flex-direction:column;gap:10px;margin-top:12px;min-width:0}
+.learning-editor label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:13px}
+.learning-editor textarea{width:100%;min-width:0;box-sizing:border-box;resize:vertical}
+.learning-editor-actions{display:flex;flex-wrap:wrap;gap:8px}
+@media(max-width:767px){
+  .learning-card{padding:12px}
+  .knowledge-learnings .knowledge-main{padding:14px}
+  .learning-actions button,.learning-editor-actions button{min-height:44px}
+}
 @media(min-width:768px) and (pointer:fine){
+  .knowledge-workspace{--control-min:32px}
   .knowledge-tree{--control-min:32px}
 }
 @media(min-width:1180px){

@@ -405,7 +405,7 @@ export class ManagementService {
     catch(error){if(!(error instanceof HttpError||error instanceof TaskError))throw error;taskCreation={allowed:false,reason:error.code};}
     const roles=await roleApi(this.store,this.user(actor),'GET',new URL('http://local/api/repositories/'+project+'/roles'),{}) as {configuration:any;preview:{error?:string}[]};
     const policy=await readPolicy(this.store,project);
-    return traceClean({project_id:project,revision:await this.revision({project_id:project}),bot_identity:await resolveBotIdentity(this.store,project),task_creation:taskCreation,auto_merge_policy:autoMergePolicy(this.store,project,policy),direct_branch_writes:directBranchWrites(this.store,project,policy),
+    return traceClean({project_id:project,revision:await this.revision({project_id:project}),bot_identity:await resolveBotIdentity(this.store,project),task_creation:taskCreation,auto_merge_policy:autoMergePolicy(this.store,project,policy),direct_branch_writes:directBranchWrites(this.store,project,policy),review_learning_mode:policy?.review_learning_mode==='direct'?'direct':'confirm',
       manager:{capability_ceiling:manager.capability_ceiling,prompt:manager.prompt,standing_rules:manager.standing_rules,events:manager.events,rules:manager.rules,migration:manager.migration},
       roles:{...roles,version:parameterHash(roles.configuration),roles:roles.configuration.roles.map((r:any)=>({...r,source:roles.configuration.follows_default?'builtin':'console'}))},
       skills:rules.files.filter((f:any)=>f.path.startsWith('.agents/skills/')).map((f:any)=>({path:f.path,source:f.source,version:sources.sha,content:f.effective})),

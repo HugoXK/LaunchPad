@@ -430,7 +430,7 @@ export async function management(store: Store, user: Actor, method: string, url:
 export async function updatePolicy(store:Store,user:Actor,id:string,body:Json):Promise<Json> {
   repository(store,user,id);
       fields(body, ['model_id', 'capability_ceiling', 'review_enabled', 'development_enabled', 'actions_failures_enabled', 'enabled', 'base_branch',
-        'review_issues','review_pull_requests','review_pr_updates','review_issue_updates','review_pr_discussion','review_language','task_concurrency','role_concurrency','command_timeout_seconds','delivery_gates',
+        'review_issues','review_pull_requests','review_pr_updates','review_issue_updates','review_pr_discussion','review_language','review_learning_mode','task_concurrency','role_concurrency','command_timeout_seconds','delivery_gates',
         'review_label','development_label','developing_label','needs_human_label','auto_merge_policy','direct_branch_writes']);
       const labels = Object.fromEntries(['review_label', 'development_label', 'developing_label', 'needs_human_label']
         .filter(key => body[key] !== undefined).map(key => [key, body[key]])) as Partial<Labels>;
@@ -441,6 +441,7 @@ export async function updatePolicy(store:Store,user:Actor,id:string,body:Json):P
         : (Number.isSafeInteger(body.command_timeout_seconds) && (body.command_timeout_seconds as number) >= 10 && (body.command_timeout_seconds as number) <= 7200 ? body.command_timeout_seconds as number : fail(400, 'invalid_command_timeout', 'command_timeout_seconds'));
       for (const key of ['review_issues', 'review_pull_requests', 'review_pr_updates', 'review_issue_updates', 'review_pr_discussion']) if (body[key] !== undefined && typeof body[key] !== 'boolean') fail(400, 'invalid_policy');
       if (body.review_language !== undefined && (typeof body.review_language !== 'string' || !['auto', 'zh', 'en'].includes(body.review_language))) fail(400, 'invalid_review_language');
+      if (body.review_learning_mode !== undefined && (typeof body.review_learning_mode !== 'string' || !['confirm', 'direct'].includes(body.review_learning_mode))) fail(400, 'invalid_review_learning_mode');
       for (const key of ['review_enabled', 'development_enabled', 'actions_failures_enabled', 'enabled']) if (body[key] !== undefined && typeof body[key] !== 'boolean') fail(400, 'invalid_policy');
       const policy = await store.pg.transaction(async sql => {
       await lockProjectConfiguration(sql, id);
@@ -472,6 +473,7 @@ export async function updatePolicy(store:Store,user:Actor,id:string,body:Json):P
           review_issue_updates: keep('review_issue_updates', Number(body.review_issue_updates)),
           review_pr_discussion: keep('review_pr_discussion', Number(body.review_pr_discussion)),
           review_language: keep('review_language', String(body.review_language)),
+          review_learning_mode: keep('review_learning_mode', String(body.review_learning_mode)),
           base_branch: keep('base_branch', String(body.base_branch)),
           ...(body.auto_merge_policy !== undefined ? { auto_merge_policy: String(body.auto_merge_policy) } : {}),
           ...(body.direct_branch_writes !== undefined ? { direct_branch_writes: Number(body.direct_branch_writes) } : {}),
@@ -493,6 +495,8 @@ export async function updatePolicy(store:Store,user:Actor,id:string,body:Json):P
             store.audit(user.id, 'policy.auto_merge', `${autoMergePolicy(store, id, previous)} -> ${body.auto_merge_policy}`, id);
           if (body.direct_branch_writes !== undefined && body.direct_branch_writes !== directBranchWrites(store, id, previous))
             store.audit(user.id, 'policy.direct_branch_writes', `${directBranchWrites(store, id, previous)} -> ${body.direct_branch_writes}`, id);
+          if (body.review_learning_mode !== undefined && body.review_learning_mode !== (previous.review_learning_mode || 'confirm'))
+            store.audit(user.id, 'policy.review_learning_mode', `${previous.review_learning_mode || 'confirm'} -> ${body.review_learning_mode}`, id);
           store.audit(user.id, 'policy.updated', id, id);
         });
         return await readPolicy(store, id);

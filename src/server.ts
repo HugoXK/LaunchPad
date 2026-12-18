@@ -6,6 +6,7 @@ import { secretAccess } from './projects/secret-access.js';
 import { RelayBinariesService, resolveRelayBinariesDir } from './projects/relay-binaries.js';
 import { bindStoreClusterHub, unbindStoreClusterHub } from './projects/ssh-access.js';
 import { knowledgeFilesApi } from './projects/knowledge-files.js';
+import { reviewLearningsApi } from './review/learnings.js';
 import { registerKnowledge } from './memory/management.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { consoleAssets } from './console/assets.js';
@@ -734,7 +735,7 @@ export function createControlPlane(options: Options, security: { trustedProxies?
     const taskId = /^\/api\/tasks\/([^/]+)/.exec(path)?.[1];
     if (taskId) resourceProject = (await store.pg.sql`SELECT repository_id FROM tasks WHERE id=${taskId}`)[0]?.repository_id;
     const capability = /\/releases(?:\/|$)/.test(path) ? 'release.manage' : /\/(?:roles|skills)(?:\/|$)/.test(path) ? 'roles.edit'
-      : /\/(?:memory|memories|memory-consolidation|knowledge|knowledge-files|knowledge-directories|notes)(?:\/|$)/.test(path) ? 'knowledge.write'
+      : /\/(?:memory|memories|memory-consolidation|knowledge|knowledge-files|knowledge-directories|notes|review-learnings)(?:\/|$)/.test(path) ? 'knowledge.write'
       : (path.startsWith('/api/tasks') || /\/overview\/(?:evaluate|goals|findings)(?:\/|$)/.test(path)) ? 'tasks.write' : 'config.write';
     // Every write and GitHub call rechecks the current grants (#521): the guard authorizes the target project, and
     // assertCurrent replays whatever else this request was authorized for once the principal has lost some authority.
@@ -813,6 +814,7 @@ export function createControlPlane(options: Options, security: { trustedProxies?
       ?? await sshTargetsApi(store, user, method, url, input)
       ?? await projectSecretsApi(store, user, method, url, input, ()=>secretAccess.reconcile())
       ?? await knowledgeFilesApi(store, options.projects?.manager, user, method, url, input)
+      ?? await reviewLearningsApi(store, current, method, url, input)
       ?? await projectTools.api(user, method, url, input)
       ?? await options.engine?.api(user, method, url, input)
       ?? await taskCommands.api(user, method, url, input)
@@ -831,7 +833,7 @@ export function createControlPlane(options: Options, security: { trustedProxies?
     context.principal_id, sessionHash);
     if (!result) return fail(404, 'not_found');
     // List visibility, board publication/configuration, account switching, skill library metadata and notes never change the desired state of a project computer.
-    const consoleOnly = /^\/api\/installations\/[1-9]\d*(?:\/(?:restore|board))?$/.test(path) || /^\/api\/repositories\/[^/]+\/(?:account|board|overview|pr-metrics|ssh-targets|secrets|notes|knowledge-files|knowledge-directories|memory-consolidation|releases|skills|node|responsibilities|roles\/(?:resolve|probe-model))(?:\/.*)?$/.test(path);
+    const consoleOnly = /^\/api\/installations\/[1-9]\d*(?:\/(?:restore|board))?$/.test(path) || /^\/api\/repositories\/[^/]+\/(?:account|board|overview|pr-metrics|ssh-targets|secrets|notes|knowledge-files|knowledge-directories|memory-consolidation|review-learnings|releases|skills|node|responsibilities|roles\/(?:resolve|probe-model))(?:\/.*)?$/.test(path);
     if (mutation && !consoleOnly && (path.startsWith('/api/repositories') || path.startsWith('/api/installations') || path === '/api/settings')) void options.projects?.reconcile().catch(() => {});
     const activatedRepo = method === 'POST' ? /^\/api\/installations\/([1-9]\d*)\/activate$/.exec(path)?.[1] : undefined;
     if (activatedRepo) githubLogin.identity?.scheduleRepositoryMemberSync(activatedRepo);

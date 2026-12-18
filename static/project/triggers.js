@@ -34,6 +34,7 @@ function projectPermissionsPolicyForm(save, editable) {
   const savedQa = policy.delivery_gates?.pull_request_qa !== false;
   const savedAutoMerge = policy.auto_merge_policy || 'disallow';
   const savedDirectWrites = Number(policy.direct_branch_writes ?? 0) === 1;
+  const savedLearningMode = policy.review_learning_mode === 'direct' ? 'direct' : 'confirm';
 
   const ceilingGroup = automationLadder({
     name: 'capability_ceiling',
@@ -55,6 +56,16 @@ function projectPermissionsPolicyForm(save, editable) {
   });
 
   const directWrites = checkbox('direct_branch_writes', savedDirectWrites, '允许直接写分支');
+  const learningModeSelect = element('select');
+  learningModeSelect.name = 'review_learning_mode';
+  learningModeSelect.setAttribute('aria-label', 'PR 检视经验生效方式');
+  for (const [value, label] of [
+    ['confirm', '需维护者确认后生效（默认）'],
+    ['direct', '维护者显式指令直写为生效'],
+  ]) {
+    const option = element('option', label); option.value = value; option.selected = value === savedLearningMode; learningModeSelect.append(option);
+  }
+  const learningModeField = element('label', 'PR 检视经验（Learnings）生效方式'); learningModeField.append(learningModeSelect);
   const mergeCapHint = note('');
   mergeCapHint.dataset.testid = 'policy-merge-cap-hint';
   const syncMergeHint = level => {
@@ -73,17 +84,21 @@ function projectPermissionsPolicyForm(save, editable) {
     autoMergeGroup,
     directWrites,
     note('允许直接写分支仅对「可合并」档项目角色生效（飞书群和助手始终只通过任务改代码）；写默认分支仍受自动合并策略约束。'),
+    learningModeField,
+    note('PR 检视中，维护者的纠正回复可沉淀为项目检视经验并注入后续检视。默认先存为待确认，在项目知识页确认后生效；直写模式仅对维护者「记住 / 以后不要」等显式指令直接生效，非指令纠正仍需确认。凭据、.github/workflows/ 与权限策略边界永不沉淀。'),
     mergeCapHint,
   ], async form => {
     const nextCeiling = form.elements.capability_ceiling.value;
     const nextQa = form.elements.pull_request_qa.checked;
     const nextAutoMerge = form.elements.auto_merge_policy.value;
     const nextDirect = form.elements.direct_branch_writes.checked;
+    const nextLearningMode = form.elements.review_learning_mode.value;
     const patch = {};
     if (nextCeiling !== savedCeiling) patch.capability_ceiling = nextCeiling;
     if (nextQa !== savedQa) patch.delivery_gates = { pull_request_qa: nextQa };
     if (nextAutoMerge !== savedAutoMerge) patch.auto_merge_policy = nextAutoMerge;
     if (nextDirect !== savedDirectWrites) patch.direct_branch_writes = nextDirect;
+    if (nextLearningMode !== savedLearningMode) patch.review_learning_mode = nextLearningMode;
     if (Object.keys(patch).length) await save(patch);
   }, { editable, draftKey: 'policy-permissions', hideActions: true });
   formCard.classList.add('project-permissions-card');

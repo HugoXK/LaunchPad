@@ -38,9 +38,16 @@ const knowledgeWriteFaults = {
 function knowledgeSection() {
   const owner = knowledgeIdentity();
   if (knowledgeOwner !== owner) resetKnowledgeFiles(); knowledgeOwner = owner;
-  const repo = current.id, endpoint = `/api/repositories/${repo}/knowledge-files`, root = element('section', '', 'knowledge-workspace');
-  root.setAttribute('aria-label', '项目文件');
+  const repo = current.id, endpoint = `/api/repositories/${repo}/knowledge-files`;
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  const tab = params.get('tab') === 'learnings' ? 'learnings' : 'files';
+  const tabs = projectSubTabs('项目知识页签', [
+    { key: 'files', label: '知识文件', href: `#/projects/${repo}/knowledge`, testId: 'knowledge-tab-files' },
+    { key: 'learnings', label: '检视偏好', href: `#/projects/${repo}/knowledge?tab=learnings`, testId: 'knowledge-tab-learnings' },
+  ], tab);
+  if (tab === 'learnings') return [tabs, knowledgeLearningsSection(repo)];
+  const root = element('section', '', 'knowledge-workspace');
+  root.setAttribute('aria-label', '项目文件');
   const saved = knowledgeViews.get(repo), state = saved || { directory: '', file: null, revision: null, screen: 'directory', expanded: new Set(['']), drafts: new Map(), query: '', trash: false, historyScroll: 0 };
   if (params.size || history.state?.knowledge === repo) Object.assign(state, { directory: params.get('directory') || '', file: params.get('file'), revision: params.has('revision') ? Number(params.get('revision')) : null, screen: params.get('history') === '1' ? 'history' : params.has('file') ? 'preview' : 'directory', query: params.get('query') || '', trash: params.get('deleted') === '1' });
   knowledgeViews.set(repo, state);
@@ -435,5 +442,154 @@ function knowledgeSection() {
       onRefreshFiles: () => void refresh(),
     }));
   }
-  draw(); void refresh(); return [root];
+  draw(); void refresh(); return [tabs, root];
+}
+
+// Project review learnings learned from trusted maintainers' PR replies (#51). Read-only members see the list and its
+// source links; knowledge.write holders confirm, edit, disable/enable or delete a learning with the revision they read.
+function knowledgeLearningsSection(repo) {
+  const endpoint = `/api/repositories/${repo}/review-learnings`;
+  const root = element('section', '', 'knowledge-workspace knowledge-learnings');
+  root.setAttribute('aria-label', '项目检视偏好');
+  const status = element('div', '', 'knowledge-status'); status.setAttribute('role', 'alert');
+  const main = element('div', '', 'knowledge-main');
+  const body = element('div', '', 'learning-list');
+  const modeNote = note('');
+  const refresh = button('刷新检视偏好', () => void load(), 'quiet');
+  const actions = element('div', '', 'actions');
+  actions.append(refresh);
+  main.append(element('h2', '检视偏好（Learnings）'),
+    note('这里存放从维护者 PR 检视回复中沉淀的项目约定，后续 PR 检视会按改动路径与关键词选择性注入，最多 4 条。仅仓库维护者或项目管理员的有效回复会被采纳；凭据、.github/workflows/ 与权限策略边界永不沉淀。'),
+    modeNote, actions, body);
+  root.append(status, main);
+  let data = null, editingId = null, draft = null, busy = false, epoch = 0;
+  const owner = knowledgeIdentity();
+  const stillLive = token => root.isConnected && knowledgeIdentity() === owner && current?.id === repo && current.section === 'knowledge' && token === epoch;
+  async function load() {
+    const token = ++epoch; status.replaceChildren(note('正在读取检视偏好…'));
+    try {
+      const result = await api(endpoint);
+      if (!stillLive(token)) return;
+      data = result; status.replaceChildren(); paint();
+    } catch (error) {
+      if (!stillLive(token)) return;
+      if ([401, 403].includes(error.status) || error.code === 'repository_not_found') {
+        data = null; body.replaceChildren(); modeNote.textContent = '';
+        status.replaceChildren(note('检视偏好访问权限已失效。请重新登录或联系管理员。')); return;
+      }
+      status.replaceChildren(element('p', readErrorText(error), 'view-error'), button('重试读取', () => void load(), 'quiet'));
+    }
+  }
+  const modeText = mode => mode === 'direct'
+    ? '当前生效方式：维护者显式指令直写（非指令纠正仍需在下方确认）。可在「基本与自动化」中调整。'
+    : '当前生效方式：维护者回复先存为待确认，需在下方确认后才会注入检视。可在「基本与自动化」中改为显式指令直写。';
+  const statusBadge = value => value === 'active' ? badge('生效中', 'info') : value === 'pending' ? badge('待确认', 'warning') : badge('已停用', 'muted');
+  const errorText = error => error.code === 'review_learning_revision_conflict' ? '这条检视偏好已被其他人更新，请刷新后重试。'
+    : error.code === 'review_learning_state_conflict' ? '状态已变化，请刷新后重试。'
+    : error.code === 'review_learning_redline' ? '内容触发红线拒绝清单（凭据、工作流或权限策略边界），不能保存。'
+    : readErrorText(error);
+  const showError = error => { status.replaceChildren(element('p', errorText(error), 'view-error')); };
+  const save = async (method, path, payload, done) => {
+    if (busy) return; busy = true; const token = ++epoch; status.replaceChildren(note('正在保存…'));
+    try {
+      await api(path, method, payload);
+      if (!stillLive(token)) return;
+      busy = false; status.replaceChildren(); editingId = null; draft = null;
+      if (done) done(); await load();
+    } catch (error) {
+      if (!stillLive(token)) return;
+      busy = false; showError(error);
+      if (error.code === 'review_learning_revision_conflict' || error.code === 'review_learning_state_conflict') await load();
+    }
+  };
+  const setAction = (learning, action) => save('PATCH', `${endpoint}/${encodeURIComponent(learning.id)}`, { expected_revision: learning.revision, action });
+  const remove = async learning => {
+    if (busy) return;
+    if (typeof askConfirm === 'function' && !await askConfirm({ title: '删除这条检视偏好？', body: ['删除后不再注入后续检视，记录会从列表移除。'], action: '删除', danger: true })) return;
+    await save('DELETE', `${endpoint}/${encodeURIComponent(learning.id)}`, { expected_revision: learning.revision });
+  };
+  const metaLink = (href, text) => { const a = element('a', text); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
+  function editor(learning) {
+    if (editingId !== learning.id || !draft) return null;
+    const form = element('form', '', 'learning-editor');
+    const summary = textarea('review_learning_summary', draft.summary, { rows: 3, maxlength: 300 });
+    const scopes = textarea('review_learning_scopes', draft.scope_paths, { rows: 3, placeholder: '每行一个路径或目录前缀，例如 test/fixtures/；留空表示全仓库约定' });
+    const positive = textarea('review_learning_positive', draft.positive_example, { rows: 2, maxlength: 500 });
+    const negative = textarea('review_learning_negative', draft.negative_example, { rows: 2, maxlength: 500 });
+    for (const [name, control] of [['summary', summary], ['scopes', scopes], ['positive', positive], ['negative', negative]]) {
+      control.disabled = busy;
+      control.addEventListener('input', () => {
+        if (name === 'summary') draft.summary = control.value;
+        else if (name === 'scopes') draft.scope_paths = control.value;
+        else if (name === 'positive') draft.positive_example = control.value;
+        else draft.negative_example = control.value;
+      });
+    }
+    const submit = element('button', '保存检视偏好'); submit.type = 'submit'; submit.disabled = busy;
+    const cancel = button('取消编辑', () => { editingId = null; draft = null; status.replaceChildren(); paint(); }, 'quiet'); cancel.disabled = busy;
+    form.append(
+      field('规则摘要', summary),
+      field('适用路径范围（每行一个；留空表示全仓库）', scopes),
+      field('正例', positive),
+      field('反例（可选）', negative),
+      element('div', '', 'actions learning-editor-actions'),
+    );
+    form.querySelector('.learning-editor-actions').append(submit, cancel);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!summary.value.trim()) { showError({ message: '规则摘要不能为空' }); return; }
+      void save('PATCH', `${endpoint}/${encodeURIComponent(learning.id)}`, {
+        expected_revision: learning.revision, action: 'edit', summary: summary.value,
+        scope_paths: scopes.value.split(/\r?\n|,/).map(value => value.trim()).filter(Boolean),
+        positive_example: positive.value, negative_example: negative.value,
+      });
+    });
+    return form;
+  }
+  function learningCard(learning) {
+    const card = element('article', '', 'learning-card');
+    card.dataset.learningId = learning.id;
+    const head = element('div', '', 'learning-card-head');
+    head.append(element('h3', learning.summary), statusBadge(learning.status));
+    card.append(head);
+    const meta = element('div', '', 'learning-meta');
+    if (learning.source_pr_url) meta.append(metaLink(learning.source_pr_url, learning.source_pr_number ? `来源 PR #${learning.source_pr_number}` : '来源 PR'), element('span', ' · '));
+    if (learning.source_comment_url) meta.append(metaLink(learning.source_comment_url, '原评论'), element('span', ' · '));
+    if (learning.source_actor) meta.append(element('span', `回复人 ${learning.source_actor}`), element('span', ' · '));
+    meta.append(element('span', `来源方式 ${learning.source_mode === 'direct' ? '显式指令直写' : '确认沉淀'}`));
+    card.append(meta);
+    card.append(note(`适用范围：${learning.scope_paths?.length ? learning.scope_paths.join('、') : '全仓库（仅在与 PR 标题/改动路径关键词相关时注入）'}`));
+    if (learning.positive_example) card.append(element('p', `正例：${learning.positive_example}`, 'learning-example'));
+    if (learning.negative_example) card.append(element('p', `反例：${learning.negative_example}`, 'learning-example'));
+    const injected = learning.injection_count ? `已注入 ${learning.injection_count} 次${learning.last_injected_at ? `（最近 ${timeText(learning.last_injected_at, '时间未提供')}）` : ''}` : '尚未注入';
+    card.append(note(`${injected} · v${learning.revision}${learning.updated_at ? ` · 更新于 ${timeText(learning.updated_at, '时间未提供')}` : ''}`));
+    const editing = editor(learning);
+    if (editing) { card.append(editing); return card; }
+    if (!data?.can_write) return card;
+    const tools = element('div', '', 'actions learning-actions');
+    if (learning.status === 'pending') tools.append(button('确认生效', () => void setAction(learning, 'confirm')));
+    if (learning.status === 'active') tools.append(button('停用', () => void setAction(learning, 'disable'), 'quiet'));
+    if (learning.status === 'disabled') tools.append(button('启用', () => void setAction(learning, 'enable')));
+    tools.append(button('编辑', () => {
+      editingId = learning.id;
+      draft = { summary: learning.summary, scope_paths: (learning.scope_paths || []).join('\n'), positive_example: learning.positive_example || '', negative_example: learning.negative_example || '' };
+      status.replaceChildren(); paint();
+    }, 'quiet'));
+    tools.append(button('删除', () => void remove(learning), 'quiet destructive'));
+    card.append(tools);
+    return card;
+  }
+  function paint() {
+    if (!data) { body.replaceChildren(); return; }
+    modeNote.textContent = modeText(data.mode);
+    body.replaceChildren();
+    if (!data.learnings?.length) {
+      body.append(note('还没有检视偏好。维护者在 PR 检视回复中纠正误报或约定后，会出现在这里。'));
+      return;
+    }
+    if (!data.can_write) body.append(note('当前权限只能查看检视偏好；确认、停用、编辑与删除需要项目知识写权限。'));
+    for (const learning of data.learnings) body.append(learningCard(learning));
+  }
+  void load();
+  return root;
 }
