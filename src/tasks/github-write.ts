@@ -28,6 +28,7 @@ import { evaluateBoardDataUploadedTriggers } from '../triggers/engine.js';
 import { postReviewTool, validateReviewDelivery, type NormalizedReviewDelivery } from '../review/post-review-input.js';
 import { readRepository } from './repo/reads.js';
 import { postCodeReviewCheckRun } from '../review/check-run.js';
+import { reviewEnrichmentProblem, walkthroughProblem } from '../review/walkthrough.js';
 
 export { postReviewTool, validateReviewDelivery, type NormalizedReviewDelivery };
 export { rerunFailedRunTool } from './actions-rerun.js';
@@ -101,6 +102,11 @@ export async function publishReviewDelivery(
 
     // Verify inline diff positions and explicit skipped paths against live PR files before sending ANY GitHub write.
     if (normalized.target.type === 'pr') {
+      if (normalized.walkthrough) {
+        const changedPaths = new Set(files.flatMap((file: any) => [file?.filename, file?.previous_filename].filter(Boolean).map(String)));
+        const problem = walkthroughProblem(normalized.walkthrough, changedPaths);
+        if (problem) return { error: 'invalid_arguments', message: `${problem}. Nothing was written to GitHub.` };
+      }
       if (normalized.skipped_files?.length) {
         const changedPaths = new Set(files.flatMap((file: any) => [file?.filename, file?.previous_filename].filter(Boolean).map(String)));
         for (const skipped of normalized.skipped_files) {
@@ -132,6 +138,13 @@ export async function publishReviewDelivery(
     }
 
     const taskInput = (() => { try { return inputOf(store, task.input); } catch { return {}; } })();
+    const enrichmentProblem = reviewEnrichmentProblem(
+      normalized.target.type,
+      { hasWalkthrough: normalized.walkthrough !== undefined, hasCompliance: normalized.compliance !== undefined },
+      normalized.target.type === 'pr' ? files : undefined,
+      taskInput.linked_issues,
+    );
+    if (enrichmentProblem) return { error: enrichmentProblem.code, message: enrichmentProblem.detail };
     const reviewedSha = normalized.target.type === 'pr' ? String(targetObj.head?.sha || task.head_sha || 'HEAD') : String(task.head_sha || 'HEAD');
     const setting = (await readPolicy(store, String(task.repository_id)))?.review_language;
     const language = reviewLanguage(setting, `${targetObj?.title ?? ''}\n${targetObj?.body ?? ''}\n${normalized.summary}`);
@@ -189,6 +202,8 @@ export async function publishReviewDelivery(
       ...(normalized.conclusion ? { conclusion: normalized.conclusion } : {}),
       ...(normalized.human_decision ? { human_decision: normalized.human_decision } : {}),
       ...(normalized.skipped_files?.length ? { skipped_files: normalized.skipped_files } : {}),
+      ...(normalized.walkthrough ? { walkthrough: normalized.walkthrough } : {}),
+      ...(normalized.compliance?.length ? { compliance: normalized.compliance } : {}),
     };
 
     const outputs = await publisher.review(reviewPayload, files, { language, target: normalized.target });

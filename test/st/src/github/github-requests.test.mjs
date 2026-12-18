@@ -14,8 +14,10 @@ import { copyGet } from '../../../fixtures/identity-copies.mjs';
 const head = 'a'.repeat(40), base = 'b'.repeat(40), tree = 'c'.repeat(40);
 // One PR review with a GitHub App account, run to the end against a GitHub that records every request, and the credential
 // it carried: the App's JWT or the installation token. The project computer is a stand-in whose agent returns a review.
-async function reviewFixture(t) {
+async function reviewFixture(t, options = {}) {
   const requests = [], reviews = [], comments = [], checkRuns = [];
+  const prBody = options.prBody ?? 'Please review.';
+  const prFiles = options.files ?? [{ filename: 'a.js', status: 'modified', patch: '@@ -1 +1 @@\n-old\n+new' }];
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const url = new URL(req.url, 'http://fixture'), path = decodeURIComponent(url.pathname), method = req.method;
@@ -27,12 +29,13 @@ async function reviewFixture(t) {
     if (path === '/app/installations/55/access_tokens') return send({ token: 'ghs_fixture', expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: { contents: 'read', issues: 'write', pull_requests: 'write', checks: 'write' } }, 201);
     if (path === '/users/fixture-app[bot]') return send({ id: 999, login: 'fixture-app[bot]' });
     if (path === '/repositories/101') return send({ id: 101, owner: { id: 10 }, full_name: 'fixture/project-101', default_branch: 'main' });
-    if (path === repo + '/pulls/' + n) return send({ id: 7000 + Number(n), number: Number(n), state: 'open', draft: false, title: 'Change', body: 'Please review.', user: { id: 800, login: 'contributor' },
+    if (path === repo + '/pulls/' + n) return send({ id: 7000 + Number(n), number: Number(n), state: 'open', draft: false, title: 'Change', body: prBody, user: { id: 800, login: 'contributor' },
       head: { sha: head, ref: 'feature', repo: { id: 101 } }, base: { ref: 'main', sha: base }, labels: [] });
+    if (path === repo + '/issues/5') return send({ number: 5, state: 'open', title: 'Add pricing discount', body: 'Requirements:\n- Apply the new discount\n- Document the new option', user: { id: 800, login: 'contributor' } });
     if (path === repo + '/git/ref/heads/main') return send({ object: { sha: base } });
     if (/\/git\/commits\/[a-f0-9]{40}$/.test(path)) return send({ sha: path.slice(-40), tree: { sha: tree } });
     if (path === repo + '/git/trees/' + tree) return send({ sha: tree, tree: [], truncated: false });
-    if (path === repo + `/pulls/${n}/files`) return send([{ filename: 'a.js', status: 'modified', patch: '@@ -1 +1 @@\n-old\n+new' }]);
+    if (path === repo + `/pulls/${n}/files`) return send(prFiles);
     if (path === repo + `/pulls/${n}/reviews`) { if (method === 'POST') { reviews.push(JSON.parse(raw)); return send({ id: 1, user: { id: 999 } }); } return send([]); }
     if (path === repo + `/pulls/${n}/reviews/1/comments`) return send([]);
     if (path === repo + `/pulls/${n}/comments`) return send([]);
@@ -59,7 +62,8 @@ async function reviewFixture(t) {
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise(resolve => server.close(resolve)));
   const review = { submitted: true, submission_name: 'post_review', submission: { summary: 'Reviewed.', recommendation: 'comment',
-    findings: [{ body: 'Check this line.', format: 'inline', actionable: true, within_goal: true, requires_human_decision: false, selection_reason: 'On the change', path: 'a.js', line: 1, side: 'RIGHT' }] } };
+    findings: [{ body: 'Check this line.', format: 'inline', actionable: true, within_goal: true, requires_human_decision: false, selection_reason: 'On the change', path: 'a.js', line: 1, side: 'RIGHT' }],
+    ...(options.submission ?? {}) } };
   const manager = { call: async (_method, path, body) => {
     if (path.endsWith('/parallel')) return { parallel: body.tasks };
     if (!path.endsWith('/execute')) return { repository_id: '101', state, generation: 1, desired: 'ready', revision: 1, computer: {} };
@@ -115,6 +119,48 @@ test('a PR review stays within its GitHub request budget, and a second one skips
   assert.ok(f.requests.some(r => r.request === 'PATCH /repos/fixture/project-101/check-runs/900'));
   budget(f.requests, 26, 21);
   assert.deepEqual(['GET /app', 'GET /users/fixture-app[bot]'].map(request => tally(f.requests)[request] || 0), [0, 0]);
+});
+
+test('a medium/large PR review publishes a logical walkthrough and linked Issue compliance in one pass', async t => {
+  const files = [
+    { filename: 'a.js', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-old\n+new' },
+    ...Array.from({ length: 9 }, (_, index) => ({ filename: `src/mod${index}.js`, status: 'added', additions: 1, deletions: 0, patch: '@@ -0,0 +1 @@\n+x' })),
+  ];
+  const f = await reviewFixture(t, {
+    prBody: 'Implements the requested discount.\n\nFixes #5',
+    files,
+    submission: {
+      summary: '已完成检视。',
+      walkthrough: {
+        layers: [
+          { title: '计费逻辑', summary: '新增折扣计算。', files: ['a.js'] },
+          { title: '模块接线', summary: '接入各模块入口。', files: ['src/mod0.js', 'src/mod1.js'] },
+        ],
+        impact: '影响现有结账总额计算。',
+      },
+      compliance: [{
+        issue_number: 5,
+        requirements: [
+          { requirement: '应用新折扣', status: 'covered', evidence: 'a.js 的折扣计算' },
+          { requirement: '补充选项文档', status: 'missing' },
+        ],
+      }],
+    },
+  });
+  const task = await f.run(7);
+  assert.equal(task.status, 'succeeded', task.error_code);
+  assert.equal(f.comments.length, 1);
+  const body = f.comments[0].body;
+  assert.ok(body.indexOf('**改动导读**') < body.indexOf('已完成检视。'));
+  assert.ok(body.indexOf('**计费逻辑**') < body.indexOf('**模块接线**'));
+  assert.match(body, /\*\*影响面\*\*：影响现有结账总额计算/);
+  assert.match(body, /\*\*Issue #5 需求对照\*\*/);
+  assert.match(body, /已覆盖：应用新折扣（a\.js 的折扣计算）/);
+  assert.match(body, /疑似遗漏：补充选项文档/);
+  const input = JSON.parse(task.input);
+  assert.equal(input.linked_issues[0].number, 5);
+  assert.equal(input.linked_issues[0].title, 'Add pricing discount');
+  assert.ok(f.requests.some(r => r.request === 'GET /repos/fixture/project-101/issues/5'));
 });
 
 test('a review waiting for its project computer asks GitHub for nothing', async t => {

@@ -4,6 +4,16 @@ import { inlineLocation, reviewConclusions, findingTitleProblem, findingSeverity
 import { humanDecisionSchema, validateHumanDecision, type HumanDecisionCard } from '../board/decision.js';
 import type { Row } from '../storage/database.js';
 import type { ReviewOverlapReport } from './pr-overlap.js';
+import {
+  complianceProblem,
+  linkedIssueNumberList,
+  normalizeCompliance,
+  normalizeWalkthrough,
+  reviewEnrichmentProblem,
+  walkthroughProblem,
+  type IssueCompliance,
+  type ReviewWalkthrough,
+} from './walkthrough.js';
 
 const fn = (name: string, description: string, properties: any, required: string[]) => ({
   type: 'function',
@@ -87,6 +97,48 @@ export const postReviewTool = fn(
       description: 'Optional explicit list of pull request files this review did not inspect, each with the reason. Only list files the review actually skipped; never infer skipped files from the absence of inline comments.',
       items: { type: 'object', additionalProperties: false, required: ['path', 'reason'], properties: { path: { type: 'string' }, reason: { type: 'string' } } },
     },
+    walkthrough: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['layers', 'impact'],
+      description: 'Required on pull requests with at least 10 changed files or 300 changed lines: a concise review walkthrough grouped by business/module logic (in logical order, not alphabetical file order), plus the impact of the change. The control plane renders it at the top of the summary comment.',
+      properties: {
+        layers: {
+          type: 'array', minItems: 1, maxItems: 8,
+          items: {
+            type: 'object', additionalProperties: false, required: ['title', 'summary'],
+            properties: {
+              title: { type: 'string', maxLength: 160, description: 'Short single-line plain-text layer title.' },
+              summary: { type: 'string', maxLength: 1000 },
+              files: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'string', maxLength: 500 } },
+            },
+          },
+        },
+        impact: { type: 'string', maxLength: 1000 },
+      },
+    },
+    compliance: {
+      type: 'array',
+      maxItems: 5,
+      description: 'Required when the pull request links one or more Issues with closing keywords (Fixes/Closes/Resolves #N): one entry per linked Issue, checking each core requirement from its linked_issues context against the changed code as covered or missing (with evidence when covered). The control plane renders this near the top of the summary comment.',
+      items: {
+        type: 'object', additionalProperties: false, required: ['issue_number', 'requirements'],
+        properties: {
+          issue_number: { type: 'integer', minimum: 1 },
+          requirements: {
+            type: 'array', minItems: 1, maxItems: 30,
+            items: {
+              type: 'object', additionalProperties: false, required: ['requirement', 'status'],
+              properties: {
+                requirement: { type: 'string', maxLength: 500 },
+                status: { type: 'string', enum: ['covered', 'missing'] },
+                evidence: { type: 'string', maxLength: 500 },
+              },
+            },
+          },
+        },
+      },
+    },
     labels: { type: 'array', items: { type: 'string' } },
     media: commentMediaSchema,
     recommendation: { type: 'string' },
@@ -150,6 +202,8 @@ export interface NormalizedReviewDelivery {
   human_decision?: HumanDecisionCard;
   overlapping_work?: ReviewOverlapReport[];
   skipped_files?: SkippedFile[];
+  walkthrough?: ReviewWalkthrough;
+  compliance?: IssueCompliance[];
 }
 
 const allowedReviewKeys = new Set([
@@ -168,6 +222,8 @@ const allowedReviewKeys = new Set([
   'human_decision',
   'overlapping_work',
   'skipped_files',
+  'walkthrough',
+  'compliance',
   'key',
 ]);
 
@@ -235,6 +291,31 @@ export function validateReviewDelivery(
   }
   if (target.type === 'issue' && ((args.comments?.length ?? 0) > 0 || (args.findings ?? []).some((f: any) => f.format === 'inline'))) {
     return { ok: false, error: { error: 'inline_line_not_in_diff', detail: 'Issues have no diff; use discussion findings or summary only. Nothing was sent.' } };
+  }
+  const taskInputForReview = (() => { try { return JSON.parse(String(task.input || '{}')); } catch { return {}; } })();
+  const linkedIssues = taskInputForReview.linked_issues;
+  const reviewChangedPaths = target.type === 'pr' && Array.isArray(files)
+    ? new Set(files.flatMap((file: any) => [file?.filename, file?.previous_filename].filter(Boolean).map(String)))
+    : undefined;
+  if (target.type === 'issue' && (args.walkthrough !== undefined || args.compliance !== undefined)) {
+    return { ok: false, error: { error: 'invalid_arguments', detail: 'walkthrough and compliance apply only to Pull Request reviews. Nothing was sent.' } };
+  }
+  if (args.walkthrough !== undefined) {
+    const problem = walkthroughProblem(args.walkthrough, reviewChangedPaths);
+    if (problem) return { ok: false, error: { error: 'invalid_arguments', detail: `${problem}. Nothing was sent.` } };
+  }
+  if (args.compliance !== undefined) {
+    const problem = complianceProblem(args.compliance, linkedIssueNumberList(linkedIssues));
+    if (problem) return { ok: false, error: { error: 'invalid_arguments', detail: `${problem}. Nothing was sent.` } };
+  }
+  const enrichmentProblem = reviewEnrichmentProblem(
+    target.type,
+    { hasWalkthrough: args.walkthrough !== undefined, hasCompliance: args.compliance !== undefined },
+    target.type === 'pr' ? files : undefined,
+    linkedIssues,
+  );
+  if (enrichmentProblem) {
+    return { ok: false, error: { error: enrichmentProblem.code, detail: enrichmentProblem.detail } };
   }
 
   const rawFindings: any[] = [];
@@ -367,6 +448,9 @@ export function validateReviewDelivery(
     humanDecision = checkedDecision.value;
   }
 
+  const walkthrough = args.walkthrough !== undefined ? normalizeWalkthrough(args.walkthrough) : undefined;
+  const compliance = args.compliance !== undefined ? normalizeCompliance(args.compliance) : undefined;
+
   return {
     ok: true,
     value: {
@@ -382,6 +466,8 @@ export function validateReviewDelivery(
       ...(humanDecision ? { human_decision: humanDecision } : {}),
       ...(overlappingWork.length ? { overlapping_work: overlappingWork } : {}),
       ...(skippedFiles.length ? { skipped_files: skippedFiles } : {}),
+      ...(walkthrough ? { walkthrough } : {}),
+      ...(compliance ? { compliance } : {}),
     },
   };
 }

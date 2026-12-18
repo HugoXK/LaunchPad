@@ -1,4 +1,5 @@
 import { groupIssueFindings, missingDetails } from './issue-missing.js';
+import type { ReviewWalkthrough, IssueCompliance } from '../review/walkthrough.js';
 
 // Titles and commit messages have their own contract, separate from review/comment templates.
 export function shortTitle(value: string, limit = 160): string {
@@ -57,6 +58,8 @@ const words = {
     alert: (n: number, items: string) => `需要人工处理 ${n} 项：${items}。汇总见文末。`, heading: (n: number) => `需要人工处理（${n} 项）`, inline: '行内意见', mark: '需要人工处理',
     resolved: (n: number, items: string) => `已关闭 ${n} 条后续提交已修复的行内意见：${items}。`, open: (n: number, items: string) => `之前的行内意见仍未解决 ${n} 条：${items}。`, join: '；', list: '、',
     pending: (n: number) => `待处理问题（${n}）`, resolvedGroup: (n: number) => `自上次检视后已解决（${n}）`, skipped: (n: number) => `未检视文件（${n}）`,
+    walkthrough: '改动导读', impact: '影响面', compliance: (n: number) => `Issue #${n} 需求对照`, complianceCovered: '已覆盖', complianceMissing: '疑似遗漏',
+    paren: (text: string) => `（${text}）`,
     confirmed: (n: number) => `已确认依据（${n}）`, missing: (n: number) => `待补充（${n}）`,
     new: '本轮新增', carried: '上轮遗留', detail: '详情', nextStep: '建议下一步', needsInfo: '需要补充信息', needsDecision: '需要人工决定',
     background: '背景', option: '方案', recommended: '推荐', pros: '优点', cons: '缺点', colon: '：', sep: ' · ',
@@ -72,6 +75,8 @@ const words = {
     alert: (n: number, items: string) => `Needs a person (${n}): ${items}. Summary at the end.`, heading: (n: number) => `Needs a person (${n})`, inline: 'inline comment', mark: 'Needs a person',
     resolved: (n: number, items: string) => `Resolved ${n} inline comment(s) fixed by later commits: ${items}.`, open: (n: number, items: string) => `Still open from earlier reviews (${n}): ${items}.`, join: '; ', list: ', ',
     pending: (n: number) => `Pending issues (${n})`, resolvedGroup: (n: number) => `Resolved since last review (${n})`, skipped: (n: number) => `Unreviewed files (${n})`,
+    walkthrough: 'Walkthrough', impact: 'Impact', compliance: (n: number) => `Issue #${n} compliance`, complianceCovered: 'Covered', complianceMissing: 'Possibly missing',
+    paren: (text: string) => ` (${text})`,
     confirmed: (n: number) => `Confirmed basis (${n})`, missing: (n: number) => `Needed information (${n})`,
     new: 'new this round', carried: 'still open from earlier review', detail: 'Details', nextStep: 'Next step', needsInfo: 'More information needed', needsDecision: 'Human decision required',
     background: 'Background', option: 'Option', recommended: 'Recommended', pros: 'Pros', cons: 'Cons', colon: ': ', sep: ' · ',
@@ -172,6 +177,7 @@ export function summaryComment(o: {
   language: 'zh' | 'en', kind?: 'pr' | 'issue', review?: { count: number, at: string, sha: string, actor?: string | null, url?: string | null, what?: Prompted },
   conclusion?: string | null, recommendation?: string | null, overview: string, discussion: string[], coverage: string, human: HumanItem[],
   resolved: Place[], open?: Place[], pending?: PendingItem[], skipped?: SkippedItem[], humanDecision?: SummaryHumanDecision | null,
+  walkthrough?: ReviewWalkthrough | null, compliance?: IssueCompliance[] | null,
 }): string {
   const w = words[o.language], parts: string[] = [];
   const issue = o.kind === 'issue' || (o.kind === undefined && (o.conclusion !== undefined || o.humanDecision !== undefined));
@@ -185,6 +191,18 @@ export function summaryComment(o: {
   if (o.human.length) parts.push(`> [!IMPORTANT]\n> ${w.alert(o.human.length, o.human.map(item => brief(item.text)).join(w.join))}`);
   else if (issue && decision?.question && (needsInfo || o.conclusion === 'human_decision_required' || decision.kind === 'decision' || decision.kind === 'confirmation' || decision.kind === 'escalation'))
     parts.push(`> [!IMPORTANT]\n> ${needsInfo ? w.needsInfo : w.needsDecision}${w.colon}${line(decision.question, 200)}`);
+  if (o.walkthrough?.layers?.length) {
+    const rows = o.walkthrough.layers.map(layer => {
+      const files = Array.isArray(layer.files) && layer.files.length ? w.paren(layer.files.map(file => `\`${file}\``).join(w.list)) : '';
+      return `- **${plainTitle(layer.title)}**${w.colon}${String(layer.summary || '').trim()}${files}`;
+    });
+    parts.push([`**${w.walkthrough}**`, ...rows, `**${w.impact}**${w.colon}${String(o.walkthrough.impact || '').trim()}`].join('\n'));
+  }
+  for (const entry of o.compliance || []) {
+    if (!entry?.requirements?.length) continue;
+    const rows = entry.requirements.map(req => `- ${req.status === 'missing' ? w.complianceMissing : w.complianceCovered}${w.colon}${String(req.requirement || '').trim()}${req.evidence ? w.paren(String(req.evidence).trim()) : ''}`);
+    parts.push([`**${w.compliance(Number(entry.issue_number))}**`, ...rows].join('\n'));
+  }
   parts.push(o.overview);
   const questionVisible = issue && decision?.question && o.human.length && !o.human.some(item => dedupeKey(item.text).includes(dedupeKey(decision.question!)));
   if (questionVisible) parts.push(`**${needsInfo ? w.needsInfo : w.needsDecision}**${w.colon}${decision!.question}`);
