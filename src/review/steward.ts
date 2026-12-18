@@ -1,0 +1,233 @@
+import type { Row, Store } from '../storage/database.js';
+import type { EventInput } from '../dispatch/store.js';
+import { readPolicy } from '../projects/repo/configuration.js';
+
+/** How many deferred automatic PR repairs one resume tick may release. */
+export const STEWARD_RESUME_BATCH = 3;
+/** Automatic bot-PR maintenance events that wait while the default branch is red. */
+export const STEWARD_DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'pull_request.checks_failed',
+  'pull_request.conflicted',
+  'pull_request.patrol',
+]);
+
+const HEX40 = /^[a-f0-9]{40}$/i;
+const RED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure', 'action_required', 'error']);
+const GREEN_CONCLUSIONS = new Set(['success']);
+
+function normSha(value: unknown): string | null {
+  return typeof value === 'string' && HEX40.test(value) ? value.toLowerCase() : null;
+}
+
+export function stewardDefaultBranch(policy: Row | undefined | null): string {
+  return String(policy?.base_branch || '').trim() || 'main';
+}
+
+export interface StewardBranchEvent {
+  branch: string;
+  headSha: string;
+  kind: 'push' | 'check';
+  checkKey?: string;
+  checkStatus?: 'green' | 'red';
+  conclusion?: string;
+}
+
+/** Classifies a GitHub webhook that reports default-branch CI health or a new default-branch head. */
+export function parseStewardDefaultBranchEvent(event: string, payload: unknown, defaultBranch: string): StewardBranchEvent | null {
+  const p = payload as any;
+  if (!p || typeof p !== 'object' || !defaultBranch) return null;
+  if (event === 'push') {
+    if (p.deleted === true || typeof p.ref !== 'string' || !p.ref.startsWith('refs/heads/')) return null;
+    const branch = p.ref.slice('refs/heads/'.length);
+    if (branch !== defaultBranch) return null;
+    const headSha = normSha(p.after);
+    return headSha ? { branch, headSha, kind: 'push' } : null;
+  }
+
+  let branch = '';
+  let sha: string | null = null;
+  let status = '';
+  let conclusion = '';
+  let checkKey = '';
+  if (event === 'workflow_run') {
+    const wf = p.workflow_run;
+    if (!wf || typeof wf !== 'object') return null;
+    branch = String(wf.head_branch || '');
+    sha = normSha(wf.head_sha);
+    status = String(wf.status || '');
+    conclusion = String(wf.conclusion || '').toLowerCase();
+    checkKey = `workflow:${wf.workflow_id ?? wf.name ?? wf.id ?? sha}`;
+    if (status !== 'completed') return null;
+  } else if (event === 'check_suite') {
+    const cs = p.check_suite;
+    if (!cs || typeof cs !== 'object') return null;
+    branch = String(cs.head_branch || '');
+    sha = normSha(cs.head_sha);
+    status = String(cs.status || '');
+    conclusion = String(cs.conclusion || '').toLowerCase();
+    checkKey = `suite:${cs.app?.slug ?? cs.app?.id ?? ''}:${cs.id ?? sha}`;
+    if (status !== 'completed') return null;
+  } else if (event === 'check_run') {
+    const cr = p.check_run;
+    if (!cr || typeof cr !== 'object') return null;
+    branch = String(cr.head_branch ?? cr.check_suite?.head_branch ?? '');
+    sha = normSha(cr.head_sha ?? cr.check_suite?.head_sha);
+    status = String(cr.status || '');
+    conclusion = String(cr.conclusion || '').toLowerCase();
+    checkKey = `check:${cr.name ?? cr.id ?? sha}`;
+    if (status !== 'completed') return null;
+  } else if (event === 'status') {
+    const branches = Array.isArray(p.branches) ? p.branches : [];
+    if (!branches.some((b: any) => b?.name === defaultBranch)) return null;
+    branch = defaultBranch;
+    sha = normSha(p.sha);
+    checkKey = `status:${String(p.context || 'default')}`;
+    conclusion = String(p.state || '').toLowerCase() === 'success' ? 'success'
+      : ['failure', 'error'].includes(String(p.state || '').toLowerCase()) ? 'failure' : '';
+    if (!conclusion) return null;
+  } else return null;
+
+  if (branch !== defaultBranch || !sha) return null;
+  const checkStatus = GREEN_CONCLUSIONS.has(conclusion) ? 'green' : RED_CONCLUSIONS.has(conclusion) ? 'red' : null;
+  if (!checkStatus) return null;
+  return { branch, headSha: sha, kind: 'check', checkKey, checkStatus, conclusion };
+}
+
+export interface StewardHealthUpdate {
+  branch: string;
+  headSha: string;
+  status: 'pending' | 'green' | 'red';
+  paused: boolean;
+  changed: boolean;
+  resumed: boolean;
+  reason?: string;
+  ignored?: 'stale_head';
+}
+
+/**
+ * Applies one default-branch health observation to the persisted steward state. A red check pauses automatic PR repair
+ * events for the repository; a green check resumes only when no other red check remains on the same head. A push moves
+ * the head to pending and keeps the pause until that head is verified green.
+ */
+export async function recordStewardDefaultBranchEvent(
+  store: Store,
+  repositoryId: string,
+  event: string,
+  payload: unknown,
+  options: { policy?: Row | null; nowMs?: number } = {},
+): Promise<StewardHealthUpdate | null> {
+  const policy = options.policy ?? await readPolicy(store, repositoryId);
+  if (!policy?.enabled || !Number(policy.steward_enabled)) return null;
+  const branch = stewardDefaultBranch(policy);
+  const parsed = parseStewardDefaultBranchEvent(event, payload, branch);
+  if (!parsed) return null;
+  const nowMs = options.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  return store.pg.transaction(async sql => {
+    const [existing] = await sql`SELECT * FROM steward_branch_health
+      WHERE repository_id=${repositoryId} AND branch=${branch} FOR UPDATE`;
+    if (parsed.kind === 'push') {
+      const paused = existing ? Number(existing.paused) === 1 : false;
+      const pausedAt = paused && existing?.paused_at ? existing.paused_at : null;
+      const reason = `default_branch_push:${parsed.headSha.slice(0, 12)}`;
+      await sql`DELETE FROM steward_check_states
+        WHERE repository_id=${repositoryId} AND branch=${branch} AND head_sha<>${parsed.headSha}`;
+      await sql`INSERT INTO steward_branch_health
+        (repository_id,branch,head_sha,status,paused,paused_at,resumed_at,reason,updated_at)
+        VALUES (${repositoryId},${branch},${parsed.headSha},'pending',${paused ? 1 : 0},${pausedAt},${existing?.resumed_at ?? null},${reason},${nowIso})
+        ON CONFLICT (repository_id,branch) DO UPDATE SET
+          head_sha=EXCLUDED.head_sha,status='pending',paused=EXCLUDED.paused,paused_at=EXCLUDED.paused_at,
+          reason=EXCLUDED.reason,updated_at=EXCLUDED.updated_at`;
+      return { branch, headSha: parsed.headSha, status: 'pending', paused, changed: true, resumed: false, reason };
+    }
+
+    const currentHead = existing?.head_sha ? String(existing.head_sha) : null;
+    if (currentHead && currentHead !== parsed.headSha) {
+      return { branch, headSha: parsed.headSha, status: existing ? String(existing.status) as StewardHealthUpdate['status'] : 'pending',
+        paused: existing ? Number(existing.paused) === 1 : false, changed: false, resumed: false, ignored: 'stale_head' };
+    }
+    const pausedBefore = existing ? Number(existing.paused) === 1 : false;
+    if (!existing) {
+      await sql`INSERT INTO steward_branch_health
+        (repository_id,branch,head_sha,status,paused,paused_at,resumed_at,reason,updated_at)
+        VALUES (${repositoryId},${branch},${parsed.headSha},'pending',0,NULL,NULL,'default_branch_check_pending',${nowIso})`;
+    }
+    await sql`INSERT INTO steward_check_states (repository_id,branch,head_sha,check_key,status,updated_at)
+      VALUES (${repositoryId},${branch},${parsed.headSha},${parsed.checkKey!},${parsed.checkStatus!},${nowIso})
+      ON CONFLICT (repository_id,branch,head_sha,check_key) DO UPDATE SET status=EXCLUDED.status,updated_at=EXCLUDED.updated_at`;
+    const [redRow] = await sql`SELECT count(*)::int AS n FROM steward_check_states
+      WHERE repository_id=${repositoryId} AND branch=${branch} AND head_sha=${parsed.headSha} AND status='red'`;
+    const redCount = Number(redRow?.n || 0);
+
+    if (parsed.checkStatus === 'red') {
+      const reason = `default_branch_ci_red:${parsed.checkKey}`;
+      const pausedAt = pausedBefore && existing?.paused_at ? existing.paused_at : nowIso;
+      await sql`UPDATE steward_branch_health SET status='red',paused=1,paused_at=${pausedAt},reason=${reason},updated_at=${nowIso}
+        WHERE repository_id=${repositoryId} AND branch=${branch}`;
+      return { branch, headSha: parsed.headSha, status: 'red', paused: true, changed: !pausedBefore, resumed: false, reason };
+    }
+    if (redCount > 0) {
+      const reason = `default_branch_ci_red_remaining:${redCount}`;
+      await sql`UPDATE steward_branch_health SET status='red',paused=1,paused_at=coalesce(paused_at,${nowIso}),reason=${reason},updated_at=${nowIso}
+        WHERE repository_id=${repositoryId} AND branch=${branch}`;
+      return { branch, headSha: parsed.headSha, status: 'red', paused: true, changed: false, resumed: false, reason };
+    }
+    const reason = 'default_branch_ci_green';
+    await sql`UPDATE steward_branch_health SET status='green',paused=0,resumed_at=${nowIso},reason=${reason},updated_at=${nowIso}
+      WHERE repository_id=${repositoryId} AND branch=${branch}`;
+    return { branch, headSha: parsed.headSha, status: 'green', paused: false, changed: !pausedBefore && existing?.status !== 'green', resumed: pausedBefore, reason };
+  });
+}
+
+export interface StewardPauseState {
+  enabled: boolean;
+  branch: string;
+  paused: boolean;
+  status: string;
+  headSha: string | null;
+}
+
+/** Reads whether the project enabled the steward and whether its default branch is currently paused. */
+export async function stewardPauseState(store: Store, repositoryId: string, policy?: Row | null): Promise<StewardPauseState> {
+  const current = policy ?? await readPolicy(store, repositoryId);
+  const branch = stewardDefaultBranch(current);
+  if (!current?.enabled || !Number(current.steward_enabled)) {
+    return { enabled: false, branch, paused: false, status: 'disabled', headSha: null };
+  }
+  const [row] = await store.pg.sql`SELECT status,paused,head_sha FROM steward_branch_health
+    WHERE repository_id=${repositoryId} AND branch=${branch}`;
+  return {
+    enabled: true,
+    branch,
+    paused: !!row && Number(row.paused) === 1,
+    status: row ? String(row.status) : 'unknown',
+    headSha: row?.head_sha ? String(row.head_sha) : null,
+  };
+}
+
+/** Whether this automatic PR maintenance event must wait while the default branch is red. */
+export async function shouldDeferStewardEvent(
+  store: Store,
+  repositoryId: string,
+  input: Pick<EventInput, 'type'>,
+  policy?: Row | null,
+): Promise<boolean> {
+  if (!STEWARD_DEFERRED_EVENT_TYPES.has(input.type)) return false;
+  const state = await stewardPauseState(store, repositoryId, policy);
+  return state.enabled && state.paused;
+}
+
+/** Deterministic resume ordering key; approval-first ordering needs stored review facts and is a later slice. */
+export function stewardEventPriority(_input: Pick<EventInput, 'facts'>): number {
+  return 0;
+}
+
+export async function deferStewardEvent(store: Store, input: EventInput, nowMs = Date.now()): Promise<boolean> {
+  const [row] = await store.pg.sql`INSERT INTO steward_pending_events
+    (repository_id,event_key,event_type,object_number,priority,event,deferred_at)
+    VALUES (${input.repositoryId},${input.key},${input.type},${input.object?.number ?? null},${stewardEventPriority(input)},
+      ${JSON.stringify(input)}::text::jsonb,${new Date(nowMs).toISOString()})
+    ON CONFLICT (repository_id,event_key) DO NOTHING RETURNING event_key`;
+  return !!row;
+}
