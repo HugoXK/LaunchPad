@@ -27,6 +27,7 @@ import { executeTaskWorkflowDispatch } from './workflow-dispatch.js';
 import { evaluateBoardDataUploadedTriggers } from '../triggers/engine.js';
 import { postReviewTool, validateReviewDelivery, type NormalizedReviewDelivery } from '../review/post-review-input.js';
 import { readRepository } from './repo/reads.js';
+import { postCodeReviewCheckRun } from '../review/check-run.js';
 
 export { postReviewTool, validateReviewDelivery, type NormalizedReviewDelivery };
 export { rerunFailedRunTool } from './actions-rerun.js';
@@ -89,7 +90,7 @@ export async function publishReviewDelivery(
   const github = new GitHub(store, repo, redactor, guard, apiUrl);
   github.purpose = 'review';
   try {
-    await github.connect(true, undefined, { issues: 'write', pull_requests: 'write' });
+    await github.connect(true, undefined, { issues: 'write', pull_requests: 'write', checks: 'write' });
     const targetObj = await github.object(normalized.target.type === 'pr' ? 'review.pr' : 'review.issue', normalized.target.number);
     await options?.validate?.(targetObj);
     const files = normalized.target.type === 'pr'
@@ -267,6 +268,27 @@ export async function publishReviewDelivery(
     }
 
     const summaryCommentOut = outputs.at(-1);
+    if (normalized.target.type === 'pr' && /^[a-f0-9]{40}$/i.test(reviewedSha)) {
+      try {
+        const actionableCount = renderedFindings.filter((f: any) => f?.actionable === true).length;
+        const checkRun = await postCodeReviewCheckRun(github, {
+          headSha: reviewedSha,
+          source: 'review',
+          actionableFindings: actionableCount,
+          totalFindings: renderedFindings.length,
+          scan: taskInput.review_scan ?? null,
+        });
+        log({ type: 'review_check_run', source: 'review', head_sha: reviewedSha, id: checkRun.id, updated: checkRun.updated, conclusion: checkRun.conclusion });
+      } catch (error) {
+        log({
+          type: 'review_check_run_failed',
+          source: 'review',
+          head_sha: reviewedSha,
+          code: error instanceof TaskError ? error.code : 'review_check_run_failed',
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return {
       ok: true,
       target: normalized.target,

@@ -38,6 +38,7 @@ import { resolveExpectedWorkspaceHead } from './delivery-context.js';
 import { publicationFact } from './publication.js';
 import { TaskRecords, type Verdict } from './service.js';
 import { syncBotPullRequestState } from '../review/bot-pr-wake.js';
+import { postCodeReviewCheckRun } from '../review/check-run.js';
 import { readRepository } from './repo/reads.js';
 import { taskBasis } from '../dispatch/basis.js';
 import { developmentReady } from '../review/queue.js';
@@ -862,6 +863,23 @@ export async function pushBranchFromWorkspace(params: PushBranchParams): Promise
         observed_sha: observedSha,
         detail: `git push succeeded but remote branch "${branch}" reports ${observedSha ?? 'missing'} instead of ${headSha}.`,
       };
+    }
+
+    // The internal independent review and QA gate passed for this exact commit: publish the green Check Run before a
+    // PR is opened or updated so Bot PRs satisfy the same required `launchpad/code-review` check as human PRs.
+    if (qaVerdict && ['pass', 'pass_with_issues'].includes(qaVerdict.outcome)) {
+      try {
+        const checkRun = await postCodeReviewCheckRun(github, { headSha, source: 'bot', qaOutcome: qaVerdict.outcome });
+        log({ type: 'review_check_run', source: 'bot', head_sha: headSha, id: checkRun.id, updated: checkRun.updated, conclusion: checkRun.conclusion });
+      } catch (error) {
+        log({
+          type: 'review_check_run_failed',
+          source: 'bot',
+          head_sha: headSha,
+          code: error instanceof TaskError ? error.code : 'review_check_run_failed',
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
 
     // 15. Pin pushed commit into control-plane GitCache mirror & sync bot_pull_requests/bot_pr_states from live GitHub

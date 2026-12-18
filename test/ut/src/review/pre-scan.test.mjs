@@ -217,3 +217,16 @@ test('control characters in PR paths are rejected, bounded, and escaped in scan 
   const summary = reviewScanSummary(result);
   assert.deepEqual(summary.skipped_files, result.skipped_files);
 });
+
+test('an unverified skipped file turns the scan unavailable instead of silently passing', async t => {
+  const repo = gitRepo(t, { 'README.md': '# project\n' });
+  const head = repo.commit({ 'src/unverifiable.ts': 'export const value = 1;\n' });
+  const blobSha = repo.git(['rev-parse', `${head}:src/unverifiable.ts`]);
+  rmSync(join(repo.dir, '.git', 'objects', blobSha.slice(0, 2), blobSha.slice(2)), { force: true });
+  const result = await scan(repo, repo.base, head);
+  assert.equal(result.status, 'unavailable');
+  assert.equal(result.reason, 'unverified_skipped_files:1');
+  assert.deepEqual(result.findings, []);
+  assert.deepEqual(result.skipped_files, [{ path: 'src/unverifiable.ts', reason: 'blob_size_unavailable' }]);
+  assert.equal(reviewScanSummary(result).reason, result.reason);
+});

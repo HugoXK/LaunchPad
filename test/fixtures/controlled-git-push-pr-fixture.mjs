@@ -60,6 +60,8 @@ export async function createRealGitHubFixture(t, { app = false, installationPerm
     installationPermissions: { ...installationPermissions },
     nextPr: 10,
     nextComment: 100,
+    checkRuns: [],
+    nextCheckRun: 5000,
     gitRequests: [],
   };
 
@@ -217,6 +219,32 @@ export async function createRealGitHubFixture(t, { app = false, installationPerm
     }
     if (/^\/pulls\/(\d+)\/(?:files|reviews|comments)$/.test(sub) && req.method === 'GET') {
       return send([]);
+    }
+    const checkRunList = /^\/commits\/([a-f0-9]{40})\/check-runs$/.exec(sub);
+    if (checkRunList && req.method === 'GET') {
+      const sha = checkRunList[1], name = url.searchParams.get('check_name');
+      let runs = state.checkRuns.filter(r => r.head_sha === sha && (!name || r.name === name));
+      if (url.searchParams.get('filter') === 'latest') {
+        const latest = new Map();
+        for (const run of runs) latest.set(run.name, run);
+        runs = [...latest.values()];
+      }
+      return send({ total_count: runs.length, check_runs: runs });
+    }
+    if (sub === '/check-runs' && req.method === 'POST') {
+      if (body.external_id && state.checkRuns.some(r => r.external_id === body.external_id)) {
+        return send({ message: 'Check run already exists' }, 422);
+      }
+      const run = { id: state.nextCheckRun++, name: body.name, head_sha: body.head_sha, external_id: body.external_id ?? null, status: body.status, conclusion: body.conclusion ?? null, output: body.output ?? null };
+      state.checkRuns.push(run);
+      return send(run, 201);
+    }
+    const checkRunMatch = /^\/check-runs\/(\d+)$/.exec(sub);
+    if (checkRunMatch && req.method === 'PATCH') {
+      const run = state.checkRuns.find(r => String(r.id) === checkRunMatch[1]);
+      if (!run) return send({ message: 'Not Found' }, 404);
+      Object.assign(run, body);
+      return send(run);
     }
 
     send({ message: `Unhandled ${req.method} ${sub}` }, 404);
