@@ -245,6 +245,17 @@ test('role view, task flow list view, and #/tasks/:id two-level collapsible deta
     await expect(progress.locator('[data-testid="task-progress-files"]')).toContainText('static/workspace.js');
     await expect(progress.locator('[data-testid="task-progress-verification"]')).toContainText('通过 1');
 
+    // #49 S5 read-only trust-delivery summary: same structure as the summary comment, additive below progress.
+    const trust = detail.locator('#task-delivery-summary');
+    await expect(trust).toBeVisible();
+    await expect(trust).toContainText('交付信任摘要');
+    await expect(trust).toContainText('改动意图');
+    await expect(trust).toContainText('将项目总览重构为角色视图与任务视图');
+    await expect(trust.locator('[data-testid="delivery-summary-walkthrough"]')).toContainText('暂无分层改动导读记录。');
+    await expect(trust.locator('[data-testid="delivery-summary-milestones"]')).toContainText('方案');
+    await expect(trust.locator('[data-testid="delivery-summary-verification"]')).toContainText('npm run check');
+    await expect(trust.locator('[data-testid="delivery-summary-risks"]')).toContainText('暂无已知风险与假设记录。');
+
     // Click flow node `3a. Reviewer` in top diagram -> scrolls to and opens `3a. Reviewer` outer block!
     await detail.locator('#task-flow-bar [data-flow-run-id="run-rev-1"]').click();
     expect(await outerFolds.nth(2).evaluate(el => el.open)).toBe(true);
@@ -296,6 +307,8 @@ test('role view, task flow list view, and #/tasks/:id two-level collapsible deta
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(progress).toBeVisible();
     await expect(progress.locator('[data-testid="task-progress-action"]')).toBeVisible();
+    await expect(trust).toBeVisible();
+    await expect(trust).toContainText('交付信任摘要');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(await detail.evaluate(el => el.querySelectorAll('[style]').length)).toBe(0);
 
