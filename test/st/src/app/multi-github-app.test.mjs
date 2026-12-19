@@ -487,7 +487,7 @@ test('cross-App PATCH 403 falls back to POST and updates comment_id in both Publ
   assert.equal(state.requests.filter(r => r === `POST ${repo}/issues/5/comments`).length, progPostsBefore);
 
   // 5) settleProgress: rate-limit 403 does NOT fall back to POST; PATCH 403 + POST 403 records github_permission_403.
-  await h.store.pg.sql`UPDATE issue_development_progress SET comment_id='200', body_sha='stale', pending=1, next_at=0 WHERE task_id=${devTaskId}`;
+  await h.store.pg.sql`UPDATE issue_development_progress SET comment_id='200', body_sha='stale', pending=1, next_at=0, card_written_at=0 WHERE task_id=${devTaskId}`;
   state.patchMode = 'rate_limit_403';
   const progPostsRL = state.requests.filter(r => r === `POST ${repo}/issues/5/comments`).length;
   assert.equal(await settleProgress(h.store, devTaskId, makeClient()), false);
