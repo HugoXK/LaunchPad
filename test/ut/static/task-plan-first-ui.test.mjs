@@ -70,6 +70,9 @@ test('task detail shows the plan-first summary and posts confirm, adjust and can
   assert.deepEqual(bodies.filter(entry => entry.path === '/api/tasks/t9/plan-first').at(-1)?.body, { action: 'adjust', instruction: '先补单测，并把工作流改动拆成单独 PR' });
 
   find('task-plan-first-cancel').click();
+  assert.ok(page.run("confirmView.querySelector('form')"), 'cancel asks for confirmation first');
+  assert.equal(bodies.filter(entry => entry.path === '/api/tasks/t9/plan-first').length, 2, 'cancel is not posted before confirmation');
+  await page.run("confirmView.querySelector('form').listeners.submit[0]({ preventDefault() {} })");
   await settle();
   assert.deepEqual(bodies.filter(entry => entry.path === '/api/tasks/t9/plan-first').at(-1)?.body, { action: 'cancel' });
   assert.equal(bodies.filter(entry => entry.path === '/api/tasks/t9/plan-first').length, 3);

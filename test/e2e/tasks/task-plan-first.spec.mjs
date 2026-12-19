@@ -66,6 +66,7 @@ test('task detail shows the plan-first checkpoint and confirms or cancels decisi
     await expect(timeoutPanel).toContainText('不会自动确认或继续运行');
     await expect(timeoutPanel).toContainText('确认截止');
     await timeoutPanel.getByTestId('task-plan-first-cancel').click();
+    await page.getByRole('dialog').getByRole('button', { name: '确认取消', exact: true }).click();
     await expect.poll(async () => {
       const row = (await f.h.store.pg.sql`SELECT status,error_code FROM tasks WHERE id='t-pf-timeout'`)[0];
       return `${row?.status}:${row?.error_code}`;

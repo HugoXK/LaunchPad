@@ -201,7 +201,17 @@ function renderTaskPlanFirst(progress, task, options = {}) {
   adjust.dataset.testid = 'task-plan-first-adjust';
   adjust.setAttribute('aria-expanded', String(planFirstView.adjustOpen));
   adjust.disabled = planFirstView.busy;
-  const cancel = button('取消任务', () => { void planFirstDecide('cancel'); }, 'quiet task-plan-first-cancel');
+  const cancel = button('取消任务', () => {
+    void (async () => {
+      const ok = await askConfirm({
+        title: '取消任务？',
+        body: ['取消方案将终止该任务，不会继续执行；已有记录保留供审计。'],
+        action: '确认取消',
+        danger: true,
+      });
+      if (ok) await planFirstDecide('cancel');
+    })();
+  }, 'quiet task-plan-first-cancel');
   cancel.dataset.testid = 'task-plan-first-cancel';
   cancel.disabled = planFirstView.busy;
   actions.append(confirm, adjust, cancel);
