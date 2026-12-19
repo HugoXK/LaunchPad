@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskRecords } from '../../../../dist/tasks/service.js';
+import { submitSteering } from '../../../../dist/tasks/steering.js';
 import { runRole } from '../../../../dist/roles/run.js';
 import { runTeam } from '../../../../dist/roles/team.js';
 import { authorizeKnowledgeTask } from '../../../fixtures/knowledge-fixture.mjs';
@@ -286,3 +287,39 @@ test('configured code flow checks out the collected commit for both observers an
   assert.equal(copyGet(store, "SELECT status FROM tasks WHERE id='t'").status,'running');
 });
 
+
+
+test('a running Pi role receives operator steering at its next safe tool boundary and acknowledges it with an adjustment summary', { skip, timeout: 90000 }, async t => {
+  let f, submitted = false;
+  const readTool = { type: 'function', function: { name: 'read_task_record', description: 'Read a task record', parameters: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'], additionalProperties: true } } };
+  f = await entryFixture(t, 'task.request', async body => {
+    if (!submitted) {
+      submitted = true;
+      await submitSteering(f.store, f.task, { instruction: '不要改 A 模块，改用 B 接口', actor: 'user:u-1', source: 'console' });
+      return call('read_task_record', { ref: 'task:t' });
+    }
+    const messages = JSON.stringify(body.messages);
+    assert.ok(messages.includes('不要改 A 模块，改用 B 接口'), 'human guidance joins the next model request after the safe tool boundary');
+    return { ...call('finish_review', { summary: '完成指导', findings: [] }), content: '调整摘要：先补单测，再改用 B 接口' };
+  });
+  const spec = {
+    store: f.store, task: f.task, redactor: f.redactor, guard: f.guard, system: 'Role', prompt: '{}', tools: [readTool, finishReviewTool],
+    finish: { name: 'finish_review', validate: validateReviewSubmission },
+  };
+  const { result } = await runRole(spec, 'dev', undefined, undefined, { prepare: controllerWorkspace(f.workspace) });
+  assert.equal(result.summary, '完成指导');
+  const live = copyAll(f.store, "SELECT * FROM task_history WHERE task_id='t' AND type='live_steering'");
+  const delivered = copyAll(f.store, "SELECT * FROM task_history WHERE task_id='t' AND type='steering_delivered'");
+  const absorbed = copyAll(f.store, "SELECT * FROM task_history WHERE task_id='t' AND type='steering_absorbed'");
+  assert.equal(live.length, 1);
+  assert.equal(delivered.length, 1);
+  const deliveredData = JSON.parse(delivered[0].data);
+  assert.deepEqual([deliveredData.role, deliveredData.mode, deliveredData.attempt], ['dev', 'tool_turn_boundary', 1]);
+  assert.equal(absorbed.length, 1);
+  const absorbedData = JSON.parse(absorbed[0].data);
+  assert.match(absorbedData.summary, /调整摘要：先补单测，再改用 B 接口/);
+  assert.equal(copyGet(f.store, "SELECT count(*) n FROM task_history WHERE task_id='t' AND type='steering_absorbed'").n, 1);
+  const steeringLogs = copyAll(f.store, 'SELECT content FROM task_logs WHERE task_id=?', 't').map(row => JSON.parse(row.content)).filter(log => log.type === 'steering');
+  assert.deepEqual(steeringLogs.map(log => log.phase), ['submitted', 'delivered', 'absorbed']);
+  assert.match(JSON.stringify(copyGet(f.store, 'SELECT contract FROM task_records WHERE task_id=?', 't')), /Inspect supplied facts/);
+});

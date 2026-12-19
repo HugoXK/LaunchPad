@@ -105,7 +105,7 @@ export async function takeSteering(store: Store, task: Row, role: string, mode: 
       await appendHistory(store, taskId, 'steering_unacknowledged', JSON.stringify({ guidance_id: unacked.guidance_id, role, attempts: unacked.deliveries.length, actor: 'framework' }),
         { actor: 'framework' });
       markAwaitingAck(store, taskId, role, false);
-      await steeringLog(store, task, { phase: 'unacknowledged', guidance_id: unacked.guidance_id, role, attempts: unacked.deliveries.length, actor: 'framework', detail: '执行角色在两个安全回合内未确认该运行中指导。' });
+      await steeringLog(store, task, { phase: 'unacknowledged', guidance_id: unacked.guidance_id, role, attempts: unacked.deliveries.length, actor: 'framework', source: 'framework', detail: '执行角色在两个安全回合内未确认该运行中指导。' });
       return { messages: [], guidance_ids: [unacked.guidance_id] };
     }
     const attempt = unacked.deliveries.length + 1;
@@ -132,7 +132,7 @@ export async function acknowledgeSteeringFromReply(store: Store, task: Row, role
       { actor: 'role:' + role });
     store.audit('role:' + role, 'task.steering.ack', taskId, task.repository_id ?? null);
     markAwaitingAck(store, taskId, role, false);
-    await steeringLog(store, task, { phase: 'absorbed', guidance_id: target.guidance_id, role, summary, actor: 'role:' + role, detail: '执行角色已吸收运行中指导并回报调整摘要。' });
+    await steeringLog(store, task, { phase: 'absorbed', guidance_id: target.guidance_id, role, summary, actor: 'role:' + role, source: 'executing_role_reply', detail: '执行角色已吸收运行中指导并回报调整摘要。' });
     return true;
   });
 }
@@ -147,8 +147,8 @@ export async function submitSteering(store: Store, task: Row, input: { instructi
     await appendHistory(store, taskId, 'live_steering', JSON.stringify({ guidance_id: guidanceId, instruction: clean, actor: input.actor, source: input.source }),
       { actor: input.actor });
     await steeringLog(store, task, { phase: 'submitted', guidance_id: guidanceId, instruction: clean, actor: input.actor, source: input.source, detail: '操作者提交运行中指导，将不修改任务契约，在下一个安全工具回合投递。' });
+    store.audit(input.actor, 'task.steering', taskId, task.repository_id ?? null);
   });
-  store.audit(input.actor, 'task.steering', taskId, task.repository_id ?? null);
   return { guidance_id: guidanceId, status: 'pending', task_id: taskId };
 }
 

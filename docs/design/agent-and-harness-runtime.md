@@ -142,7 +142,7 @@
 管理助手和群聊助手的每一轮都由 `serviceHarnessTurn` 在会话归属的助手电脑上运行，会话绑定保存在 `service_harness_sessions`；控制面里没有服务助手自己的工具循环。独立任务（`start_own_task`，`src/service-roles/own-tasks.ts`）同样经宿主的 `run` 在同一后端上另开会话。声明了 `steered_turns` 的后端（生产中只有 Pi）按对话语义运行一轮（调用方传入 `ServiceTurnControl`，其他后端忽略它，改为得到 `finish` 工具）：
 
 - **回答文字**：Pi 用普通文字作答，不提供 `finish` 工具。模型流式响应在控制面统一透传网关的旁路解析器中逐段提取 `text_delta` 并实时转给 `ServiceTurnControl.text`（子 Agent 请求携带 `x-bot-subagent: 1` 头跳过主回答流式输出）；Pi SDK 自身的自动重试（`model_retry`）仍写入事件流供控制面同步。
-- **回合中的新消息**：会话启动前取到的消息随配置（`steer`）在提示词之后作为单独的用户消息发出；此后在每批工具调用结束的回合边界（runner 的 `finishTurn` → `boundary('turn')`）取新消息并 `session.steer()`。最终回答之后不再并入。模型输出文字时暂停并入，带工具调用的响应结束后恢复。
+- **回合中的新消息**：会话启动前取到的消息随配置（`steer`）在提示词之后作为单独的用户消息发出；此后在每批工具调用结束的回合边界（runner 的 `finishTurn` → `boundary('turn')`）取新消息并 `session.steer()`。最终回答之后不再并入。模型输出文字时暂停并入，带工具调用的响应结束后恢复。任务角色的运行中指导（`src/tasks/steering.ts`，#49 S3）复用同一回合边界：`roles/harness.ts` 在角色配有控制面 `conversation` 时向 runner 传 `task_steering: true`，runner 在 `start` 边界（首个请求前）和每批工具结束的 `turn` 边界向控制面领取待投递指导并 `session.steer()`；`roles/workspace.ts` 以 `steeringConversation` 包装既有边界，保持与检视更新等消息合并。
 - **编辑后重启**：回合边界、每次经控制面的工具调用和会话结束时比较来源版本。版本变了就结束当前会话：旧版本下经控制面的工具调用不执行，答复不采用（Pi 自带的 `read`/`edit`/`write`/`bash` 直接在助手电脑上运行，不经这道检查）；清空会话绑定，用重建的上下文开新会话，已并入的消息重新提供。跨轮续接的会话在来源版本变化后也不再续接。
 - **保持安静**：允许安静的轮次里，`stay_silent` 是会话的结束工具；被拒绝（例如 `reply_required`）时作为观察返回模型，回合继续。
 - **工具被拒**：经控制面的工具返回 400/403/404/409/413/415 时，错误作为观察交回模型，回合继续；被拒的调用不执行。401 和内部失败结束本轮。

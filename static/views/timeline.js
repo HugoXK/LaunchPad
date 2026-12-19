@@ -122,6 +122,22 @@ function assignLogsToRuns(logs, roleRuns) {
   return byRun;
 }
 
+function steeringSourceLabel(source) {
+  if (!source) return '未知';
+  if (source === 'console') return '控制台';
+  if (source === 'executing_role_reply') return '执行角色回复';
+  if (source === 'framework') return '系统';
+  if (String(source).startsWith('role:')) return '角色 ' + String(source).slice(5);
+  return String(source);
+}
+
+function steeringActorLabel(actor) {
+  const raw = String(actor || '未知');
+  if (raw.startsWith('user:')) return raw.slice(5);
+  if (raw.startsWith('role:')) return '角色 ' + raw.slice(5);
+  return raw;
+}
+
 function summarizeLogStep(log, index) {
   let value; try { value = JSON.parse(log.content); } catch { value = { type: 'raw' }; }
   const args = value.arguments || {}, result = value.result || {};
@@ -202,6 +218,7 @@ function summarizeLogStep(log, index) {
     caption = `运行中指导 · ${phaseLabel}${value.role ? ' · ' + value.role : ''}`;
     badgeNode = badge(phaseLabel, value.phase === 'absorbed' ? 'success' : value.phase === 'unacknowledged' ? 'warning' : 'info');
     if (value.detail) bodyNodes.push(element('p', value.detail, 'muted'));
+    if (value.actor || value.source) bodyNodes.push(element('p', `操作者：${steeringActorLabel(value.actor)} · 来源：${steeringSourceLabel(value.source)}`, 'muted'));
     if (value.instruction) bodyNodes.push(element('p', value.instruction, 'say'));
     if (value.summary) bodyNodes.push(element('p', '调整摘要：' + value.summary, 'say'));
     if (value.attempt) bodyNodes.push(element('p', `安全回合投递次数：${value.attempt}`, 'muted'));
@@ -754,6 +771,7 @@ function step(log) {
     title.textContent = `运行中指导 · ${phaseLabel}`;
     meta.prepend(badge(phaseLabel, value.phase === 'absorbed' ? 'success' : value.phase === 'unacknowledged' ? 'warning' : 'info'));
     if (value.role) add(element('p', '执行角色：' + value.role, 'muted'));
+    if (value.actor || value.source) add(element('p', `操作者：${steeringActorLabel(value.actor)} · 来源：${steeringSourceLabel(value.source)}`, 'muted'));
     if (value.instruction) add(element('p', value.instruction, 'say'));
     if (value.summary) add(element('p', '调整摘要：' + value.summary, 'say'));
     if (value.detail) add(element('p', value.detail, 'muted'));

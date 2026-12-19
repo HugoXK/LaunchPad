@@ -33,7 +33,7 @@ export async function entryFixture(t, kind, respond, controlled = false) {
   const root = mkdtempSync(join(tmpdir(), 'bot-pi-entry-')), store = await fixtureStore(join(root, 'control.sqlite'), randomBytes(32), { readWorkers: 0 }), manager = new LocalManager('101', root), bodies = [], logs = [];
   const model = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw); bodies.push(body);
-    replyChatCompletion(res, respond(body), { stream: Boolean(body.stream), usage: { prompt_tokens: 10, completion_tokens: 5 } });
+    replyChatCompletion(res, await respond(body), { stream: Boolean(body.stream), usage: { prompt_tokens: 10, completion_tokens: 5 } });
   });
   model.listen(0, '127.0.0.1'); await once(model, 'listening');
   t.after(async () => { await manager.recover(); await new Promise(resolve => { model.close(resolve); model.closeAllConnections(); }); await store.closeAsync(); rmSync(root, { recursive: true, force: true }); });
