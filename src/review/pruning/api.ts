@@ -38,7 +38,12 @@ export async function reviewPruningApi(
   const clusterMatch = /^clusters\/([^/]+)\/(confirm|dismiss)$/.exec(tail);
   if (clusterMatch && method === 'POST') {
     requireProjectConfigWrite(user, id);
-    const clusterId = decodeURIComponent(clusterMatch[1]!);
+    let clusterId: string;
+    try {
+      clusterId = decodeURIComponent(clusterMatch[1]!);
+    } catch {
+      return fail(400, 'review_pruning_invalid_input', 'cluster_id');
+    }
     const action = clusterMatch[2] === 'confirm' ? 'confirm' : 'dismiss';
     fields(input, ['reason']);
     if (input.reason === undefined) fail(400, 'review_pruning_invalid_input', 'reason');

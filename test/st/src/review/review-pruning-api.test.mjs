@@ -141,6 +141,24 @@ test('review rule pruning S3: telemetry, 90d suggestions, 180d retention/cluster
   assert.match(JSON.parse(String(events[0].payload)).directory, /^src\/hot$/);
   assert.equal(Number((await db.get('SELECT count(*) AS n FROM model_requests')).n), modelRequestsBefore);
 
+  // The same signature in a second repository gets its own cluster id and does not collide on the global primary key.
+  await addFinding({ rule: 'review.concurrency', path: 'src/a.ts', daysAgo: 4, repo: '302' });
+  await addFinding({ rule: 'review.concurrency', path: 'SRC\\A.ts', daysAgo: 3, repo: '302' });
+  const inspected302 = await outsider('/api/repositories/302/review-pruning/inspect', 'POST', {});
+  assert.equal(inspected302.status, 201);
+  assert.equal(inspected302.value.clusters.length, 1);
+  assert.equal(inspected302.value.clusters[0].rule_id, 'review.concurrency');
+  assert.equal(inspected302.value.clusters[0].normalized_path, 'src/a.ts');
+  assert.notEqual(inspected302.value.clusters[0].id, concurrencyCluster.id);
+  const persistAgain302 = await outsider('/api/repositories/302/review-pruning/inspect', 'POST', {});
+  assert.equal(persistAgain302.status, 201);
+  assert.equal(persistAgain302.value.clusters[0].id, inspected302.value.clusters[0].id);
+
+  // Malformed percent-encoding in a cluster id is rejected as invalid input rather than a 500.
+  const malformed = await pAdmin('/api/repositories/301/review-pruning/clusters/%zz/confirm', 'POST', { reason: 'bad id' });
+  assert.equal(malformed.status, 400);
+  assert.equal(malformed.value.error, 'review_pruning_invalid_input');
+
   // A repeated same-day inspection emits no duplicate notifications.
   const repeat = await pAdmin('/api/repositories/301/review-pruning/inspect', 'POST', {});
   assert.equal(repeat.status, 201);

@@ -183,7 +183,7 @@ async function persistClusters(store: Store, repositoryId: string, aggregates: C
       const existingId = existing.get(aggregate.signature);
       if (aggregate.occurrences < REVIEW_PRUNING_DEFAULTS.clusterMinOccurrences && !existingId) continue;
       present.add(aggregate.signature);
-      const id = existingId ?? `rdc_${createHash('sha256').update(aggregate.signature).digest('hex').slice(0, 24)}`;
+      const id = existingId ?? `rdc_${createHash('sha256').update(`${repositoryId}|${aggregate.signature}`).digest('hex').slice(0, 24)}`;
       await store.pg.sql`
         INSERT INTO review_defect_clusters(
           id, repository_id, signature, category, rule_id, normalized_path, occurrences,
