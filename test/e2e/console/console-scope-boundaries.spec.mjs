@@ -37,8 +37,8 @@ test('revoking a retained project clears neutral navigation and memory while its
   await login(page,h,memberPassword,'#/projects/101/inbox','revoked-scope');await expect(page.locator('.console-inbox')).toBeVisible();
   await admin('/api/project-admin-assignments','PUT',{user_id:member.id,repository_ids:['202']});await page.reload();await expect(page.locator('[data-project-unavailable=forbidden]')).toBeVisible();await expect(page).toHaveURL(/#\/projects\/101\/inbox$/);
   await page.goto(h.admin+'/#/identity');await expect(page.getByRole('heading',{name:'身份与权限',exact:true})).toBeVisible();await expect(page.locator('#console-project')).toHaveAttribute('data-project-id','');
-  await expect(page.locator('#console-inbox-link')).toHaveAttribute('href','#/inbox');await expect(page.locator('#tabs').getByRole('link',{name:'项目',exact:true})).toHaveAttribute('href','#/projects');
-  expect(await page.evaluate(id=>localStorage.getItem('console-last-scope:'+id),member.id)).toBe('all');await page.locator('#console-inbox-link').click();await expect(page.locator('.console-inbox')).toBeVisible();await expect(page).toHaveURL(/#\/inbox$/);
+  await expect(page.locator('#tabs').getByRole('link',{name:'项目',exact:true})).toHaveAttribute('href','#/projects');
+  expect(await page.evaluate(id=>localStorage.getItem('console-last-scope:'+id),member.id)).toBe('all');await page.goto(h.admin+'/#/inbox');await expect(page.locator('.console-inbox')).toBeVisible();await expect(page).toHaveURL(/#\/inbox$/);
  }finally{await h.stop();}
 });
 

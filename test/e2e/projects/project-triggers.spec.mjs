@@ -75,7 +75,7 @@ for (const role of ['super_admin', 'project_admin']) test(`${role} configures pr
     await expect(autoMergeLadder.locator('[data-ladder-summary]')).toContainText('其他 PR 满足仓库规则时');
     const directWrites = page.getByLabel('允许直接写分支', { exact: true });
     await expect(directWrites).not.toBeChecked();
-    await expect(page.getByTestId('policy-merge-cap-hint')).toContainText('当前能力上限是「可开 PR」，低于「可合并」');
+    await expect(page.getByTestId('policy-merge-cap-hint')).toContainText('当前权限上限是「可开 PR」，低于「可合并」');
     await directWrites.check();
     const [policySaved] = await Promise.all([
       page.waitForResponse(response => response.url().endsWith('/api/repositories/101/policy') && response.request().method() === 'PATCH'),

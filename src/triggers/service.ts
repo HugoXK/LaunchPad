@@ -584,14 +584,14 @@ export async function computeEventTriggerWebhookPreflight(
     warnings.push({
       code: 'workflow_job_webhook_missing',
       event: 'workflow_job',
-      message: '当前 GitHub App 未订阅 workflow_job（Workflow job）Webhook 事件，workflow_job 事件触发器将无法收到 GitHub 回调；请在 GitHub App 设置中勾选「Subscribe to events → Workflow job」并同步安装档案，或改用 workflow_run 触发器。',
+      message: '当前 GitHub App 未订阅 workflow_job（Workflow job）Webhook 事件，workflow_job 事件触发器将无法收到 GitHub 回调；请在 GitHub App 设置中勾选「Subscribe to events → Workflow job」并同步项目接入，或改用 workflow_run 触发器。',
     });
   }
   if (activeEventTypes.has('workflow_run') && workflowRunWebhookOk === false) {
     warnings.push({
       code: 'workflow_run_webhook_missing',
       event: 'workflow_run',
-      message: '当前 GitHub App 未订阅 workflow_run（Workflow run）Webhook 事件，workflow_run 事件触发器将无法收到 GitHub 回调；请在 GitHub App 设置中勾选「Subscribe to events → Workflow run」并同步安装档案。',
+      message: '当前 GitHub App 未订阅 workflow_run（Workflow run）Webhook 事件，workflow_run 事件触发器将无法收到 GitHub 回调；请在 GitHub App 设置中勾选「Subscribe to events → Workflow run」并同步项目接入。',
     });
   }
 

@@ -578,7 +578,7 @@ export class ManagementAgent {
     await this.conversation(actor,conversation);
     const sql=this.store.pg.sql;
     if(!(await sql`SELECT 1 FROM management_messages WHERE id=${message} AND conversation_id=${conversation}`).length)fail(404,'message_not_found');
-    if(await this.end(message,'stopped',['stopped',{notice:'已停止后续调用；已提交的命令保留回执，不撤销或重复执行。'}],['pending','running'])){
+    if(await this.end(message,'stopped',['stopped',{notice:'已停止后续调用；已提交的命令保留确认记录，不撤销或重复执行。'}],['pending','running'])){
       this.active.get(message)?.controller.abort();sshAccess.reconcile();secretAccess.reconcile();
     }return {id:message,state:(await sql`SELECT state FROM management_messages WHERE id=${message}`)[0]!.state};
   }

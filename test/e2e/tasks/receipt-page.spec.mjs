@@ -35,7 +35,7 @@ test('a receipt opens as its own page with the project, the change and the recor
     await login(page, f);
     const panel = await open(page, f, receipt.id);
     await expect(panel).toBeVisible();
-    await expect(panel.getByRole('heading', { name: '命令回执', exact: true })).toBeVisible();
+    await expect(panel.getByRole('heading', { name: '命令确认记录', exact: true })).toBeVisible();
     // The receipt arrives first. The later project list supplies the name and link without a second receipt read.
     await expect(panel.locator('[data-receipt-state]')).toHaveText('已执行');
     await expect(panel).toContainText('更新 Manager 配置');
@@ -59,7 +59,7 @@ test('a receipt opens as its own page with the project, the change and the recor
     await expect(panel).not.toContainText(receipt.parameter_hash.slice(0, 12));
     // The idempotency key is what makes a repeat submission return this same receipt; the page shows it as evidence.
     await expect(panel).toContainText(receipt.idempotency_key);
-    await expect(panel.getByRole('link', { name: '原始回执（JSON）', exact: true })).toHaveAttribute('href', '/api/management/commands/' + receipt.id);
+    await expect(panel.getByRole('link', { name: '原始确认记录（JSON）', exact: true })).toHaveAttribute('href', '/api/management/commands/' + receipt.id);
     // Read-only: no approval, no retry, no reconcile on a page that only describes what already happened.
     await expect(panel.getByRole('button')).toHaveCount(0);
     await expect(panel).toContainText('这一页只读');
@@ -147,7 +147,7 @@ test('the receipt card in the transcript links to that same receipt page', async
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(feed.locator('.management-turn-state')).toHaveText('已完成');
     // The card stays a summary in the transcript; its link is the way into the record, so it has to be a real link.
-    const link = feed.getByRole('link', { name: '回执详情', exact: true }).last();
+    const link = feed.getByRole('link', { name: '确认记录详情', exact: true }).last();
     const href = await link.getAttribute('href');
     expect(href).toMatch(/^#\/management\/commands\/[a-f0-9]+$/);
     const commandId = href.split('/').pop();
@@ -178,7 +178,7 @@ test('a failed receipt read is not read again by the next automatic route', asyn
     await login(page, f);
     await page.evaluate(id => { location.hash = '#/management/commands/' + id; }, receipt.id);
     const panel = page.locator('#management-receipt-page');
-    await expect(panel).toContainText('读不到这条回执');
+    await expect(panel).toContainText('读不到这条确认记录');
     expect(reads).toHaveLength(1);
     // #540: the console routes the same address again on its own (#382). That route must neither read the receipt a second
     // time nor replace the failure the reader is looking at with a success that was not there when they asked.
@@ -186,7 +186,7 @@ test('a failed receipt read is not read again by the next automatic route', asyn
       .then(() => true, () => false);
     await page.evaluate(() => window.dispatchEvent(new HashChangeEvent('hashchange')));
     expect(await routed).toBe(false);
-    await expect(panel).toContainText('读不到这条回执');
+    await expect(panel).toContainText('读不到这条确认记录');
     await expect(panel.getByRole('button')).toHaveCount(0);
     expect(panel.locator('[data-receipt-state]')).toHaveCount(0);
     expect(reads).toHaveLength(1);
@@ -194,7 +194,7 @@ test('a failed receipt read is not read again by the next automatic route', asyn
     // succeeds must still replace the failure. Every read after the first one is let through to the server.
     await page.reload();
     await expect(panel.locator('[data-receipt-state]')).toHaveText('已执行');
-    await expect(panel).not.toContainText('读不到这条回执');
+    await expect(panel).not.toContainText('读不到这条确认记录');
     expect(reads).toHaveLength(2);
     await expect(panel.getByRole('button')).toHaveCount(0);
   } finally { await f.close(); }
@@ -216,7 +216,7 @@ test('leaving a failed receipt and coming back in the same document reads it aga
     await login(page, f);
     const panel = page.locator('#management-receipt-page');
     await page.evaluate(id => { location.hash = '#/management/commands/' + id; }, receipt.id);
-    await expect(panel).toContainText('读不到这条回执');
+    await expect(panel).toContainText('读不到这条确认记录');
     await expect(panel).toBeVisible();
     expect(reads).toHaveLength(1);
     expect(panel.locator('[data-receipt-state]')).toHaveCount(0);
@@ -230,7 +230,7 @@ test('leaving a failed receipt and coming back in the same document reads it aga
     await page.evaluate(id => { location.hash = '#/management/commands/' + id; }, receipt.id);
     await reread;
     await expect(panel.locator('[data-receipt-state]')).toHaveText('已执行');
-    await expect(panel).not.toContainText('读不到这条回执');
+    await expect(panel).not.toContainText('读不到这条确认记录');
     await expect(panel).toContainText('agent-test-zone/admin-fixture-101');
     // Read-only stays read-only: the second visit still offers nothing to click.
     await expect(panel.getByRole('button')).toHaveCount(0);

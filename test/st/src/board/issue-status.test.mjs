@@ -163,7 +163,7 @@ test('board issues projects all 7 statuses across legacy tasks and #1122 task.re
   // Repo 202 with ceiling=comment reports skipped due to capability ceiling
   const repo202 = await admin('/api/board/issues?repository_id=202');
   assert.equal(repo202.value.issues[0].status, 'skipped');
-  assert.match(repo202.value.issues[0].reason, /能力上限/);
+  assert.match(repo202.value.issues[0].reason, /权限上限/);
 
   // Single issue detail returns tasks + dispatch events without leaking raw input/facts
   const detail = await admin('/api/board/issues/101/6');

@@ -141,7 +141,7 @@ test('role view, task flow list view, and #/tasks/:id two-level collapsible deta
     await expect(devRow).toContainText('满载 1/1 · 排队 1');
     await expect(devRow).toContainText('#952');
     await expect(devRow).toContainText('#944');
-    await expect(devRow).toContainText('等槽位');
+    await expect(devRow).toContainText('等并发名额');
 
     // #1090: a role without its own limit but idle still shows the shared project concurrency as the denominator.
     const testRow = page.locator('[data-role-row="test"]');
@@ -153,7 +153,7 @@ test('role view, task flow list view, and #/tasks/:id two-level collapsible deta
     // Changing the project concurrency must repaint the role rows, not only the top bar.
     const patched = await f.admin('/api/repositories/101/policy', 'PATCH', { task_concurrency: 4 });
     expect(patched.status).toBe(200);
-    await expect(page.locator('.workbench-live-stats')).toContainText(/项目并发槽位：\d+ \/ 4/, { timeout: 15000 });
+    await expect(page.locator('.workbench-live-stats')).toContainText(/项目并发名额：\d+ \/ 4/, { timeout: 15000 });
     await expect(testRow).toContainText('空闲 0/4', { timeout: 15000 });
     await expect(testRow).not.toContainText('空闲 0/3');
     await expect(reviewerRow).toContainText('空闲 0/2');
@@ -164,7 +164,7 @@ test('role view, task flow list view, and #/tasks/:id two-level collapsible deta
     const mgrRow = page.locator('[data-role-row="manager"]');
     await expect(mgrRow).toContainText('已委派子角色推进中');
     await expect(mgrRow).toContainText('#940');
-    await expect(page.locator('.workbench-live-stats')).toContainText('排队中：1 项（另 1 项等槽位）');
+    await expect(page.locator('.workbench-live-stats')).toContainText('排队中：1 项（另 1 项等并发名额）');
 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 

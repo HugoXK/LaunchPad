@@ -537,7 +537,7 @@ export class TaskEngine {
       // #476: the scheduler gave this task's slot to strictly higher priority work. It waits in the queue at its own
       // ticket, keeping its attempt, workspace and configuration, and continues when a slot frees; this is not a cancel.
       if (current?.status === 'queued' && current.error_code === preemptedCode && claim !== token) {
-        stop(preemptedCode, 'queued', '有更高优先级的任务需要使用这个仓库的执行槽位，任务已回到原排队位置；保留本轮进度，不消耗尝试次数，槽位空出后自动继续。');
+        stop(preemptedCode, 'queued', '有更高优先级的任务需要使用这个仓库的并发名额，任务已回到原排队位置；保留本轮进度，不消耗尝试次数，并发名额空出后自动继续。');
       }
       if (current?.claim_token !== token || claim !== token || ['cancelled', 'superseded'].includes(String(current.status))) {
         stop('task_claim_revoked', 'cancelled', `任务 ${id} 的执行权已撤销或状态已变为 ${current?.status || '不存在'}。`);

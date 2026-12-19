@@ -350,7 +350,7 @@ async function prepareRun<T>(spec:AgentSpec<T>,role:string,assignment:string|und
     await verifyRunToken(s,b.token,{tenant_id:b.ctx.tenant_id,project_id:b.ctx.project_id,task_id:b.ctx.task_id!,run_id:b.run_id,lease_epoch:b.epoch,role},capability)
      .catch((error:unknown)=>{if(error instanceof TaskError)live.tokenError??=error.code;throw error;});}};
   // The synchronous form of the lease check, for checks that cannot wait: the last lease or token check of this run failed.
-  const revokedStop=(b:Bound)=>{if(!live.tokenError)return;if(live.tokenError==='lease_epoch_stale')stop('lease_epoch_stale','cancelled',`运行 ${b.run_id} 的租约 epoch ${b.epoch} 已被接管或撤销，结果不再被接受。`);stop('run_token_revoked','cancelled','运行的能力令牌已撤销或过期，运行停止。');};
+  const revokedStop=(b:Bound)=>{if(!live.tokenError)return;if(live.tokenError==='lease_epoch_stale')stop('lease_epoch_stale','cancelled',`运行 ${b.run_id} 的占用 epoch ${b.epoch} 已被接管或撤销，结果不再被接受。`);stop('run_token_revoked','cancelled','运行的能力令牌已撤销或过期，运行停止。');};
   let executionRun:string|undefined;
   resultMounted=(spec.harnessAccess?.commands ?? tools.some(t=>t.function.name==='run_command')) && !!(env.roleWorkspace ?? spec.roleWorkspace ?? env.pi?.workspace ?? spec.pi?.workspace ?? env.containerOptions?.manager ?? spec.containerOptions?.manager);
   const baseContainerOptions=env.containerOptions?{...spec.containerOptions,...env.containerOptions}:spec.containerOptions;
@@ -698,7 +698,7 @@ export async function collectRoleRun<T>(handle:RoleRunHandle<T>){
   if(b&&snapshotter){try{snapshot=await snapshotter()??null;if(!snapshot||!/^([a-f0-9]{40})$/.test(snapshot.tree_sha)||!/^([a-f0-9]{40})$/.test(snapshot.local_sha))throw new Error('invalid_snapshot');}
    catch{await traceEvent(s,task.id,'role_run_result_rejected',{run_id:b.run_id,reason:'role_snapshot_unavailable'},b.run_id,'framework');await appendRunEvent(s,{run_id:b.run_id,lease_epoch:b.epoch,type:'ended',category:'failed',data:{code:'role_snapshot_unavailable'}});stop('role_snapshot_unavailable','waiting_environment');}}
   if(b){
-   if(!await leaseCurrent(s,b.run_id,b.epoch)){await traceEvent(s,task.id,'role_run_result_rejected',{run_id:b.run_id,lease_epoch:b.epoch,reason:'lease_epoch_stale'},b.run_id,'framework');stop('lease_epoch_stale','cancelled','运行的租约已被接管，迟到的结果不被接受。');}
+   if(!await leaseCurrent(s,b.run_id,b.epoch)){await traceEvent(s,task.id,'role_run_result_rejected',{run_id:b.run_id,lease_epoch:b.epoch,reason:'lease_epoch_stale'},b.run_id,'framework');stop('lease_epoch_stale','cancelled','运行的占用已被接管，迟到的结果不被接受。');}
    const live2=await checkRoleAuthority(s,task.repository_id,p.resolved.snapshot,p.spec.finish?.name??p.resolved.snapshot.output_schema.tool??'finish',(await managedTaskOrigin(s,task.id))?.source_kind==='role');if(live2){await traceEvent(s,task.id,'role_run_result_rejected',{run_id:b.run_id,lease_epoch:b.epoch,reason:live2},b.run_id,'framework');stop('role_authority_revoked','waiting_configuration',`${p.role}：${live2}`);}
    if(p.resolved.snapshot.kind==='observer'&&b.ctx.candidate_ref){const now=(await inputCandidate(s,task,p.role,'observer')).ref;if(!now||candidateKey(now)!==candidateKey(b.ctx.candidate_ref)){await traceEvent(s,task.id,'role_run_result_rejected',{run_id:b.run_id,lease_epoch:b.epoch,reason:'candidate_changed',started_with:b.ctx.candidate_ref,current:now},b.run_id,'framework');stop('candidate_changed','retry_wait','检视期间固定候选已变化；旧环境的结论不能认证新内容。');}}
   }

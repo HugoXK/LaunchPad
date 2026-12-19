@@ -234,7 +234,7 @@ export async function enqueueRefusal(store: Store, repositoryId: string, kind: s
   commentId: string | null = null, updateId: string | null = null): Promise<{ code: string; reason: string; task_id?: string } | null> {
   if (!Number.isSafeInteger(number) || number < 1 || kind.endsWith('.pr') && !/^[a-f0-9]{40}$/.test(head || '')) return { code: 'invalid_object', reason: '事件对象的编号或提交无效。' };
   if (kind === 'development.issue' && !await actionsDevelopmentAllowed(store, repositoryId, number))
-    return { code: 'actions_development_not_allowed', reason: '这是 Actions 失败提报的 Issue，项目已关闭 Actions 失败处理或能力上限不到「可开 PR」（develop）。' };
+    return { code: 'actions_development_not_allowed', reason: '这是 Actions 失败提报的 Issue，项目已关闭 Actions 失败处理或权限上限不到「可开 PR」（develop）。' };
   if (commentId !== null && (!['review.issue','review.pr'].includes(kind) || !/^[1-9]\d*$/.test(commentId))) return { code: 'invalid_object', reason: '评论编号无效。' };
   // A development is keyed by the labeling that asked for it, so a person can ask again after an earlier one ended.
   if (updateId !== null && (!['review.issue','review.pr','development.issue'].includes(kind) || !/^[\w-]{1,200}$/.test(updateId))) return { code: 'invalid_object', reason: '更新编号无效。' };

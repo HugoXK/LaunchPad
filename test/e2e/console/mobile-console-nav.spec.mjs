@@ -5,8 +5,8 @@ import { managementFixture } from '../../fixtures/management-fixture.mjs';
 
 // #481 Console UX 2/3 — the mobile shell owns its own destinations, the assistant moves into the bar at ≤767px, the
 // section selector keeps its groups, and the header collapses identity, role and sign-out into one account menu. Desktop
-// uses its sidebar without a floating launcher. #1369: 更多 is gone; the bar carries the sidebar's all-projects pages
-// (项目 / 待处理 / 助手 / 用量与成本) and the account menu the settings, with 全局设置 as the one role difference.
+// uses its sidebar without a floating launcher. #1369: 更多 is gone; #50 S2: the bar carries the four top-level pages
+// (工作台 / 项目 / 助手 / 效率), the sidebar keeps low-frequency ops in global settings, and 全局设置 is the one role difference.
 
 async function login(page, h, password, hash = '#/projects', username = 'administrator') {
   await page.goto(h.admin + '/' + hash);
@@ -38,7 +38,7 @@ test('390px 底栏是四个稳定目的地，各自至少 44px 并标明当前�
     await expect(bar).toBeVisible();
     await expect(destinations(page)).toHaveCount(4);
     expect(await destinations(page).evaluateAll(links => links.map(link => [link.dataset.page, link.innerText.trim()])))
-      .toEqual([['projects', '项目'], ['inbox', '待处理'], ['assistant', '助手'], ['costs', '用量与成本']]);
+      .toEqual([['workbench', '工作台'], ['projects', '项目'], ['assistant', '助手'], ['efficiency', '效率']]);
     // 44px is the touch target, not the label: the anchor itself has to be big enough to hit.
     for (const link of await destinations(page).all()) {
       const box = await link.boundingBox();
@@ -46,7 +46,7 @@ test('390px 底栏是四个稳定目的地，各自至少 44px 并标明当前�
       expect(box.width).toBeGreaterThanOrEqual(44);
     }
     // Each destination reports the route it stands on, and only that one.
-    for (const [page_, hash] of [['projects', '#/projects'], ['inbox', '#/inbox'], ['costs', '#/costs']]) {
+    for (const [page_, hash] of [['workbench', '#/workbench'], ['projects', '#/projects'], ['efficiency', '#/efficiency']]) {
       await page.goto(h.admin + '/' + hash);
       await expect(page.locator(`#console-mobile-nav a[data-page="${page_}"]`)).toHaveAttribute('aria-current', 'page');
       expect(await destinations(page).evaluateAll(links => links.filter(link => link.getAttribute('aria-current') === 'page').length)).toBe(1);
@@ -85,8 +85,8 @@ test('移动端从底栏「助手」进入普通页面，桌面只从侧栏进�
     await expect(window_).toBeVisible(); await expect(page).toHaveURL(/#\/management$/);
     await expect(page.getByRole('button', { name: '会话记录', exact: true })).toBeVisible();
     await expect(assistant).toHaveAttribute('aria-current', 'page');
-    await page.locator('#console-mobile-nav a[data-page="inbox"]').click();
-    await expect(window_).toBeHidden(); await expect(page).toHaveURL(/#\/inbox$/);
+    await page.locator('#console-mobile-nav a[data-page="workbench"]').click();
+    await expect(window_).toBeHidden(); await expect(page).toHaveURL(/#\/workbench$/);
     await assistant.click(); await expect(window_).toBeVisible();
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(f.h.admin + '/#/inbox');
@@ -116,7 +116,8 @@ test('助手的作用域与会话在底栏入口处保留，不因页面切换�
     const id = await current.getAttribute('data-conversation-id');
     const listed = (await (await page.request.get(f.h.admin + '/api/management/conversations')).json()).conversations;
     expect(listed.find(item => item.id === id)?.scope).toBe('project:101');
-    await page.locator('#console-mobile-nav a[data-page="inbox"]').click();
+    await page.locator('#console-mobile-nav a[data-page="projects"]').click();
+    await expect(page).toHaveURL(/#\/projects\/101\/overview$/);
     await expect(page.locator('.management-window')).toBeHidden();
     await assistant.click();
     await expect(scope).toHaveAttribute('data-scope', 'project:101'); await expect(current).toHaveAttribute('data-conversation-id', id);
@@ -142,7 +143,7 @@ test('进行中与未读状态在离开助手页后镜像到底栏「助手」',
     await page.getByLabel('管理消息', { exact: true }).fill('看一下进展');
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(page.locator('.management-turn-state')).toHaveAttribute('data-state', 'running');
-    await page.locator('#console-mobile-nav a[data-page="inbox"]').click();
+    await page.locator('#console-mobile-nav a[data-page="workbench"]').click();
     await expect(page.locator('.management-window')).toBeHidden();
     await expect(assistant).toHaveAttribute('data-active', '1');
     await expect(assistant.locator('.console-nav-badge')).toBeVisible();
@@ -167,7 +168,7 @@ test('#1369 手机底栏与账号菜单两种角色结构一致（含系统设�
     for (const [username, secret] of [['administrator', password], ['mobile-member', 'pw-mobile-member-1']]) {
       await login(page, h, secret, '#/projects/101/overview', username);
       await expect(page.locator('#console-project')).toHaveAttribute('data-project-id', '101');
-      await expect(destinations(page).last()).toHaveAttribute('href', '#/projects/101/costs');
+      await expect(destinations(page).last()).toHaveAttribute('href', '#/efficiency');
       const bar = await destinations(page).evaluateAll(links => links.map(link => [link.dataset.page, link.innerText.trim(), link.getAttribute('href')]));
       await page.locator('#console-account').click();
       await expect(page.locator('#console-account-menu')).toBeVisible();
@@ -175,8 +176,8 @@ test('#1369 手机底栏与账号菜单两种角色结构一致（含系统设�
       await page.locator('#console-account-menu').getByRole('button', { name: '退出登录', exact: true }).click();
       await expect(page.getByLabel('用户名', { exact: true })).toBeVisible();
     }
-    expect(seen.administrator.bar).toEqual([['projects', '项目', '#/projects/101/overview'], ['inbox', '待处理', '#/projects/101/inbox'],
-      ['assistant', '助手', '#/management'], ['costs', '用量与成本', '#/projects/101/costs']]);
+    expect(seen.administrator.bar).toEqual([['workbench', '工作台', '#/workbench'], ['projects', '项目', '#/projects/101/overview'],
+      ['assistant', '助手', '#/management'], ['efficiency', '效率', '#/efficiency']]);
     expect(seen['mobile-member'].bar).toEqual(seen.administrator.bar);
     expect(seen.administrator.menu).toEqual(['Agent API 与 Skill', '个人设置', '系统设置', '飞书会话']);
     expect(seen['mobile-member'].menu).toEqual(['Agent API 与 Skill', '个人设置', '系统设置', '飞书会话']);
@@ -315,7 +316,7 @@ test('换一次会话后底栏「助手」不保留上一位用户的进行中�
     await page.getByLabel('管理消息', { exact: true }).fill('看一下进展');
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(page.locator('.management-turn-state')).toHaveAttribute('data-state', 'running');
-    await page.locator('#console-mobile-nav a[data-page="inbox"]').click();
+    await page.locator('#console-mobile-nav a[data-page="workbench"]').click();
     await expect(assistant).toHaveAttribute('data-active', '1');
     // Leave the reply unread, then change session from the account menu: the next owner starts idle and read.
     release();

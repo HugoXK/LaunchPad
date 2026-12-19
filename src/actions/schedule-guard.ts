@@ -1198,7 +1198,7 @@ export class ActionsScheduleGuard {
         continue;
       }
       if (!covers(projectCeiling(this.store, repoId, policy), ACTIONS_SCHEDULE_GUARD_REQUIRED_CEILING) || !this.canWriteActions(state)) {
-        await recordDecision(cancelId, 'preserved_permission_missing', '项目能力上限不足（需 issue 档位）或缺少 actions: write 权限，已放行该运行。');
+        await recordDecision(cancelId, 'preserved_permission_missing', '项目权限上限不足（需 issue 档位）或缺少 actions: write 权限，已放行该运行。');
         continue;
       }
 

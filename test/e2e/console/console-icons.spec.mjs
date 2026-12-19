@@ -22,10 +22,11 @@ test('#554 侧栏与移动端底栏使用线性图标，1440 与 390 可识别�
 
     const sidebar = page.locator('#console-sidebar');
     await expect(sidebar.getByRole('link', { name: '项目', exact: true }).locator('svg.console-icon')).toBeVisible();
-    await expect(sidebar.getByRole('link', { name: '管理助手', exact: true }).locator('svg.console-icon')).toBeVisible();
-    await expect(sidebar.getByRole('link', { name: '用量与成本', exact: true }).locator('svg.console-icon')).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: '工作台', exact: true }).locator('svg.console-icon')).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: '助手', exact: true }).locator('svg.console-icon')).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: '效率', exact: true }).locator('svg.console-icon')).toBeVisible();
     await expect(sidebar.getByRole('button', { name: '仓库事件', exact: true })).toHaveCount(0);
-    await expect(sidebar.getByRole('link', { name: '待处理', exact: true }).locator('svg.console-icon')).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: '待处理', exact: true })).toHaveCount(0);
     await expect(sidebar.getByRole('link', { name: 'Agent API 与 Skill', exact: true }).locator('svg.console-icon')).toBeVisible();
     await expect(sidebar.getByRole('link', { name: '个人设置', exact: true }).locator('svg.console-icon')).toBeVisible();
     await expect(sidebar.getByRole('link', { name: '系统设置', exact: true }).locator('svg.console-icon-gear')).toBeVisible();
@@ -52,7 +53,7 @@ test('#554 侧栏与移动端底栏使用线性图标，1440 与 390 可识别�
     await expect(mobile).toBeVisible();
     // #1222: four phone destinations, each with one decorative SVG.
     await expect(mobile.locator('svg.console-icon')).toHaveCount(4);
-    for (const name of ['项目', '待处理', '助手', '用量与成本']) {
+    for (const name of ['工作台', '项目', '助手', '效率']) {
       const item = mobile.getByRole('link', { name, exact: true });
       await expect(item).toBeVisible();
       await expect(item.locator('svg.console-icon')).toBeVisible();
@@ -60,8 +61,8 @@ test('#554 侧栏与移动端底栏使用线性图标，1440 与 390 可识别�
     expect(await mobile.innerText()).not.toMatch(glyphs);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 
-    await mobile.getByRole('link', { name: '用量与成本', exact: true }).click();
-    await expect(page.getByRole('heading', { name: '用量与成本', exact: true })).toBeVisible();
+    await mobile.getByRole('link', { name: '效率', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '效率', exact: true })).toBeVisible();
     await expect(mobile.locator('.console-icon-chart')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 
@@ -109,9 +110,9 @@ test('#554 #1369 项目管理员的桌面侧栏与超管同样用线性图标，
     await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible();
     await expect(page.locator('#who')).toContainText('项目管理员');
     const sidebar = page.locator('#console-sidebar'), entries = sidebar.locator('[data-console-nav]');
-    await expect(entries).toHaveText(['项目', '待处理', '管理助手', '用量与成本', '飞书会话', 'Agent API 与 Skill', '系统设置', '个人设置']);
+    await expect(entries).toHaveText(['工作台', '项目', '助手', '效率', '飞书会话', 'Agent API 与 Skill', '系统设置', '个人设置']);
     for (let i = 0; i < 8; i++) await expect(entries.nth(i).locator('svg.console-icon')).toHaveCount(1);
-    await expect(sidebar.getByRole('link', { name: '用量与成本', exact: true }).locator('svg.console-icon-chart')).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: '效率', exact: true }).locator('svg.console-icon-chart')).toBeVisible();
     await expect(sidebar.getByRole('link', { name: '更多功能', exact: true })).toHaveCount(0);
     expect(await page.locator('#console-sidebar').innerText()).not.toMatch(glyphs);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440);

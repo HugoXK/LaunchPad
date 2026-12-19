@@ -36,7 +36,7 @@ export type OnboardingItem = typeof onboardingItems[number];
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
 // Where each item takes effect, for the confirmation list and the receipts.
 const where: Record<OnboardingItem, string> = {
-  start: '启动项目', capability_ceiling: '项目设置 · 能力上限', events: 'Manager · 监听与触发',
+  start: '启动项目', capability_ceiling: '项目设置 · 权限上限', events: 'Manager · 监听与触发',
   review_language: '项目设置 · 检视语言', conventions: 'Manager 提示词与角色提示词（独立段落）', labels: 'GitHub 标签', schedules: '定时任务与通知 · 项目定时任务',
   ci: '开发任务（开 bot PR，人合并）',
 };

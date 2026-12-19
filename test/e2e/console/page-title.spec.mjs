@@ -123,16 +123,19 @@ test('#737 真实的地址变化把焦点移到新页面标题，同地址重绘
     await expect(page.locator('#rows')).toContainText('fixture/project-101');
     // The page a reader opens with is not announced: signing in leaves focus where the browser put it.
     expect((await active()).id).not.toBe('page-title');
-    await page.locator('#tabs').getByRole('link', { name: '用量与成本', exact: true }).click();
+    // #50 S2: usage & costs lives in the project navigation instead of the global tabs.
+    await page.goto(h.admin + '/#/projects/101/overview');
+    await expect(page.locator('#project-page .project-head h1')).toHaveText('fixture/project-101');
+    await page.locator('.console-primary-nav').getByRole('link', { name: '用量与成本', exact: true }).click();
     await expect(page.locator('#costs-panel')).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.activeElement?.id || null)).toBe('page-title');
     expect(await active()).toEqual({ id: 'page-title', tag: 'H1', text: '用量与成本' });
     // Navigating to inbox moves focus to its heading.
-    await page.locator('#tabs').getByRole('link', { name: '待处理', exact: true }).click();
+    await page.evaluate(() => { location.hash = '#/inbox'; });
     await expect(page.locator('.console-inbox')).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.activeElement?.tagName || null)).toBe('H1');
     // A redraw of the same address (a poll, a locale refresh) must not move the focus a reader already set.
-    await page.locator('#tabs').getByRole('link', { name: '项目', exact: true }).focus();
+    await page.locator('.console-primary-nav').getByRole('link', { name: '项目', exact: true }).focus();
     await page.evaluate(() => route());
     expect(await page.evaluate(() => document.activeElement?.dataset?.consoleNav)).toBe('projects');
     // A project page announces its own heading, which is the project name rather than a tab caption.
@@ -154,14 +157,14 @@ test('#737 390 宽度跟随手机底部导航切换页面也会把焦点交给�
     await signIn(page, password, zhLogin);
     await expect(page.locator('#rows')).toContainText('fixture/project-101');
     // The phone navigates through its own list of destinations; those links carry data-page, not data-tab.
-    await page.locator('#console-mobile-nav a[data-page="inbox"]').click();
-    await expect(page.locator('.console-inbox')).toBeVisible();
-    await expect(page).toHaveTitle('待处理' + zh);
+    await page.locator('#console-mobile-nav a[data-page="efficiency"]').click();
+    await expect(page.getByTestId('efficiency-page')).toBeVisible();
+    await expect(page).toHaveTitle('效率' + zh);
     await expect.poll(() => page.evaluate(() => document.activeElement?.tagName || null)).toBe('H1');
     // A list page in the same bar lands on its own heading rather than the skip-link target.
-    await page.locator('#console-mobile-nav a[data-page="costs"]').click();
-    await expect(page.locator('#costs-panel')).toBeVisible();
-    await expect(page).toHaveTitle('用量与成本' + zh);
+    await page.locator('#console-mobile-nav a[data-page="projects"]').click();
+    await expect(page.locator('#rows')).toBeVisible();
+    await expect(page).toHaveTitle('项目' + zh);
     await expect.poll(() => page.evaluate(() => document.activeElement?.tagName || null)).toBe('H1');
     expect(errors).toEqual([]);
   } finally { await h.stop(); rmSync(h.directory, { recursive: true, force: true }); }

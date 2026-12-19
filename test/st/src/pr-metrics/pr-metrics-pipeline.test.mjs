@@ -176,6 +176,13 @@ test('PR metrics end-to-end: idempotent webhooks, REST RBAC, workbench/PR/careta
   assert.equal(crossAdmin.status, 200);
   assert.equal(crossAdmin.value.repositories.length, 2);
   assert.equal(crossAdmin.value.repositories[0].repository_id, '101'); // breached repo sorted first
+  for (const row of crossAdmin.value.repositories) {
+    assert.ok(row.headline, `headline present for ${row.repository_id}`);
+    assert.equal(row.headline.window.name, '7d');
+    assert.equal(row.headline.metrics.length, 4);
+    assert.equal(row.headline.sufficient, false);
+    assert.ok(row.headline.metrics.every(metric => metric.status === 'gray'));
+  }
 
   // 3. Settings PATCH + attribution manual create & confirm/dismiss
   const patchRes = await admin('/api/repositories/101/pr-metrics/settings', 'PATCH', {

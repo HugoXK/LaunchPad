@@ -237,7 +237,7 @@ test('malformed, null, colliding, and throwing tool results degrade to raw JSON 
   const observationCount = page.run(`panel.querySelectorAll('.management-observation').length`);
   const rawSummaries = JSON.parse(page.run(`JSON.stringify(panel.querySelectorAll('.management-observation details summary').map(n => n.textContent))`));
   assert.equal(observationCount, 9, 'every non-command tool result rendered an observation box');
-  assert.equal(rawSummaries.filter(s => s === '原始事实与回执').length, 9, 'every degraded tool result preserved raw JSON fallback');
+  assert.equal(rawSummaries.filter(s => s === '原始事实与确认记录').length, 9, 'every degraded tool result preserved raw JSON fallback');
 
   const summaryLines = JSON.parse(page.run(`JSON.stringify(panel.querySelectorAll('.management-observation > p').map(n => n.textContent))`));
   assert.ok(summaryLines.includes('acme/no-gaps · 已启用'), `expected project without configuration_gaps to render: ${summaryLines}`);

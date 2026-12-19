@@ -600,7 +600,7 @@ export async function computeScheduleGuardPreflight(store: Store, repositoryId: 
   if (!ceilingOk) {
     blockers.push({
       code: 'capability_ceiling_insufficient',
-      message: `项目能力上限当前为「${ceiling}」，确定性补触发/安全取消至少需要「可提 Issue」（issue）档位（无需拉高到「可开 PR」develop）。`,
+      message: `项目权限上限当前为「${ceiling}」，确定性补触发/安全取消至少需要「可提 Issue」（issue）档位（无需拉高到「可开 PR」develop）。`,
     });
   }
   if (installationDenied) {

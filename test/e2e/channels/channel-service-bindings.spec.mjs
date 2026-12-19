@@ -63,7 +63,7 @@ for (const width of [1440, 390]) test(`maintainer binds a group to the repositor
     await expect(page.getByText(/群内所有成员都能看到助手读取的所选仓库内容/)).toBeVisible();
     await page.getByRole('checkbox', { name: 'fixture/project-101', exact: true }).check(); await page.getByRole('checkbox', { name: 'fixture/project-102', exact: true }).check();
     // #1540: both projects are at issue, so no tier above it can be chosen, nor the preset that needs one.
-    await expect(github).toContainText('所选仓库的能力上限最高是「可提 Issue」，更高的档位不能选。');
+    await expect(github).toContainText('所选仓库的权限上限最高是「可提 Issue」，更高的档位不能选。');
     for (const tier of ['可开 PR', '可合并']) await expect(github.getByLabel(tier, { exact: true })).toBeDisabled();
     await expect(page.getByRole('button', { name: '可开 PR + 可派活', exact: true })).toBeDisabled();
     await page.getByRole('button', { name: '保存群聊助手', exact: true }).click();
@@ -101,7 +101,7 @@ for (const width of [1440, 390]) test(`maintainer binds a group to the repositor
     await page.reload();
     await binding.getByRole('link', { name: '配置群聊助手', exact: true }).click();
     await page.getByRole('button', { name: '可开 PR + 可派活', exact: true }).click();
-    await expect(github).toContainText('项目能力上限更低的仓库按上限生效：fixture/project-101 按「可提 Issue」。');
+    await expect(github).toContainText('项目权限上限更低的仓库按上限生效：fixture/project-101 按「可提 Issue」。');
     await page.getByRole('button', { name: '保存群聊助手', exact: true }).click();
     await expect(binding).toContainText('GitHub 写入「可开 PR」（fixture/project-101 按上限「可提 Issue」）');
     expect(JSON.parse((await channelGet(h.store, 'SELECT permissions FROM channel_service_bindings')).permissions)).toMatchObject({ github_write: 'develop', delegation: 'allow', project_tasks: 'create', github_issues: 'read', github_contents: 'read', project_memory: 'read' });

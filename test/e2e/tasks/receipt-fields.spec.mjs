@@ -39,7 +39,7 @@ test('a receipt shows the idempotency key with what a repeat submission does, an
     await page.evaluate(() => window.dispatchEvent(new HashChangeEvent('hashchange')));
     respond.resolve();
     await expect(panel.locator('[data-receipt-state]')).toHaveText('已执行');
-    const navigation = panel.getByRole('navigation', { name: '命令回执导航' });
+    const navigation = panel.getByRole('navigation', { name: '命令确认记录导航' });
     await expect(navigation.getByRole('link', { name: '项目配置' })).toHaveCount(1);
     await expect(navigation.getByRole('link', { name: '任务', exact: true })).toHaveCount(1);
     // The key is the reason a repeat submission is safe, so the page states the key and the rule beside it.
@@ -80,8 +80,8 @@ test('a failed command keeps its refusal in the failure section, apart from the 
     await expect(result).toContainText('task_already_delivered');
     await expect(result).not.toContainText('已执行。');
     // The fields that are not the outcome stay out of the outcome section, so a refusal cannot read as a result.
-    await expect(panel.locator('[data-receipt-record]')).toContainText('回执 ID');
-    await expect(result).not.toContainText('回执 ID');
+    await expect(panel.locator('[data-receipt-record]')).toContainText('确认记录 ID');
+    await expect(result).not.toContainText('确认记录 ID');
     // A refusal records no effect, and so no impact: the row keeps its honest fallback rather than borrowing a notice.
     await expect(panel.locator('[data-receipt-impact]')).toContainText('服务端未提供影响描述');
   } finally { await f.close(); }

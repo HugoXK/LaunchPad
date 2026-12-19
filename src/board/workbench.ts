@@ -224,7 +224,7 @@ async function classifyWaitReason(
     const roleName = waitingRole ? (roleConfig?.roles.find(r => r.role_id === waitingRole)?.name || waitingRole) : null;
     return {
       code: 'role_capacity',
-      label: roleName ? `等 ${roleName} 角色槽位` : '等角色槽位',
+      label: roleName ? `等 ${roleName} 角色并发名额` : '等角色并发名额',
     };
   }
   if (status === 'waiting_coordination') {
@@ -249,7 +249,7 @@ async function classifyWaitReason(
     return { code: 'scheduled_wait', label: `防抖/定时等待至 ${futureTime}` };
   }
   if (runningCount >= slots) {
-    return { code: 'project_slots', label: '等项目并发槽位' };
+    return { code: 'project_slots', label: '等项目并发名额' };
   }
   return { code: 'queued', label: '等待调度器拉起' };
 }
@@ -267,7 +267,7 @@ function blockerFixTarget(repoId: string, status: string, errorCode: string | nu
     return { route: `#/projects/${repoId}/machine`, label: '去检查项目电脑' };
   }
   if (status === 'waiting_permission' || cause === 'github_access' || /capability_ceiling|granted_write_lowered|permission/.test(code)) {
-    return { route: `#/projects/${repoId}/basic`, label: '去检查权限与能力上限' };
+    return { route: `#/projects/${repoId}/basic`, label: '去检查权限上限' };
   }
   return { route: null, label: null };
 }

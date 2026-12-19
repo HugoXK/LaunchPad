@@ -22,7 +22,7 @@ export async function readRelease(store: Store, id: string, repository?: string)
 }
 
 export const pollableReleaseStages = ['tagging', 'waiting_run', 'running', 'preparing_notes', 'creating_draft', 'publishing'];
-const leaseLost = () => stop('release_lease_lost', 'write_unknown', '发布租约已失效，停止写入并等待查证。');
+const leaseLost = () => stop('release_lease_lost', 'write_unknown', '发布占用已失效，停止写入并等待查证。');
 
 /** Only authoritative release work holds the lease. Evidence writes use it too, so a late worker cannot confirm an effect. */
 export async function withReleaseLease<T>(store: Store, row: Row, work: (sql: Queryable) => Promise<T>): Promise<T> {

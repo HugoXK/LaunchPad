@@ -171,8 +171,8 @@ export function deriveIssueRow(
       reason = rec || '检视结论为无需修改代码';
     } else if (!covers(ceiling, 'develop')) {
       status = 'skipped';
-      reason = `项目能力上限为「${ceilingTitles[ceiling]}」，未开启自动开发`;
-      nextStep = '如需自动开发，请在项目「监听与触发」将能力上限调至「可开 PR」或更高';
+      reason = `项目权限上限为「${ceilingTitles[ceiling]}」，未开启自动开发`;
+      nextStep = '如需自动开发，请在项目「监听与触发」将权限上限调至「可开 PR」或更高';
     } else if (activeReviewDispatch && String(activeReviewDispatch.decision) === 'ignore') {
       status = 'skipped';
       reason = clip(activeReviewDispatch.reason, 220) || 'Manager 决定暂不开发';

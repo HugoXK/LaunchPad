@@ -68,7 +68,7 @@ test('a receipt read that loses its connection is reported, and the re-read show
     await login(page, f);
     await page.goto(f.h.admin + '/#/management/commands/' + receipt.id);
     // The console names the failed read and does not invent a state it never received.
-    await expect(page.locator('#management-receipt-page .view-error')).toContainText('读不到这条回执');
+    await expect(page.locator('#management-receipt-page .view-error')).toContainText('读不到这条确认记录');
     await expect(page.locator('[data-receipt-state]')).toHaveCount(0);
     await page.unroute(pattern);
     const reread = page.waitForResponse(response => new URL(response.url()).pathname === '/api/management/commands/' + receipt.id && response.status() === 200);

@@ -345,9 +345,9 @@ async function buildTaskFlow(
           full_name: def?.name || targetRole,
           kind: def?.kind ?? roleKind(targetRole),
           state: 'queued',
-          badge: status === 'retry_wait' ? '等槽位' : '排队中',
+          badge: status === 'retry_wait' ? '等并发名额' : '排队中',
           findings_count: 0,
-          summary: status === 'retry_wait' ? '等待角色并发限额空闲槽位' : '等待调度器拉起执行',
+          summary: status === 'retry_wait' ? '等待角色并发限额空闲并发名额' : '等待调度器拉起执行',
         }],
       });
     }

@@ -79,7 +79,7 @@ export async function leaseCurrent(s: Store, runId: string, epoch: number, lock 
   return task?.claim_token === lease.claim_token;
 }
 export async function assertLease(s: Store, runId: string, epoch: number, lock = false) {
-  if (!await leaseCurrent(s, runId, epoch, lock)) stop('lease_epoch_stale', 'cancelled', `运行 ${runId} 的租约 epoch ${epoch} 已被接管或撤销，结果不再被接受。`);
+  if (!await leaseCurrent(s, runId, epoch, lock)) stop('lease_epoch_stale', 'cancelled', `运行 ${runId} 的占用 epoch ${epoch} 已被接管或撤销，结果不再被接受。`);
 }
 
 // ---------------------------------------------------------------- capability tokens

@@ -527,7 +527,7 @@ const i18nMessages = {
     'settings.subtabs.access_public': '公网与域名',
     'settings.subtabs.access_external': '外部执行端',
     'settings.subtabs.github_aria': 'GitHub 接入分页',
-    'settings.subtabs.github_connections': '机器人与安装',
+    'settings.subtabs.github_connections': '机器人与项目接入',
     'settings.subtabs.github_org_apps': '组织专属 App',
     'settings.subtabs.assistant_aria': '平台助手与记忆分页',
     'settings.subtabs.assistant_role': '管理助手',

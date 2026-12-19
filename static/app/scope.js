@@ -43,6 +43,7 @@ function restoreConsoleStart() {
 }
 function consolePageAddress(page, id = consoleScope()) {
   if (page === 'workbench') return '#/workbench';
+  if (page === 'efficiency') return '#/efficiency';
   if (id) return `#/projects/${id}/${page === 'projects' ? 'overview' : page}`;
   return '#/' + page;
 }

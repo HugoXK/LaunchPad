@@ -37,7 +37,7 @@ test('installation profiles name the account, the authorization source and the m
     await expect(panel).toContainText('机器人与组织仓库');
     // Expand all levels (Bot -> Organization -> Repository + installation archive evidence).
     await panel.getByTestId('github-toggle-all').click();
-    await expect(panel).toContainText('安装档案与授权证据');
+    await expect(panel).toContainText('项目接入与授权证据');
     // The matched installation names the account that owns the credential, not just its App id.
     await expect(panel).toContainText('所属账号');
     await expect(panel).toContainText('Test account');

@@ -180,7 +180,7 @@ function optionCeilingRefusal(store: Store, repositoryId: string, work: string, 
     const blocked = { comment: '不能对外发布检视或评论', issue: '不能重跑 Actions 或提报 Issue', develop: '不能新建代码开发任务' } as Record<string, string>;
     return {
       code: 'capability_ceiling',
-      reason: `项目当前能力上限为「${ceilingTitles[ceiling]}」（${ceiling}），不到「${ceilingTitles[needed]}」（${needed}），${blocked[needed] ?? '不能做这件事'}。`,
+      reason: `项目当前权限上限为「${ceilingTitles[ceiling]}」（${ceiling}），不到「${ceilingTitles[needed]}」（${needed}），${blocked[needed] ?? '不能做这件事'}。`,
     };
   }
   if (eventType === 'issue.opened' && work === 'review.issue' && !policy.review_issues) {
@@ -670,7 +670,7 @@ export async function genericRefusal(
   }
   if (writes.includes('pull_request') && target && (target.type === 'issue' || target.type === 'pr') && target.number) {
     if (target.type === 'issue' && !await actionsDevelopmentAllowed(store, repo, target.number)) {
-      return { work: 'pull_request', code: 'actions_development_not_allowed', reason: '这是 Actions 失败提报的 Issue，项目已关闭 Actions 失败处理或能力上限不到「可开 PR」（develop）。' };
+      return { work: 'pull_request', code: 'actions_development_not_allowed', reason: '这是 Actions 失败提报的 Issue，项目已关闭 Actions 失败处理或权限上限不到「可开 PR」（develop）。' };
     }
     const active = await findActiveObjectDevelopment(store, repo, target.type, target.number);
     if (active) {

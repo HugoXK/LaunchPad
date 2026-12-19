@@ -185,7 +185,7 @@ test('human-AI collaboration workbench renders 4 sections + collapsed blockers, 
     const runSec = wb.getByTestId('workbench-section-running');
     await expect(runSec.locator('[data-running-task="t-wb-run"]')).toContainText('正在执行命令：npm test');
     await expect(runSec.locator('.wb-stepper .wb-step')).toHaveCount(5);
-    await expect(runSec.locator('[data-queued-task="t-wb-queued"]')).toContainText('等项目并发槽位');
+    await expect(runSec.locator('[data-queued-task="t-wb-queued"]')).toContainText('等项目并发名额');
 
     // ④ Recent Activity supports category filtering including skipped dispatch events
     const actSec = wb.getByTestId('workbench-section-activity');
@@ -265,8 +265,7 @@ test('human-AI collaboration workbench renders 4 sections + collapsed blockers, 
     await expect(page.getByTestId('inbox-group-decisions')).toBeVisible();
     await expect(page.getByTestId('inbox-group-reviews')).toBeVisible();
     await expect(page.getByTestId('inbox-group-blockers')).toBeVisible();
-    await expect(page.locator('#console-inbox-link')).toHaveText('待处理');
-    await expect(page.locator('#console-inbox-link')).toHaveAttribute('data-inbox-count', /\d+/);
+    await expect(page.locator('.console-primary-nav').getByRole('link',{name:'工作台',exact:true})).toBeVisible();
     // Filter inbox by repo 202 -> shows only 202 blocker
     await page.getByTestId('inbox-project-filter').selectOption('202');
     await expect(page.getByTestId('inbox-group-decisions')).toHaveCount(0);

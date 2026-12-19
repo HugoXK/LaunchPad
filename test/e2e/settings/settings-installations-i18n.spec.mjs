@@ -189,7 +189,7 @@ test('English 界面：统一 GitHub 连接页与展开安装档案不再出现�
     await expect(panel(page).locator('.side-card').first()).toBeVisible();
     // Expand all 3 levels (Bot -> Organization -> Repository + installation archive evidence).
     await panel(page).getByTestId('github-toggle-all').click();
-    await expect(panel(page)).toContainText('Installation archive & evidence');
+    await expect(panel(page)).toContainText('Connections & authorization evidence');
     const orgGuide = panel(page).locator('.gh-org-drawer').getByTestId('github-gap-guidance');
     await expect(orgGuide).toContainText('The bot cannot push branches that change .github/workflows, so it cannot open those PRs');
     await expect(orgGuide).toContainText('Board extensions bound to push do not trigger automatically when a branch is pushed');
@@ -252,7 +252,7 @@ test('English 界面：安装档案详情不再出现中文', async ({ page }) =
     await stubArchive(page, f.a.id);
     await signIn(page, f, '/#/settings/installations/github.com/123/77');
     await expect(panel(page).locator('table.rule-table')).toHaveCount(2);
-    await switchToEnglish(page, 'Installation archive detail');
+    await switchToEnglish(page, 'Connection detail');
     await expect(panel(page).locator('table.rule-table')).toHaveCount(2);
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
@@ -323,7 +323,7 @@ test('中文界面：统一 GitHub 连接页与安装档案详情原文清晰且
     await expect(orgGuide).not.toContainText('缺少授权或事件：');
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
-      for (const word of ['机器人与组织仓库', '挂载的组织与安装', '挂载的仓库', '安装档案与授权证据', '所属账号', '状态', '最近成功同步', '查看安装详情']) {
+      for (const word of ['机器人与组织仓库', '挂载的组织与安装', '挂载的仓库', '项目接入与授权证据', '所属账号', '状态', '最近成功同步', '查看安装详情']) {
         await expect(panel(page)).toContainText(word);
       }
       expect(await panel(page).innerText(), `a raw dictionary key is visible at ${width}px`).not.toContain('settings.installations.');
@@ -348,7 +348,7 @@ test('中文界面：统一 GitHub 连接页与安装档案详情原文清晰且
     await expect(result).toContainText('回到控制台点「重新检查」');
     await page.goto(f.h.admin + '/#/settings/installations/github.com/123/77');
     await expect(panel(page).locator('table.rule-table')).toHaveCount(2);
-    for (const word of ['安装档案详情', '状态', '重新同步', '最近安装事件']) await expect(panel(page)).toContainText(word);
+    for (const word of ['项目接入详情', '状态', '重新同步', '最近安装事件']) await expect(panel(page)).toContainText(word);
     await expect(panel(page).getByRole('button', { name: '检查权限和事件订阅', exact: true })).toBeVisible();
     expect(await panel(page).innerText()).not.toContain('settings.installations.');
     expect(errors).toEqual([]);

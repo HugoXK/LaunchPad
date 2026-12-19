@@ -49,11 +49,21 @@ const sampleTasks = {
   }],
   summary: { all: 4, active: 1, queued: 2, attention: 1, sampled_at: '2026-12-19T04:00:00.000Z' },
 };
+const sampleHeadline = {
+  window: { name: '30d', days: 30, from: '2026-11-19T04:00:00.000Z', to: '2026-12-19T04:00:00.000Z', baseline_from: '2026-10-20T04:00:00.000Z', baseline_to: '2026-11-19T04:00:00.000Z' },
+  merged_current: 12, merged_baseline: 14, sufficient: true, rollback_escape: false,
+  metrics: [
+    { key: 'ready_to_merge', value: 6, baseline: 8, unit: 'hours', direction: 'lower_is_better', ratio: 0.75, status: 'green', sample_count: 12, baseline_sample_count: 14, details: { p90_hours: 10, baseline_p90_hours: 12 } },
+    { key: 'review_round_trip', value: 3, baseline: 2.5, unit: 'hours', direction: 'lower_is_better', ratio: 1.2, status: 'yellow', sample_count: 12, baseline_sample_count: 14, details: { round_trip_hours: 2, baseline_round_trip_hours: 2, rounds_p95: 2, baseline_rounds_p95: 2 } },
+    { key: 'ai_review_dismissal', value: 25, baseline: 10, unit: 'pct', direction: 'lower_is_better', ratio: 2.5, status: 'red', sample_count: 8, baseline_sample_count: 9, details: { adoption_rate_pct: 75, baseline_adoption_rate_pct: 90, must_fix_resolution_rate_pct: 80 } },
+    { key: 'ci_first_pass', value: 80, baseline: 90, unit: 'pct', direction: 'higher_is_better', ratio: 1.125, status: 'yellow', sample_count: 5, baseline_sample_count: 6, details: { rerun_waste_rate_pct: 10, baseline_rerun_waste_rate_pct: 5 } },
+  ],
+};
 const sampleSnapshot = {
   sampled_at: '2026-12-19T04:00:00.000Z', window: '7d',
   totals: { repositories: 2, breached: 1, attention: 0, healthy: 1, merged_7d: 9, reverts_7d: 1, reverts_30d: 1, fix_forward_30d: 1, high_risk_stale_total: 1, open_non_draft_total: 5, conflicted_total: 1, main_ci_red_repos: 1, nightly_breached_repos: 0 },
   repositories: [
-    { repository_id: '101', full_name: 'acme/app', health_status: 'breached', breach_count: 2, attention_count: 0, breaches: [{ severity: 'breach', label: '默认分支 CI 持续红灯' }, { severity: 'breach', label: '高风险 PR 滞留超时' }], merged_7d: 4, reverts_7d_count: 1, high_risk_stale_count: 1, conflicted_count: 1, open_non_draft_count: 3, main_ci_status: 'broken', main_ci_red_hours: 3.5 },
+    { repository_id: '101', full_name: 'acme/app', health_status: 'breached', breach_count: 2, attention_count: 0, breaches: [{ severity: 'breach', label: '默认分支 CI 持续红灯' }, { severity: 'breach', label: '高风险 PR 滞留超时' }], merged_7d: 4, reverts_7d_count: 1, high_risk_stale_count: 1, conflicted_count: 1, open_non_draft_count: 3, main_ci_status: 'broken', main_ci_red_hours: 3.5 , headline: sampleHeadline },
     { repository_id: '202', full_name: 'acme/web', health_status: 'healthy', breach_count: 0, attention_count: 0, breaches: [], merged_7d: 5, reverts_7d_count: 0, high_risk_stale_count: 0, conflicted_count: 0, open_non_draft_count: 2, main_ci_status: 'healthy', main_ci_red_hours: 0 },
   ],
 };
@@ -114,11 +124,20 @@ test('daily workbench renders three read-only sections from the existing APIs', 
   assert.equal(projectLink.href, '#/projects/101/overview');
   const projectAnchors = anchors(projects);
   assert.ok(projectAnchors.some(a => a.textContent === '查看全部项目 →' && a.href === '#/projects'));
+  const headline = byTestId(projects, 'workbench-headline');
+  assert.ok(headline, 'efficiency health lamps render on the project card');
+  const lamps = [];
+  walk(headline, node => { if (node.dataset?.metricKey) lamps.push(node); });
+  assert.deepEqual(lamps.map(l => [l.dataset.metricKey, l.dataset.status]), [
+    ['ready_to_merge', 'green'], ['review_round_trip', 'yellow'], ['ai_review_dismissal', 'red'], ['ci_first_pass', 'yellow'],
+  ]);
+  assert.equal(lamps[0].href, '#/projects/101/overview/delivery?window=30d&metric=ready_to_merge');
+  assert.ok((lamps[0].attributes['aria-label'] || '').includes('Ready→合入耗时：绿灯'));
 
   assert.deepEqual(page.requests, [
     'GET /api/workbench?section=all&limit=50&offset=0',
     'GET /api/tasks?group=active&limit=6&summary=1',
-    'GET /api/pr-metrics/cross-repo-snapshot?window=7d',
+    'GET /api/pr-metrics/cross-repo-snapshot?window=30d',
   ]);
 });
 

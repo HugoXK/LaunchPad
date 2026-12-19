@@ -113,7 +113,7 @@ export function taskRequiredCeiling(task: { kind?: unknown }): Ceiling {
  * read it on refused tasks and API calls; the Manager reads it when a write is unavailable.
  */
 export const ceilingMessage = (needed: Ceiling, ceiling: Ceiling) =>
-  `项目能力上限为「${ceilingTitles[ceiling]}」(${ceiling}，${ceilingScopes[ceiling]})，这项操作需要「${ceilingTitles[needed]}」(${needed}，${ceilingScopes[needed]})；项目管理员可以在「项目设置 → 监听与触发」调整。`;
+  `项目权限上限为「${ceilingTitles[ceiling]}」(${ceiling}，${ceilingScopes[ceiling]})，这项操作需要「${ceilingTitles[needed]}」(${needed}，${ceilingScopes[needed]})；项目管理员可以在「项目设置 → 监听与触发」调整。`;
 /** For a running task: stops with `code` (capability_ceiling, or capability_ceiling_lowered from the guard) until a person
  * raises the ceiling and retries it. */
 export async function stopAboveCeiling(store: Store, repositoryId: string, needed: Ceiling, code = 'capability_ceiling', policy?: Row): Promise<void> {

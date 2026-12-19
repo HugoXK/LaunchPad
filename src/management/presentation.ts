@@ -64,7 +64,7 @@ export function managementFailure(code:string):string {
   if(/revision_conflict/.test(code))return '对象已被其他操作更新，请重新查询并确认后再修改。';
   if(/out_of_order/.test(code))return '消息到达顺序已变化，请重新发送本次请求。';
   if(/budget/.test(code))return '当前角色的资源上限已达到，请检查角色配置。';
-  return '本次请求未完成，请登录控制台查看执行记录；已有操作以回执为准。';
+  return '本次请求未完成，请登录控制台查看执行记录；已有操作以确认记录为准。';
 }
 /** What a group sees when its assistant cannot answer a direct @: concise speaker guidance for input/turn-control issues,
  * and a single plain, jargon-free notice for system/model/config/output faults (technical details go to the maintainer). */
@@ -144,4 +144,4 @@ export async function pausedGroupNotice(store:Store,paused:{full_name:string;gra
     return `${list} 暂停使用：本群的授权人 ${name} 在这些仓库上已没有配置权限。请有权限的项目管理员在控制台「个人设置 → 我的飞书」重新配置本群。`;
   }))).join('\n');
 }
-export const managementStates:Record<string,string>={pending:'等待处理',running:'处理中',completed:'处理完成',succeeded:'已执行',failed:'未完成',unknown:'执行结果待确认，请先对账，勿重复提交',rejected:'审批已拒绝',interrupted:'服务重启中断，请检查已有回执',stopped:'已停止后续调用',executing:'正在执行'};
+export const managementStates:Record<string,string>={pending:'等待处理',running:'处理中',completed:'处理完成',succeeded:'已执行',failed:'未完成',unknown:'执行结果待确认，请先对账，勿重复提交',rejected:'审批已拒绝',interrupted:'服务重启中断，请检查已有确认记录',stopped:'已停止后续调用',executing:'正在执行'};

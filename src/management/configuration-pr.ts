@@ -5,7 +5,7 @@ import { type ManagementCommand, type ManagementExtension, ManagementService } f
 import type { ActorContext } from '../identity/authorization.js';
 
 export const configurationPrRemoved =
-  '快捷配置 PR 通道（configuration.pr）已退役（#1171）：新增或修改仓库 .agents/skills/ 及协作文件统一走正常 PR 开发流程（在项目能力上限开启为 develop 后通过 task.create 创建可检视 PR 开发任务，不设特殊快捷通道）。';
+  '快捷配置 PR 通道（configuration.pr）已退役（#1171）：新增或修改仓库 .agents/skills/ 及协作文件统一走正常 PR 开发流程（在项目权限上限开启为 develop 后通过 task.create 创建可检视 PR 开发任务，不设特殊快捷通道）。';
 
 /**
  * Legacy reconciliation adapter for pre-upgrade `configuration.pr` command receipts (#935, #1171).

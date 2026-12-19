@@ -47,7 +47,7 @@ test('unknown retry requires consent and reconciles a lost response with exactly
     await page.route('**/api/management/commands',async route=>{const body=route.request().postDataJSON();if(body.operation!=='notification.retry'){await route.continue();return;}keys.push(body.idempotency_key);if(!lost){lost=true;await route.fetch();await route.abort('failed');}else await route.continue();});
     await page.getByLabel('接受未知结果可能重复送达',{exact:true}).check();await page.getByRole('button',{name:'人工补发 '+f.delivery.id.slice(0,12),exact:true}).click();
     await page.getByRole('button',{name:'确认人工补发',exact:true}).click();await expect(page.getByRole('button',{name:'核对同一次通知补发',exact:true})).toBeVisible();
-    await page.getByRole('button',{name:'核对同一次通知补发',exact:true}).click();await expect(page.getByLabel('通知补发回执')).toBeEmpty();
+    await page.getByRole('button',{name:'核对同一次通知补发',exact:true}).click();await expect(page.getByLabel('通知补发确认记录')).toBeEmpty();
     expect(keys.length).toBe(2);expect(keys[1]).toBe(keys[0]);expect(copyGet(f.h.store, 'select manual_retries from notification_outbox').manual_retries).toBe(1);expect(copyGet(f.h.store, 'select state from notification_outbox').state).toBe('retry');
   }finally{await f.close();rmSync(f.h.directory,{recursive:true,force:true});}
 });
@@ -69,10 +69,10 @@ test('a confirmed reply arriving after a scope switch unlocks the reopened origi
     await seed(f.h.store, "update notification_outbox set state='dead' where id=?",f.delivery.id);await login(page,f);await card(page).locator(':scope > summary').click();
     await page.route('**/api/management/commands',async route=>{if(route.request().postDataJSON().operation!=='notification.retry'){await route.continue();return;}commands++;const response=await route.fetch();entered();await gate;await route.fulfill({response});});
     await page.getByRole('button',{name:'人工补发 '+f.delivery.id.slice(0,12),exact:true}).click();await page.getByRole('button',{name:'确认人工补发',exact:true}).click();await seen;
-    await switchConsoleProject(page, '102');await expect(page.getByLabel('通知补发回执')).toBeEmpty();
+    await switchConsoleProject(page, '102');await expect(page.getByLabel('通知补发确认记录')).toBeEmpty();
     await switchConsoleProject(page, '101');
     await expect(page.getByRole('button',{name:'核对同一次通知补发',exact:true})).toBeDisabled();release();
-    await expect(page.getByLabel('通知补发回执')).toBeEmpty();await expect(page.getByRole('status').filter({hasText:'已读取 1 条记录'})).toBeVisible();
+    await expect(page.getByLabel('通知补发确认记录')).toBeEmpty();await expect(page.getByRole('status').filter({hasText:'已读取 1 条记录'})).toBeVisible();
     expect(commands).toBe(1);expect(copyGet(f.h.store, 'select manual_retries from notification_outbox').manual_retries).toBe(1);
   }finally{release?.();await f.close();rmSync(f.h.directory,{recursive:true,force:true});}
 });
