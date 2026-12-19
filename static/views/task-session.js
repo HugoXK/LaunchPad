@@ -102,10 +102,53 @@ function bindTaskDetailControls(node) {
     collapseAll.dataset.bound = '1';
     collapseAll.addEventListener('click', () => { if (typeof setAllTaskFolds === 'function') setAllTaskFolds(false); });
   }
+  const guidanceForm = node.querySelector('#task-guidance-form') || $('task-guidance-form');
+  if (guidanceForm && !guidanceForm.dataset.bound) {
+    guidanceForm.dataset.bound = '1';
+    guidanceForm.addEventListener('submit', event => {
+      event.preventDefault();
+      void sendTaskGuidance();
+    });
+  }
+}
+
+let taskGuidanceState = null;
+let taskGuidanceSending = false;
+
+// #50 S3: the collaboration view keeps a guidance composer beside the timeline; sending posts to the existing
+// live-steering endpoint and leaves the input in place on failure so the person can retry without retyping.
+async function sendTaskGuidance() {
+  const id = openTaskId;
+  const input = $('task-guidance-input'), status = $('task-guidance-status'), submit = $('task-guidance-submit');
+  if (!id || !taskGuidanceState || taskGuidanceState.taskId !== id || !taskGuidanceState.enabled || taskGuidanceSending) return;
+  const instruction = String(input?.value || '').trim();
+  if (!instruction) {
+    if (status) { status.className = 'task-guidance-status error'; status.textContent = '请填写运行中指导内容'; input?.focus?.(); }
+    return;
+  }
+  taskGuidanceSending = true;
+  if (submit) submit.disabled = true;
+  if (status) { status.className = 'task-guidance-status progress'; status.textContent = '正在发送指导…'; }
+  try {
+    await api('/api/tasks/' + encodeURIComponent(id) + '/steering', 'POST', { instruction });
+    if (openTaskId === id) {
+      if (input) input.value = '';
+      if (status) { status.className = 'task-guidance-status success'; status.textContent = '指导已提交，将在下一个安全工具回合投递。'; }
+      if (taskGuidanceState?.taskId === id) { taskPollError = ''; notice('task-error'); }
+      await refreshTask();
+    }
+  } catch (err) {
+    if (openTaskId === id && status) { status.className = 'task-guidance-status error'; status.textContent = readErrorText(err); }
+  } finally {
+    taskGuidanceSending = false;
+    if (openTaskId === id && submit) submit.disabled = !(taskGuidanceState?.taskId === id && taskGuidanceState.enabled);
+  }
 }
 
 function focusRoleRunBlock(runId) {
   if (!runId) return;
+  const diagnostics = $('task-diagnostics');
+  if (diagnostics) diagnostics.open = true;
   const state = ensureTaskFoldState(openTaskId);
   state.outer.set(runId, true);
   const list = $('role-runs-list');
@@ -182,9 +225,16 @@ async function startTaskDetailSession(id, routeRequest = null) {
   $('task-next-text').textContent = '';
   $('task-fault-box').hidden = true;
   $('task-fault-box').replaceChildren();
-  for (const part of ['timeline', 'role-runs-list', 'task-side', 'task-badges', 'task-actions', 'task-goal-box', 'task-progress', 'task-delivery-summary', 'task-external-bar', 'task-flow-bar', 'task-browser-evidence']) {
+  for (const part of ['timeline', 'role-runs-list', 'task-side', 'task-badges', 'task-actions', 'task-goal-box', 'task-progress', 'task-delivery-summary', 'task-external-bar', 'task-flow-bar', 'task-browser-evidence', 'task-collab-timeline', 'task-guidance-list', 'task-plan-first']) {
     $(part)?.replaceChildren();
   }
+  if ($('task-plan-first')) $('task-plan-first').hidden = true;
+  if ($('task-guidance-input')) $('task-guidance-input').value = '';
+  if ($('task-guidance-status')) { $('task-guidance-status').className = 'task-guidance-status'; $('task-guidance-status').textContent = ''; }
+  if ($('task-guidance-readonly')) $('task-guidance-readonly').hidden = true;
+  if ($('task-diagnostics')) $('task-diagnostics').open = false;
+  taskGuidanceState = null;
+  taskGuidanceSending = false;
   $('role-runs-list').hidden = true;
   $('timeline').hidden = false;
   const backLink = $('task-back-link');
@@ -328,6 +378,7 @@ async function refreshTask() {
     renderTaskNext(detail.task, roles, purposes);
     renderTaskSummaryBody(detail.task, detail);
     if (typeof renderTaskProgress === 'function') renderTaskProgress(progress);
+    if (typeof renderTaskPlanFirst === 'function') renderTaskPlanFirst(progress);
     if (typeof renderTaskDeliverySummary === 'function') renderTaskDeliverySummary(deliverySummary);
 
     if (logResult.error && pollAfterError(logResult.error).terminal) throw logResult.error;
@@ -337,6 +388,8 @@ async function refreshTask() {
       mergeTaskLogs(logState, logResult, !after);
       renderTimeline(detail.task, logState.logs, logState.roleRuns);
     }
+    if (typeof renderTaskCollabTimeline === 'function') renderTaskCollabTimeline(logState.logs);
+    if (typeof renderTaskGuidance === 'function') renderTaskGuidance(detail.task, detail, progress, logState.logs);
     logState.task = detail.task;
     updateTaskLogControls(logState);
     await refreshLive(detail.task, current);
@@ -414,6 +467,8 @@ async function loadOlderTaskLogs(cache) {
       renderedLogs = new Set(); snapshotProgress = null;
       renderTimeline(cache.task, cache.logs, cache.roleRuns || []);
     });
+    if (typeof renderTaskCollabTimeline === 'function') renderTaskCollabTimeline(cache.logs);
+    if (typeof renderTaskGuidance === 'function') renderTaskGuidance(cache.task, null, null, cache.logs);
     panel.scrollTop = top + panel.scrollHeight - height;
   } catch (err) { if (taskLogState === cache) cache.error = globalErrorText(err); }
   finally { cache.olderPending = false; if (taskLogState === cache) updateTaskLogControls(cache); }

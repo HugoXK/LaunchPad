@@ -204,7 +204,59 @@ function ensureTaskDetailView() {
     deliveryBox.hidden = true;
     deliveryBox.setAttribute('aria-label', '交付信任摘要');
     const evidenceHost = slot('div', 'task-browser-evidence', 'task-browser-evidence');
-    summaryCard.append(topRow, err, title, goalBox, nextSec, faultBox, progressBox, deliveryBox, extBar, flowBar, evidenceHost);
+    summaryCard.append(topRow, err, title, goalBox, nextSec, faultBox, extBar, flowBar, evidenceHost);
+
+    // #50 S3: the daily collaboration view puts the readable process timeline and delivery evidence first, with a
+    // steering panel beside them on desktop and below them on narrow screens. Raw tool traces, run IDs and retry
+    // details live in the collapsed diagnostics drawer and the archived audit drawer below.
+    const collab = slot('section', 'task-collab', 'task-collab');
+    collab.setAttribute('aria-labelledby', 'task-collab-heading');
+    const collabMain = slot('div', 'task-collab-main', 'task-collab-main');
+    const collabHead = element('div', '', 'task-collab-head');
+    const collabH2 = slot('h2', 'task-collab-heading');
+    collabH2.textContent = '协作进展';
+    const collabSub = slot('span', 'task-collab-subtitle', 'muted');
+    collabSub.textContent = '过程时间线、改动范围与验证证据；原始工具轨迹收在下方诊断详情中。';
+    collabHead.append(collabH2, collabSub);
+    const timelineSec = slot('section', 'task-collab-timeline-section', 'task-collab-timeline-section');
+    timelineSec.setAttribute('aria-labelledby', 'task-collab-timeline-heading');
+    const timelineHeading = slot('h3', 'task-collab-timeline-heading');
+    timelineHeading.textContent = '过程时间线';
+    const collabTimeline = slot('ol', 'task-collab-timeline', 'task-collab-timeline');
+    timelineSec.append(timelineHeading, collabTimeline);
+    collabMain.append(collabHead, timelineSec, progressBox, deliveryBox);
+
+    const guidance = slot('aside', 'task-guidance', 'task-guidance');
+    guidance.setAttribute('aria-labelledby', 'task-guidance-heading');
+    const guidanceHead = slot('div', '', 'task-guidance-head');
+    const guidanceH2 = slot('h2', 'task-guidance-heading');
+    guidanceH2.textContent = '随时指导';
+    const guidanceHint = slot('p', 'task-guidance-hint', 'muted');
+    guidanceHint.textContent = '指导只用于过程纠偏，不会修改任务契约、权限上限或验收标准；将在下一个安全工具回合投递。';
+    const planFirst = slot('div', 'task-plan-first', 'task-plan-first');
+    planFirst.hidden = true;
+    const guidanceForm = slot('form', 'task-guidance-form', 'task-guidance-form');
+    const guidanceLabel = slot('label', 'task-guidance-label', 'sr-only');
+    guidanceLabel.setAttribute('for', 'task-guidance-input');
+    guidanceLabel.textContent = '运行中指导内容';
+    const guidanceInput = slot('textarea', 'task-guidance-input', 'task-guidance-input');
+    guidanceInput.setAttribute('aria-label', '运行中指导内容');
+    guidanceInput.name = 'instruction';
+    guidanceInput.rows = 3;
+    guidanceInput.placeholder = '告诉 Bot 需要调整的方向…';
+    guidanceInput.setAttribute('maxlength', '16000');
+    const guidanceSubmit = slot('button', 'task-guidance-submit', 'task-guidance-submit');
+    guidanceSubmit.type = 'submit';
+    guidanceSubmit.textContent = '发送指导';
+    const guidanceStatus = slot('p', 'task-guidance-status', 'task-guidance-status');
+    guidanceStatus.setAttribute('role', 'status');
+    guidanceStatus.setAttribute('aria-live', 'polite');
+    guidanceForm.append(guidanceLabel, guidanceInput, guidanceSubmit, guidanceStatus);
+    const guidanceReadonly = slot('p', 'task-guidance-readonly', 'muted task-guidance-readonly');
+    guidanceReadonly.hidden = true;
+    const guidanceList = slot('div', 'task-guidance-list', 'task-guidance-list');
+    guidance.append(guidanceHead, guidanceHint, planFirst, guidanceForm, guidanceReadonly, guidanceList);
+    collab.append(collabMain, guidance);
 
     const traceSec = slot('section', 'task-layout', 'task-trace-section');
     traceSec.setAttribute('aria-labelledby', 'timeline-heading');
@@ -242,7 +294,11 @@ function ensureTaskDetailView() {
     side.setAttribute('aria-label', '任务信息');
     archiveFold.replaceChildren(archiveSummary, side);
 
-    node.append(backbar, summaryCard, traceSec, archiveFold);
+    const diagnostics = slot('details', 'task-diagnostics', 'task-diagnostics');
+    const diagnosticsSummary = slot('summary', 'task-diagnostics-summary');
+    diagnosticsSummary.textContent = '诊断详情：原始工具轨迹、运行 ID 与技术重试记录';
+    diagnostics.append(diagnosticsSummary, traceSec);
+    node.append(backbar, summaryCard, collab, diagnostics, archiveFold);
     if (typeof bindTaskDetailControls === 'function') bindTaskDetailControls(node);
   }
   if (host && node.parentElement !== host) {

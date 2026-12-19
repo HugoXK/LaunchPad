@@ -9,9 +9,11 @@ function renderTaskNext(task, roles, purposes) {
 // model output or secrets.
 const progressStageStateLabels = { done: '已完成', active: '进行中', pending: '未开始', skipped: '已跳过' };
 const progressVerifyLabels = { passed: ['通过', 'success'], failed: ['失败', 'danger'], running: ['运行中', 'info'] };
+let currentTaskProgress = null;
 function renderTaskProgress(progress) {
   const host = $('task-progress');
   if (!host) return;
+  currentTaskProgress = progress || null;
   host.replaceChildren();
   if (!progress || !Array.isArray(progress.stages)) { host.hidden = true; return; }
   host.hidden = false;
@@ -605,4 +607,156 @@ function renderBrowserEvidence(detail) {
   if (!host) return;
   host.replaceChildren();
   if (detail.browser_evidence?.steps?.length) host.append(browserEvidenceCard(detail.task, detail.browser_evidence));
+}
+
+
+// #50 S3: read-only plan-first state for the task collaboration page. The confirm / adjust / cancel controls and the
+// project plan_first_mode form stay in #50 S4; this block only displays the recorded plan and its current status.
+const planFirstStatusLabels = {
+  awaiting_confirmation: '等待人工确认',
+  needs_decision: '需人工决定',
+  adjustment_requested: '已请求调整方案',
+  accepted: '已接受',
+  submitted: '已提交',
+  cancelled: '已取消',
+};
+const planFirstModeLabels = { transparent: '透明直通', confirm: '高风险先确认' };
+function renderTaskPlanFirst(progress) {
+  const host = $('task-plan-first');
+  if (!host) return;
+  const data = progress?.plan_first;
+  host.replaceChildren();
+  if (!data) { host.hidden = true; return; }
+  host.hidden = false;
+  host.dataset.testid = 'task-plan-first';
+  const head = element('div', '', 'task-plan-first-head');
+  head.append(element('h3', '方案先行（只读）', 'task-plan-first-title'));
+  head.append(badge(planFirstModeLabels[data.mode] || data.mode || '未知模式', 'info'));
+  if (data.status) head.append(badge(planFirstStatusLabels[data.status] || data.status, ['needs_decision', 'awaiting_confirmation', 'adjustment_requested'].includes(data.status) ? 'warning' : data.status === 'accepted' ? 'success' : ''));
+  host.append(head);
+  const plan = data.plan || {}, assessment = data.assessment || {};
+  const line = (label, value) => {
+    const p = element('p', '', 'task-plan-first-line');
+    p.append(element('strong', label + '：', 'task-plan-first-key'));
+    p.append(element('span', value, 'task-plan-first-value'));
+    return p;
+  };
+  if (plan.understanding) host.append(line('目标理解', plan.understanding));
+  const files = element('p', '', 'task-plan-first-line');
+  files.append(element('strong', '拟改文件：', 'task-plan-first-key'));
+  if (plan.files?.length) {
+    const list = element('span', '', 'task-plan-first-files');
+    for (const file of plan.files) { const code = element('code', file); list.append(code, document.createTextNode ? document.createTextNode(' ') : ' '); }
+    files.append(list);
+  } else files.append(element('span', '未声明', 'muted'));
+  if (typeof plan.estimated_changed_lines === 'number') files.append(element('span', ` · 预计改动约 ${plan.estimated_changed_lines} 行`, 'muted'));
+  host.append(files);
+  if (assessment.high_risk || assessment.reasons?.length) {
+    const reasons = (assessment.reasons || []).join('；');
+    host.append(line('风险评估', `${assessment.high_risk ? '高风险' : '普通风险'}${reasons ? ' · ' + reasons : ''}`));
+  }
+  if (plan.verification?.length) host.append(line('验证计划', plan.verification.join('；')));
+  if (plan.assumptions?.length) host.append(line('关键假设', plan.assumptions.join('；')));
+  if (plan.uncertainties?.length) host.append(line('不确定点', plan.uncertainties.join('；')));
+  if (data.adjustment) host.append(line('调整说明', data.adjustment));
+  if (data.timeout_at) host.append(line('确认截止', deliverySummaryTime(data.timeout_at)));
+  host.append(element('p', '方案确认、调整与取消按钮由任务协作后续切片提供；这里仅展示当前状态。', 'muted task-plan-first-readonly'));
+}
+
+// #50 S3: the readable process timeline on the collaboration page. It only consumes the whitelisted delivery
+// milestones and progress summary already loaded by the task page, never raw logs or private reasoning.
+const collabMilestoneLabels = { start: '开始', plan: '方案', completed: '完成', stopped: '停止', steering: '人工指导' };
+function renderTaskCollabTimeline(logs = []) {
+  const host = $('task-collab-timeline');
+  if (!host) return;
+  const milestones = currentTaskDeliverySummary?.delivery_summary?.milestones || [];
+  const progress = currentTaskProgress;
+  host.replaceChildren();
+  const addEntry = (caption, tone, at, nodes) => {
+    const li = element('li', '', 'task-collab-entry');
+    const head = element('div', '', 'task-collab-entry-head');
+    head.append(badge(caption, tone));
+    const when = deliverySummaryTime(at);
+    if (when) head.append(element('span', when, 'muted'));
+    li.append(head);
+    for (const node of nodes) if (node) li.append(node);
+    host.append(li);
+  };
+  for (const milestone of milestones) {
+    const nodes = [];
+    if (milestone.summary) nodes.push(element('p', milestone.summary, 'task-collab-entry-summary'));
+    if (milestone.items?.length) nodes.push(element('p', '主要改动：' + milestone.items.join('；'), 'task-collab-entry-detail'));
+    if (milestone.acceptance?.length) nodes.push(element('p', '验收：' + milestone.acceptance.join('；'), 'task-collab-entry-detail'));
+    if (milestone.tests?.length) nodes.push(element('p', '测试：' + milestone.tests.join('；'), 'task-collab-entry-detail'));
+    if (milestone.human_action) nodes.push(element('p', '需要人做的：' + milestone.human_action, 'task-collab-entry-detail'));
+    if (milestone.actor) nodes.push(element('span', '操作者：' + milestone.actor, 'muted'));
+    const tone = milestone.key === 'steering' ? 'info' : milestone.key === 'stopped' ? 'warning' : milestone.key === 'completed' ? 'success' : '';
+    addEntry(collabMilestoneLabels[milestone.key] || milestone.key, tone, milestone.at, nodes);
+  }
+  if (!milestones.length && progress) {
+    if (progress.stage?.label) addEntry('当前阶段', 'info', null, [element('p', progress.stage.label, 'task-collab-entry-summary')]);
+    if (progress.current_action?.text) addEntry('当前动作', 'info', progress.current_action.at, [element('p', progress.current_action.text, 'task-collab-entry-summary')]);
+  }
+  if (!host.children.length) host.append(element('li', '尚无过程里程碑记录；任务推进后会在这里汇总阶段与人工指导。', 'muted task-collab-timeline-empty'));
+}
+
+// #50 S3: guidance history and composer state for the collaboration panel, built from the existing live-steering
+// task logs. The composer stays mounted across the 2 s poll so typing is never reset.
+const guidancePhaseLabels = { submitted: '已提交', delivered: '已投递', absorbed: '已吸收', unacknowledged: '未确认' };
+function taskGuidanceEntries(logs = []) {
+  const entries = [];
+  for (const log of logs || []) {
+    let value; try { value = JSON.parse(log.content); } catch { continue; }
+    if (value?.type !== 'steering') continue;
+    entries.push({
+      phase: value.phase || 'submitted',
+      instruction: value.instruction || '',
+      summary: value.summary || '',
+      actor: value.actor || '',
+      source: value.source || '',
+      at: log.created_at || null,
+    });
+  }
+  return entries;
+}
+function renderTaskGuidance(task, detail, progress, logs = []) {
+  const id = task?.id;
+  const previous = taskGuidanceState && taskGuidanceState.taskId === id ? taskGuidanceState : null;
+  const canManage = detail ? detail.can_manage !== false : previous?.canManage === true;
+  const enabled = canManage && !terminalStates.includes(task?.status);
+  taskGuidanceState = { taskId: id, enabled, canManage };
+  const form = $('task-guidance-form'), input = $('task-guidance-input'), submit = $('task-guidance-submit'), readonly = $('task-guidance-readonly');
+  if (form) form.hidden = !enabled;
+  if (input) input.disabled = !enabled;
+  if (submit) submit.disabled = !enabled || taskGuidanceSending;
+  if (readonly) {
+    readonly.hidden = enabled;
+    readonly.textContent = enabled ? '' : canManage === false ? '当前账号仅可查看，不能发送运行中指导。' : '任务已结束，不能再发送运行中指导。';
+  }
+  if (typeof renderTaskPlanFirst === 'function' && progress) renderTaskPlanFirst(progress);
+  const host = $('task-guidance-list');
+  if (!host) return;
+  host.replaceChildren();
+  host.append(element('h3', '指导记录', 'task-guidance-list-title'));
+  const entries = taskGuidanceEntries(logs).slice(-8).reverse();
+  if (!entries.length) { host.append(element('p', '还没有运行中指导记录。', 'muted')); return; }
+  const list = element('ol', '', 'task-guidance-entries');
+  for (const entry of entries) {
+    const li = element('li', '', 'task-guidance-entry');
+    const head = element('div', '', 'task-guidance-entry-head');
+    const tone = entry.phase === 'absorbed' ? 'success' : entry.phase === 'unacknowledged' ? 'warning' : 'info';
+    head.append(badge(guidancePhaseLabels[entry.phase] || entry.phase, tone));
+    const when = deliverySummaryTime(entry.at);
+    if (when) head.append(element('span', when, 'muted'));
+    li.append(head);
+    const text = entry.phase === 'absorbed' && entry.summary ? entry.summary : entry.instruction || entry.summary;
+    if (text) li.append(element('p', clipText(text, 500), 'task-guidance-entry-text'));
+    if (entry.actor || entry.source) {
+      const actor = String(entry.actor).startsWith('user:') ? String(entry.actor).slice(5) : entry.actor;
+      const source = entry.source === 'console' ? '控制台' : entry.source === 'executing_role_reply' ? '执行角色回复' : entry.source || '';
+      li.append(element('p', [actor ? '操作者：' + actor : '', source ? '来源：' + source : ''].filter(Boolean).join(' · '), 'muted'));
+    }
+    list.append(li);
+  }
+  host.append(list);
 }
