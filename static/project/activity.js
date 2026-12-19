@@ -20,7 +20,7 @@ const auditActionNames = {
   'rules.updated': '修改规则文件', 'rules.computer_applied': '把规则应用到项目电脑', 'roles.configure': '修改角色配置', 'roles.github_write': '修改角色的 GitHub 写入档位', 'policy.capability_ceiling': '修改权限上限', 'policy.auto_merge': '修改自动合并策略', 'policy.direct_branch_writes': '修改是否允许直接写分支', 'roles.follow_default': '恢复默认角色配置', 'roles.apply': '按角色配置执行',
   'assignments.updated': '修改任务分工', 'dispatch.retry': '重新分派事件', 'delegation.created': '新增委派授权', 'delegation.changed': '修改委派授权',
   'delegation.revoked': '收回委派授权', 'task.create': '创建任务', 'task.retry': '重试任务', 'task.cancel': '取消任务', 'task.pause': '暂停任务',
-  'task.priority': '调整任务优先级', 'task.contract': '修改任务约定', 'task.instructions': '补充任务说明', 'task.relate': '关联任务', 'task.request': '提交任务请求',
+  'task.priority': '调整任务优先级', 'task.contract': '修改任务约定', 'task.instructions': '补充任务说明', 'task.steering': '运行中指导', 'task.steering.ack': '执行角色确认运行中指导', 'task.relate': '关联任务', 'task.request': '提交任务请求',
   'task.merge.authorized': '授权合入', 'release.save_draft': '保存发版草稿', 'release.confirm': '确认发版本', 'release.publish': '发布版本',
   'release.observe': '查看发版进度', 'release.rerun': '重新运行发版检查', 'release.resume': '继续发版本', 'management.succeeded': '管理助手操作成功',
   'management.failed': '管理助手操作失败', 'management.rejected': '管理助手操作被拒绝', 'management.cancelled': '管理助手操作已取消',

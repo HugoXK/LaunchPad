@@ -197,6 +197,14 @@ function summarizeLogStep(log, index) {
     caption = decisionCaption(value);
     badgeNode = badge('发布决定', 'info');
     if (value.detail) bodyNodes.push(element('p', value.detail, 'say'));
+  } else if (value.type === 'steering') {
+    const phaseLabel = { submitted: '已提交', delivered: '已投递', absorbed: '执行角色已吸收', unacknowledged: '未在安全回合内确认' }[value.phase] || '运行中指导';
+    caption = `运行中指导 · ${phaseLabel}${value.role ? ' · ' + value.role : ''}`;
+    badgeNode = badge(phaseLabel, value.phase === 'absorbed' ? 'success' : value.phase === 'unacknowledged' ? 'warning' : 'info');
+    if (value.detail) bodyNodes.push(element('p', value.detail, 'muted'));
+    if (value.instruction) bodyNodes.push(element('p', value.instruction, 'say'));
+    if (value.summary) bodyNodes.push(element('p', '调整摘要：' + value.summary, 'say'));
+    if (value.attempt) bodyNodes.push(element('p', `安全回合投递次数：${value.attempt}`, 'muted'));
   } else if (value.type === 'event_subscribed') {
     caption = `注册事件订阅 · ${(value.events || []).join(' / ')}`;
     badgeNode = badge('等待事件', 'info');
@@ -741,6 +749,15 @@ function step(log) {
     if (args.summary) add(element('p', clipText(args.summary, 240)));
     if (args.test_command) add(element('p', '测试：' + args.test_command, 'muted'));
     add(collapsible('原始 JSON', JSON.stringify({ arguments: args, result }, null, 2)));
+  } else if (value.type === 'steering') {
+    const phaseLabel = { submitted: '已提交', delivered: '已投递', absorbed: '执行角色已吸收', unacknowledged: '未在安全回合内确认' }[value.phase] || '运行中指导';
+    title.textContent = `运行中指导 · ${phaseLabel}`;
+    meta.prepend(badge(phaseLabel, value.phase === 'absorbed' ? 'success' : value.phase === 'unacknowledged' ? 'warning' : 'info'));
+    if (value.role) add(element('p', '执行角色：' + value.role, 'muted'));
+    if (value.instruction) add(element('p', value.instruction, 'say'));
+    if (value.summary) add(element('p', '调整摘要：' + value.summary, 'say'));
+    if (value.detail) add(element('p', value.detail, 'muted'));
+    if (value.attempt) add(element('p', `安全回合投递次数：${value.attempt}`, 'muted'));
   } else if (value.type === 'event_subscribed') {
     title.textContent = `注册事件订阅 · ${(value.events || []).join(' / ')}`;
     meta.prepend(badge('等待事件', 'info'));

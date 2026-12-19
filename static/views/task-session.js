@@ -484,6 +484,22 @@ function renderTaskHeader(task, detail = null) {
     }));
   }
   if (canManage && !terminalStates.includes(task.status)) {
+    const steer = button('运行中指导', () => {
+      void confirmDialog({
+        title: '运行中指导',
+        body: ['指导只用于过程纠偏，不会修改任务契约、权限上限或验收标准；将在下一个安全工具回合投递，并要求执行角色显式吸收、回报调整摘要，全程写入时间线与审计。'],
+        action: '发送指导',
+        input: { label: '指导内容' },
+        progress: '正在写入运行中指导…',
+        run: async instruction => {
+          await api('/api/tasks/' + encodeURIComponent(task.id) + '/steering', 'POST', { instruction });
+          if (openTaskId === task.id) { taskPollError = ''; notice('task-error'); }
+          await refreshTask();
+        },
+      });
+    }, 'quiet');
+    steer.dataset.testid = 'task-steering-open';
+    actions.append(steer);
     actions.append(button('追加指令', () => {
       void confirmDialog({
         title: '追加任务指令',
