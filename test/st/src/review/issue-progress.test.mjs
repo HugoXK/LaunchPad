@@ -10,6 +10,7 @@ import { TaskEngine } from '../../../../dist/agent/engine.js';
 import { dueProgress, renderProgress, reportMilestone, settleProgress, startProgress } from '../../../../dist/review/progress.js';
 import { publishReviewDelivery } from '../../../../dist/tasks/github-write.js';
 import { recordBasis } from '../../../../dist/dispatch/basis.js';
+import { insertTaskLog } from '../../../../dist/storage/payloads.js';
 
 import { seed } from '../../../fixtures/store.mjs';
 import { copyGet } from '../../../fixtures/identity-copies.mjs';
@@ -527,4 +528,33 @@ test('completed task missing result.pr_url yet owning an open bot PR in bot_pull
   assert.equal(await settleProgress(f.h.store, closedTask.id, f.github), true);
   assert.deepEqual(f.state.labels, ['bot-needs-human']);
   assert.match(f.state.comments.at(-1).body, /\*\*Status\*\*: Ended \(no pull request\)/);
+});
+
+test('the development status comment appends delivery_summary and edits it only when its content changes (#49 S5)', async t => {
+  const f = await fixture(t), task = await f.task();
+  await seed(f.h.store, "UPDATE task_records SET contract=? WHERE task_id=?", JSON.stringify({ goal: 'Keep "=" inside values.', criteria: ['A save/load test'], constraints: ['Read-only'] }), task.id);
+  await startProgress(f.h.store, task, f.issue);
+  await reportMilestone(f.h.store, task.id, { milestone: 'plan', conclusion: 'parsePairs splits at every "=".', changes: ['parsePairs uses splitOnce'] });
+  await insertTaskLog(f.h.store, copyGet(f.h.store, 'SELECT * FROM tasks WHERE id=?', task.id), JSON.stringify({ type: 'command', command: 'npm test', exit_code: 0 }), '2026-12-19T06:34:00Z');
+  assert.equal(await settleProgress(f.h.store, task.id, f.github), true);
+  const first = f.state.comments[0].body;
+  assert.match(first, /#### Analysis and plan/);
+  assert.match(first, /\*\*Delivery summary\*\*/);
+  assert.match(first, /\*\*Change intent\*\*: Keep "=" inside values\./);
+  assert.match(first, /\*\*Process milestones\*\*:/);
+  assert.match(first, /\*\*Verification evidence\*\*: passed 1 /);
+  const row1 = await f.row(task.id), posts1 = posts(f.state), patches1 = patches(f.state);
+  // Polling with unchanged content does not edit the comment or change body_sha.
+  assert.equal(await settleProgress(f.h.store, task.id, f.github), true);
+  assert.equal(posts(f.state), posts1); assert.equal(patches(f.state), patches1);
+  assert.equal((await f.row(task.id)).body_sha, row1.body_sha);
+  // A new risk changes the summary, edits the same comment and updates body_sha without dropping existing blocks.
+  await seed(f.h.store, "UPDATE tasks SET result=? WHERE id=?", JSON.stringify({ unknowns: ['Needs human confirmation'] }), task.id);
+  assert.equal(await settleProgress(f.h.store, task.id, f.github), true);
+  assert.equal(patches(f.state), patches1 + 1);
+  const edited = f.state.comments[0].body;
+  assert.match(edited, /#### Analysis and plan/);
+  assert.match(edited, /\*\*Known risks and assumptions\*\*: Needs human confirmation/);
+  assert.equal((await f.row(task.id)).body_sha, sha(edited));
+  assert.notEqual((await f.row(task.id)).body_sha, row1.body_sha);
 });
