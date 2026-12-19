@@ -32,6 +32,7 @@ function projectPermissionsPolicyForm(save, editable) {
   const target = current, policy = target.policy;
   const savedCeiling = projectCeilingOf(policy);
   const savedQa = policy.delivery_gates?.pull_request_qa !== false;
+  const savedPlanFirst = policy.delivery_gates?.plan_first_mode === 'confirm' ? 'confirm' : 'transparent';
   const savedAutoMerge = policy.auto_merge_policy || 'disallow';
   const savedDirectWrites = Number(policy.direct_branch_writes ?? 0) === 1;
   const savedLearningMode = policy.review_learning_mode === 'direct' ? 'direct' : 'confirm';
@@ -44,6 +45,18 @@ function projectPermissionsPolicyForm(save, editable) {
     className: 'project-ceiling-choices',
   });
   const qaGate = checkbox('pull_request_qa', savedQa, '普通任务开 PR 前需要独立 QA 通过');
+  const planFirstSelect = element('select');
+  planFirstSelect.name = 'plan_first_mode';
+  planFirstSelect.setAttribute('aria-label', '编码前方案对齐模式');
+  planFirstSelect.dataset.testid = 'policy-plan-first-mode';
+  for (const [value, label] of [
+    ['transparent', '透明直通（默认，计划记录后自动继续）'],
+    ['confirm', '高风险先确认（仅高风险计划暂停，等待确认/调整/取消）'],
+  ]) {
+    const option = element('option', label); option.value = value; option.selected = value === savedPlanFirst; planFirstSelect.append(option);
+  }
+  const planFirstField = element('label', '编码前方案对齐模式');
+  planFirstField.append(planFirstSelect);
 
   const autoMergeGroup = automationLadder({
     name: 'auto_merge_policy',
@@ -79,6 +92,8 @@ function projectPermissionsPolicyForm(save, editable) {
     ceilingGroup,
     qaGate,
     note('角色、飞书群与私聊的 GitHub 写入档位均以权限上限为顶；关闭独立 QA 后，普通任务通过安全与冲突预检即可开 PR。'),
+    planFirstField,
+    note('编码前方案对齐检查点要求 Manager 先提交实施计划再修改代码。透明直通为默认；高风险先确认仅对达到风险阈值的计划暂停任务，确认、调整或取消前不会修改代码或产生外部状态变更。'),
     autoMergeGroup,
     directWrites,
     note('允许直接写分支仅对「可合并」档项目角色生效（飞书群和助手始终只通过任务改代码）；写默认分支仍受自动合并策略约束。'),
@@ -88,12 +103,16 @@ function projectPermissionsPolicyForm(save, editable) {
   ], async form => {
     const nextCeiling = form.elements.capability_ceiling.value;
     const nextQa = form.elements.pull_request_qa.checked;
+    const nextPlanFirst = form.elements.plan_first_mode.value === 'confirm' ? 'confirm' : 'transparent';
     const nextAutoMerge = form.elements.auto_merge_policy.value;
     const nextDirect = form.elements.direct_branch_writes.checked;
     const nextLearningMode = form.elements.review_learning_mode.value;
     const patch = {};
     if (nextCeiling !== savedCeiling) patch.capability_ceiling = nextCeiling;
-    if (nextQa !== savedQa) patch.delivery_gates = { pull_request_qa: nextQa };
+    const gates = {};
+    if (nextQa !== savedQa) gates.pull_request_qa = nextQa;
+    if (nextPlanFirst !== savedPlanFirst) gates.plan_first_mode = nextPlanFirst;
+    if (Object.keys(gates).length) patch.delivery_gates = gates;
     if (nextAutoMerge !== savedAutoMerge) patch.auto_merge_policy = nextAutoMerge;
     if (nextDirect !== savedDirectWrites) patch.direct_branch_writes = nextDirect;
     if (nextLearningMode !== savedLearningMode) patch.review_learning_mode = nextLearningMode;

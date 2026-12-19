@@ -197,6 +197,9 @@ function ensureTaskDetailView() {
     const extBar = slot('div', 'task-external-bar', 'task-external-bar');
     extBar.setAttribute('aria-label', '外部关联信息');
     const flowBar = slot('div', 'task-flow-bar', 'task-flow-bar');
+    const planFirstBox = slot('section', 'task-plan-first', 'task-plan-first');
+    planFirstBox.hidden = true;
+    planFirstBox.setAttribute('aria-label', '方案对齐检查点');
     const progressBox = slot('section', 'task-progress', 'task-progress');
     progressBox.hidden = true;
     progressBox.setAttribute('aria-label', '任务过程进度');
@@ -204,7 +207,7 @@ function ensureTaskDetailView() {
     deliveryBox.hidden = true;
     deliveryBox.setAttribute('aria-label', '交付信任摘要');
     const evidenceHost = slot('div', 'task-browser-evidence', 'task-browser-evidence');
-    summaryCard.append(topRow, err, title, goalBox, nextSec, faultBox, extBar, flowBar, evidenceHost);
+    summaryCard.append(topRow, err, title, goalBox, nextSec, faultBox, planFirstBox, extBar, flowBar, evidenceHost);
 
     // #50 S3: the daily collaboration view puts the readable process timeline and delivery evidence first, with a
     // steering panel beside them on desktop and below them on narrow screens. Raw tool traces, run IDs and retry
@@ -233,8 +236,6 @@ function ensureTaskDetailView() {
     guidanceH2.textContent = '随时指导';
     const guidanceHint = slot('p', 'task-guidance-hint', 'muted');
     guidanceHint.textContent = '指导只用于过程纠偏，不会修改任务契约、权限上限或验收标准；将在下一个安全工具回合投递。';
-    const planFirst = slot('div', 'task-plan-first', 'task-plan-first');
-    planFirst.hidden = true;
     const guidanceForm = slot('form', 'task-guidance-form', 'task-guidance-form');
     const guidanceLabel = slot('label', 'task-guidance-label', 'sr-only');
     guidanceLabel.setAttribute('for', 'task-guidance-input');
@@ -255,7 +256,7 @@ function ensureTaskDetailView() {
     const guidanceReadonly = slot('p', 'task-guidance-readonly', 'muted task-guidance-readonly');
     guidanceReadonly.hidden = true;
     const guidanceList = slot('div', 'task-guidance-list', 'task-guidance-list');
-    guidance.append(guidanceHead, guidanceHint, planFirst, guidanceForm, guidanceReadonly, guidanceList);
+    guidance.append(guidanceHead, guidanceHint, guidanceForm, guidanceReadonly, guidanceList);
     collab.append(collabMain, guidance);
 
     const traceSec = slot('section', 'task-layout', 'task-trace-section');

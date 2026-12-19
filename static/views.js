@@ -9,6 +9,7 @@
  * views/timeline.js
  * views/task-records.js
  * views/task-cards.js
+ * views/task-plan-first.js
  * views/github-gap-guidance.js
  * views/project-list.js
  * views/delivery-snapshot.js
