@@ -5,7 +5,7 @@
 // 3. "Issue 与 PR" (Objects, overview/objects, overview/issues, overview/prs): per-Issue and per-PR lifecycle boards with expandable dispatch/task chains.
 // 4. "交付指标" (Delivery Metrics, overview/delivery): real-time objective PR delivery efficiency, quality stability, Nightly/release health, guardrails, formal approval observation, and weekly trend.
 // 5. "现网指标" (Ops Metrics, overview/ops): project-configurable production/ops dashboard with explicit missing-data-source state.
-// 6. "AI 评估与路线图" (AI Evaluation & Roadmap, overview/health, legacy overview/summary): 6-dim native SVG health radar, trend, findings, public board link, and unified roadmap goals.
+// 6. "项目体检" (Project Checkup, formerly AI Evaluation & Roadmap, overview/health, legacy overview/summary): 6-dim native SVG health radar, trend, findings, public board link, and unified roadmap goals.
 // Secondary drill-down route overview/tasks remains fully functional with a back-to-roles bar.
 
 const workspaceTaskGroups = [

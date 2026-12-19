@@ -46,6 +46,14 @@ test('parseWorkbenchRoute maps 5 primary tabs and preserves all legacy overview 
   assert.equal(parse('prs.invalid_state'), null);
 });
 
+test('project overview renames the health tab to 项目体检 while keeping health/summary routes', () => {
+  assert.match(workspaceSrc, /项目体检/);
+  assert.doesNotMatch(workspaceSrc, /AI 评估与路线图/);
+  const { parseWorkbenchRoute } = loadFn(workspaceSrc, ['parseWorkbenchRoute']);
+  assert.equal(structuredClone(parseWorkbenchRoute('health')).view, 'health');
+  assert.equal(structuredClone(parseWorkbenchRoute('summary')).view, 'health');
+});
+
 test('buildDecisionAssistantPrompt includes decision question, options, missing items, and read-first discussion guardrail', () => {
   const { buildDecisionAssistantPrompt, WORKBENCH_ACTIVITY_CATEGORIES } = loadFn(workbenchSrc, [
     'buildDecisionAssistantPrompt',

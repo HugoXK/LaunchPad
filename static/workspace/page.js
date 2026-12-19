@@ -31,7 +31,7 @@ function workspaceOverview() {
   const root = element('section', '', 'workspace-overview');
   const alive = () => root.isConnected && me?.id === owner && current?.id === id && current.section === 'overview' && location.hash === routeKey;
 
-  // Six primary tabs: 协作看板, 角色视图, Issue 与 PR, 交付指标, 现网指标, AI 评估与路线图.
+  // Six primary tabs: 协作看板, 角色视图, Issue 与 PR, 交付指标, 现网指标, 项目体检.
   const topBar = element('div', '', 'workbench-top');
   const viewTabs = element('nav', '', 'workbench-tabs');
   viewTabs.setAttribute('aria-label', '项目工作台视图');
@@ -82,7 +82,7 @@ function workspaceOverview() {
   healthTab.dataset.workbenchView = 'health';
   const summaryScoreBadge = element('span', '', 'workbench-tab-score');
   summaryScoreBadge.hidden = true;
-  healthTab.append(element('span', 'AI 评估与路线图'), summaryScoreBadge);
+  healthTab.append(element('span', '项目体检'), summaryScoreBadge);
   if (viewMode === 'health') healthTab.setAttribute('aria-current', 'page');
 
   viewTabs.append(workbenchTab, rolesTab, objectsTab, deliveryTab, opsTab, healthTab);
@@ -250,7 +250,7 @@ function workspaceOverview() {
   opsSection.dataset.testid = 'project-ops-metrics';
   opsSection.hidden = viewMode !== 'ops';
 
-  // AI Evaluation & Roadmap Section (#1564, overview/health & legacy overview/summary)
+  // Project Checkup (formerly AI Evaluation & Roadmap) Section (#1564, overview/health & legacy overview/summary)
   const summarySection = element('section', '', 'workbench-summary-section');
   summarySection.dataset.testid = 'project-caretaking-overview';
   summarySection.hidden = viewMode !== 'health';

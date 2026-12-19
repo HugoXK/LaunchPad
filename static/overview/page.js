@@ -426,7 +426,7 @@ function createCaretakingOverviewController({
 
     // Score & meta
     const scoreWrap = element('div', '', 'overview-score-wrap');
-    scoreWrap.append(element('p', 'AI 定期只读体检 · 六维工程成熟度与路线图', 'overview-eyebrow'));
+    scoreWrap.append(element('p', '项目体检 · 六维工程成熟度与路线图', 'overview-eyebrow'));
     const scoreBlock = element('div', '', 'overview-score-block');
     const scoreText = typeof latestRun?.overall_score === 'number' ? `${latestRun.overall_score} 分` : '暂无评分';
     const scoreVal = element('strong', scoreText, 'overview-score-value');

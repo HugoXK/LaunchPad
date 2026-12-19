@@ -154,8 +154,10 @@ test('human-AI collaboration workbench renders 4 sections + collapsed blockers, 
     await page.getByLabel('密码', { exact: true }).fill(password);
     await page.getByRole('button', { name: '登录', exact: true }).click();
 
-    // 1. Default view is the 6-tab Collaboration Workbench (协作看板, 角色视图, Issue 与 PR, 交付指标, 现网指标, AI 评估与路线图)
+    // 1. Default view is the 6-tab Collaboration Workbench (协作看板, 角色视图, Issue 与 PR, 交付指标, 现网指标, 项目体检)
     await expect(page.locator('.workbench-tabs [data-workbench-view]')).toHaveCount(6);
+    await expect(page.locator('[data-workbench-view="health"]')).toContainText('项目体检');
+    await expect(page.locator('[data-workbench-view="health"]')).not.toContainText('AI 评估与路线图');
     await expect(page.locator('[data-workbench-view="workbench"]')).toHaveAttribute('aria-current', 'page');
     const wb = page.getByTestId('project-collaboration-workbench');
     await expect(wb).toBeVisible();
@@ -238,7 +240,7 @@ test('human-AI collaboration workbench renders 4 sections + collapsed blockers, 
     }).toBe('queued');
     await expect(decSec.locator('[data-task-id="t-wb-help"]')).toHaveCount(0);
 
-    // 4. Tab switching (角色视图, Issue 与 PR, 交付指标, AI 评估与路线图) & legacy overview/summary compatibility
+    // 4. Tab switching (角色视图, Issue 与 PR, 交付指标, 项目体检) & legacy overview/summary compatibility
     await page.locator('[data-workbench-view="roles"]').click();
     await expect(page).toHaveURL(/#\/projects\/101\/overview\/roles$/);
     await expect(page.locator('[data-workbench-view="roles"]')).toHaveAttribute('aria-current', 'page');

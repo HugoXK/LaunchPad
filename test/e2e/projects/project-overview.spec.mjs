@@ -35,7 +35,7 @@ test('project defaults to collaboration workbench and switches cleanly to health
     await expect(page.locator('.workbench-top .workbench-tabs')).toBeVisible();
     await expect(page.locator('.project-head .workbench-tabs')).toHaveCount(0);
 
-    // Switch to Health & Roadmap View (#1564)
+    // Switch to Project Checkup View (#1564)
     await page.locator('[data-workbench-view="health"]').click();
     await expect(page).toHaveURL(/overview\/health$/);
     await expect(page.locator('[data-workbench-view="health"]')).toHaveAttribute('aria-current','page');

@@ -171,7 +171,7 @@ test('repository overview renders 6-dim SVG radar with unknown axis, supports go
     await page.setViewportSize({ width: 1440, height: 920 });
     await loginPage(page, h, 'administrator', password);
 
-    // 1. Health & Roadmap tab renders SVG radar + unknown ci_delivery dimension + trend
+    // 1. Project Checkup tab (formerly Health & Roadmap) renders SVG radar + unknown ci_delivery dimension + trend
     await expect(page.locator('[data-workbench-view="health"]')).toHaveAttribute('aria-current', 'page');
     const overviewRoot = page.getByTestId('project-caretaking-overview');
     await expect(overviewRoot).toBeVisible();

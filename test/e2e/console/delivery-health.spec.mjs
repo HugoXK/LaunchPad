@@ -156,7 +156,7 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     expect((await saveResp).status()).toBe(200);
     await expect(page.getByTestId('delivery-goal-velocity')).toContainText('36h');
 
-    // Verify AI Evaluation & Roadmap (#/projects/101/overview/health) stays focused on AI Caretaking without mixing in delivery-health-dashboard
+    // Verify Project Checkup (formerly AI Evaluation & Roadmap, #/projects/101/overview/health) stays focused on AI Caretaking without mixing in delivery-health-dashboard
     await page.locator('[data-workbench-view="health"]').click();
     await expect(page).toHaveURL(/#\/projects\/101\/overview\/health$/);
     await expect(page.getByTestId('project-caretaking-overview')).toBeVisible();
