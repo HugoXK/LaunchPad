@@ -1,4 +1,5 @@
 import { lockProjectConfiguration, readPolicy, writePolicy } from '../projects/repo/configuration.js';
+import { planFirstModeFromGates } from './plan-first.js';
 import type { Store, Row } from '../storage/database.js';
 import { fail } from '../core/security.js';
 import { stop } from '../agent/common.js';
@@ -253,13 +254,24 @@ export async function pullRequestQaRequired(store: Store, repositoryId: string):
 }
 
 export async function setDeliveryGates(store: Store, repositoryId: string, value: unknown, actor: string) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => key !== 'pull_request_qa') || typeof (value as any).pull_request_qa !== 'boolean')
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['pull_request_qa', 'plan_first_mode'].includes(key)))
     fail(400, 'invalid_delivery_gates', 'delivery_gates');
+  const raw = value as Record<string, unknown>;
+  if (!('pull_request_qa' in raw) && !('plan_first_mode' in raw)) fail(400, 'invalid_delivery_gates', 'delivery_gates');
+  if ('pull_request_qa' in raw && typeof raw.pull_request_qa !== 'boolean') fail(400, 'invalid_delivery_gates', 'delivery_gates');
+  if ('plan_first_mode' in raw && !['transparent', 'confirm'].includes(String(raw.plan_first_mode))) fail(400, 'invalid_delivery_gates', 'delivery_gates');
   await store.pg.transaction(async sql => {
     await lockProjectConfiguration(sql, repositoryId);
-    const before = pullRequestQaGate(store, repositoryId, await readPolicy(store, repositoryId)), after = (value as any).pull_request_qa as boolean;
-    await writePolicy(store, sql, repositoryId, { delivery_gates: JSON.stringify({ pull_request_qa: after }) });
-    if (before !== after) store.audit(actor, 'policy.delivery_gates', `pull_request_qa: ${before} -> ${after}`, repositoryId);
+    const policy = await readPolicy(store, repositoryId);
+    let saved: Record<string, unknown> = {};
+    try { const parsed = JSON.parse(String(policy?.delivery_gates ?? '{}')); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) saved = parsed; } catch { saved = {}; }
+    const beforeQa = pullRequestQaGate(store, repositoryId, policy);
+    const afterQa = typeof raw.pull_request_qa === 'boolean' ? raw.pull_request_qa : beforeQa;
+    const beforeMode = planFirstModeFromGates(policy?.delivery_gates);
+    const afterMode = typeof raw.plan_first_mode === 'string' ? raw.plan_first_mode : beforeMode;
+    const gates: Record<string, unknown> = { ...saved, pull_request_qa: afterQa }; if ('plan_first_mode' in raw || saved.plan_first_mode !== undefined) gates.plan_first_mode = afterMode; await writePolicy(store, sql, repositoryId, { delivery_gates: JSON.stringify(gates) });
+    if (beforeQa !== afterQa) store.audit(actor, 'policy.delivery_gates', `pull_request_qa: ${beforeQa} -> ${afterQa}`, repositoryId);
+    if (beforeMode !== afterMode) store.audit(actor, 'policy.delivery_gates', `plan_first_mode: ${beforeMode} -> ${afterMode}`, repositoryId);
   });
 }
 
