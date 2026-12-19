@@ -224,6 +224,7 @@ test('已安装但未启动的仓库写明启动需超级管理员同意，项�
     await page.getByRole('button', { name: '退出登录' }).click();
     await page.getByLabel('用户名', { exact: true }).fill('administrator'); await page.getByLabel('密码', { exact: true }).fill(f.password);
     await page.getByRole('button', { name: '登录', exact: true }).click();
+    await page.getByRole('link', { name: '项目', exact: true }).click();
     const installedRow = page.locator('#rows .row', { hasText: 'fixture/project-101' });
     await expect(installedRow.getByRole('button', { name: '启动', exact: true })).toBeVisible();
     await expect(installedRow.getByRole('link', { name: /^开始接入/ })).toHaveAttribute('href', '#/management');

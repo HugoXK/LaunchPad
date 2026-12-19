@@ -262,6 +262,8 @@ test.describe('console-reload-failure', () => {
       await expect(boot).toBeHidden();
       await expect(page.locator('#workspace')).toBeVisible();
       await expect(page.locator('#tabs')).toBeVisible();
+      await expect(page).toHaveURL(/#\/workbench$/);
+      await page.goto(h.admin + '/#/projects');
       await expect(page.locator('#rows')).toContainText('fixture/project-101');
       expect(errors).toEqual([]);
     } finally { await h.stop(); }

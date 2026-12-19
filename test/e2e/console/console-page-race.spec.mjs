@@ -18,7 +18,7 @@ async function signIn(page, h, password, hash) {
   await page.getByRole('button', { name: '登录', exact: true }).click();
 }
 
-test('#1369 旧地址 #/more 打开当前范围的控制台首页，不请求 /api/more', async ({ page }) => {
+test('#1369 旧地址 #/more 打开工作台首页，不请求 /api/more', async ({ page }) => {
   test.setTimeout(90000);
   const h = await harness(), errors = [], tabs = [];
   watch(page, tabs, errors);
@@ -26,35 +26,35 @@ test('#1369 旧地址 #/more 打开当前范围的控制台首页，不请求 /a
     const { admin, password } = await setup(h), a = await account(admin);
     await repository(admin, a.id, '101');
     await page.setViewportSize({ width: 320, height: 900 });
-    // A first visit has no remembered scope: #/more starts on the project list, like a bare address.
+    // A first visit has no remembered scope: #/more starts on the workbench home, like a bare address.
     await signIn(page, h, password, '#/more');
-    await expect(page).toHaveURL(/#\/projects$/);
-    await expect(page.locator('#rows .row')).toHaveCount(1);
+    await expect(page).toHaveURL(/#\/workbench$/);
+    await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible();
     await expect(page.locator('#console-mobile-nav')).toBeVisible();
     await expect(page.locator('#boot-message')).toBeHidden();
     await expect(page.locator('[data-page-not-found]')).toHaveCount(0);
-    // Inside a project the same address opens that project's overview, and Back does not revisit the redirect.
+    // Inside a project the same address still opens the global workbench home, and Back does not revisit the redirect.
     await page.evaluate(() => { location.hash = '#/projects/101/knowledge'; });
     await expect(page.locator('#project-page .project-head h1')).toHaveText('项目知识');
     await page.evaluate(() => { location.hash = '#/more'; });
-    await expect(page).toHaveURL(/#\/projects\/101\/overview$/);
-    await expect(page.locator('.workspace-overview')).toBeVisible();
+    await expect(page).toHaveURL(/#\/workbench$/);
+    await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible();
     await page.goBack();
     await expect(page).toHaveURL(/#\/projects\/101\/knowledge$/);
     // Whatever a saved link appended to the address redirects the same way.
     for (const saved of ['#/more/', '#/more/old-entry', '#/more?from=bookmark']) {
       await page.evaluate(hash => { location.hash = hash; }, saved);
-      await expect(page).toHaveURL(/#\/projects\/101\/overview$/);
+      await expect(page).toHaveURL(/#\/workbench$/);
       await expect(page.locator('[data-page-not-found]')).toHaveCount(0);
     }
-    // A fresh load of a saved #/more starts in the remembered scope. page.goto() to an address that differs only in its
+    // A fresh load of a saved #/more still opens the global workbench. page.goto() to an address that differs only in its
     // fragment would stay in the same document, so a new tab of the same session (same localStorage) does the real load.
     for (const saved of ['#/more', '#/more?from=bookmark']) {
       const fresh = await page.context().newPage();
       watch(fresh, tabs, errors);
       await fresh.goto(h.admin + '/' + saved);
-      await expect(fresh).toHaveURL(/#\/projects\/101\/overview$/);
-      await expect(fresh.locator('.workspace-overview')).toBeVisible();
+      await expect(fresh).toHaveURL(/#\/workbench$/);
+      await expect(fresh.getByRole('heading', { name: '工作台', exact: true })).toBeVisible();
       await fresh.close();
     }
     expect(tabs.join('\n')).toBe('');

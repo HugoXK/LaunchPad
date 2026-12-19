@@ -95,9 +95,9 @@ test.describe('session-end', () => {
       await page.getByLabel('用户名', { exact: true }).fill('second');
       await page.getByLabel('密码', { exact: true }).fill(second);
       await page.getByRole('button', { name: '登录', exact: true }).click();
-      await expect(page).toHaveTitle('项目' + zh);
+      await expect(page).toHaveTitle('工作台' + zh);
       // route() names the page before its asynchronous render; announcement records that render's completion.
-      await expect.poll(() => page.evaluate(() => announcedPage)).toBe('page:projects');
+      await expect.poll(() => page.evaluate(() => announcedPage)).toBe('page:workbench');
       expect(await page.evaluate(() => !!document.activeElement?.closest('#project-page, #console-page, #settings-panel'))).toBe(false);
       expect(errors).toEqual([]);
     } finally { await h.stop(); rmSync(h.directory, { recursive: true, force: true }); }

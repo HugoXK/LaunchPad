@@ -89,6 +89,7 @@ for (const [width, height] of viewports) {
       await page.getByLabel('密码', { exact: true }).fill(password);
       await page.getByRole('button', { name: '登录', exact: true }).click();
       await expect(page.locator('#workspace')).toBeVisible();
+      await page.goto(h.admin + '/#/projects');
       await expect(page.locator('#page-title')).toHaveText('项目');
       const problems = [], checked = [], detail = [];
 

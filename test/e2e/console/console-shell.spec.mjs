@@ -142,9 +142,11 @@ test('permissions, in-flight navigation, keyboard and history keep their boundar
   try {
     const {admin}=await setup(h),a=await account(admin);await repository(admin,a.id,'101');await repository(admin,a.id,'202');
     const password=testPassword();await admin('/api/users','POST',{username:'member-shell',password,repository_ids:['101']});
-    // #1369: a saved #/more opens the console home instead of the retired 更多功能 page.
+    // #1369, #50 S1: a saved #/more opens the global workbench home instead of the retired 更多功能 page.
     await page.setViewportSize({width:390,height:844});await login(page,h,password,'member-shell','#/more');
-    await expect(page).toHaveURL(/#\/projects$/);await expect(page.locator('#rows .row')).toHaveCount(1);
+    await expect(page).toHaveURL(/#\/workbench$/);await expect(page.getByRole('heading',{name:'工作台',exact:true})).toBeVisible();
+    // The member still sees only their granted project on the explicit project list.
+    await page.goto(h.admin+'/#/projects');await expect(page.locator('#rows .row')).toHaveCount(1);
     await expect(page.getByRole('heading',{name:'系统设置',exact:true})).toHaveCount(0);
     await expect(page.getByRole('link',{name:'飞书接入',exact:false})).toHaveCount(0);
     await page.setViewportSize({width:1440,height:900});
