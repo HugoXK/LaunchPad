@@ -270,6 +270,28 @@
 - **通知与可选评论**：通知复用既有 `notification_subscriptions` 事件机制（`src/schedules/types.ts` 的 `eventTypes` 增加 `approval.tightened`）；项目管理员/Owner 通过既有订阅配置接收，无需新通道系统。可选 GitHub 评论仅在 `approval_alert_settings.tracked_comment_issue` 配置且项目使用 GitHub App 时，通过控制面 GitHub 客户端向该 Issue/PR 发一条评论；失败只写 `approval.tightening.comment_failed` 审计，不影响收紧记录。
 - **安全边界**：默认影子不改变任何合并/入队结果；晋升是唯一进入 `enforced` 的路径且门禁硬编码不可绕过；人工覆盖是唯一放宽路径且必须带原因；`manual_merge` 只是关闭自动入队，不会绕过平台红线；逃逸队列不自动确认、不暴露 `expected`、不调用模型；通知事件 payload 只含指标与叠加层，不含凭据或私有评测数据。
 
+## 检视规则裁剪与架构风险降低（S3，`src/review/pruning/`）
+
+`src/review/pruning/` 在既有 `pr_ai_review_findings` 遥测上增加规则裁剪建议、缺陷聚类与热点目录并发预警。全部输出都是可审计的建议/候选记录，不写提示词、`.agents/skills`、代码或权限，也不调用模型。
+
+### 存储（`db/migrations/control/0063_review_rule_pruning.sql`）
+
+- `pr_ai_review_findings` 增量 nullable 列 `rule_id`、`path` 与 `(repository_id, rule_id, created_at)` 索引；finding 遥测仍复用该表，不新建指标表。无 `rule_id` 的历史行不参与按规则统计，仅在总览中单列 `legacy_untagged_findings`。
+- `review_rule_rollups`：主键 `(repository_id, rule_id, bucket_month)`，保存原始 finding 超过 180 天保留期、删除前归档的 `exposures`/`adopted`/`dismissed` 与 `updated_at`。
+- `review_defect_clusters`：唯一 `(repository_id, signature)`，保存 `category`、`rule_id`、`normalized_path`、`occurrences`、`first_seen_at`/`last_seen_at`、`sample_finding_ids`、`status`（`pending/confirmed/dismissed`）、`resolved_by`、`resolved_at`、`reason`；确认/驳回均要求原因并写审计。
+- `review_pruning_settings`：每仓库主键，保存 `hotspot_window_days`（默认 30）、`hotspot_top_n`（默认 5）、`hotspot_min_hits`（默认 3）、`hotspot_concurrency_threshold`（默认 3）及 CHECK 边界。
+
+### 模块职责与契约
+
+- `src/review/rule-catalog.ts`：声明内置稳定规则 ID 与分类映射；`normalizeRuleId` 接受内置 ID、`skill:<name>`、`check:<key>`（后者规范化为小写），拒绝其他值。`src/review/findings.ts`、`src/review/post-review-input.ts`、`src/agent/model.ts` 在 `finish_review`/`post_review` 的 finding schema 校验并归一化可选 `rule_id`；`src/tasks/github-write.ts` 把 `rule_id` 与 `path` 传给 `recordAiReviewMetric`，`src/pr-metrics/collector.ts` 写入 `pr_ai_review_findings`（冲突时用 `COALESCE` 保留已有标记）。
+- `policy.ts` 是纯函数层：90d 规则评估（`insufficient_data` 门限 20 次 exposure；零采纳或采纳 <10% 且驳回 >50% 给出建议）、路径规范化与缺陷签名、30d 热点聚合（同一 PR 同目录去重、按命中数排序取 top N）与开放 PR 并发计数。
+- `storage.ts`：规则设置读写、候选/聚合读取、`schedule_events` 去重写入（`pg_advisory_xact_lock_shared('schedule_events')` + `ON CONFLICT (event_key) DO NOTHING RETURNING sequence`）。
+- `service.ts`：`readPruningOverview` 只读计算规则评估/热点并读取已持久化候选与归档；`runReviewPruningInspection` 先归档超 180d 原始 finding 到 `review_rule_rollups` 并删除原表行，再持久化 180d 缺陷候选（≥2 次；已存在候选保留确认/驳回状态并更新出现次数，低于阈值的旧候选更新为 0），随后读取总览、按事件键为每个建议和并发热点写 `schedule_events`（`review.pruning.suggested` / `review.hotspot.concurrency`）并写 `review.pruning.inspected` 审计；`updatePruningSettings` 与 `resolveDefectCluster` 校验输入/原因并写设置与 `review.pruning.settings_updated`、`review.pruning.cluster_confirmed`/`dismissed` 审计。确认候选只登记状态、原因与审计，不生成或修改任何文件/配置。
+- `api.ts`：挂载 `/api/repositories/:id/review-pruning`；所有路由先经 `repository()` 做跨项目隔离与项目可见性校验；写操作（inspect、settings、confirm/dismiss）要求 `config.write`。错误码：`review_pruning_invalid_input`（400）、`review_pruning_cluster_not_found`（404）、`review_pruning_cluster_already_resolved`（409）、`unknown_field`（400）。
+- `worker.ts` + `src/main.ts`：`ReviewPruningWorker` 启动 10 分钟后首次执行、之后每 24 小时遍历仓库运行巡检；只写遥测、归档、聚合、审计和事件，不调用模型。
+- **事件订阅兼容**：`src/schedules/types.ts` 的 `eventTypes` 增加 `review.pruning.suggested`、`review.hotspot.concurrency`；`src/schedules/schema.ts` 的 `events.maxItems` 保持 5（现有 4 个事件 + 2 个新增事件 = 6 个可选类型，但单订阅仍最多选择 5 个），既有订阅不需要迁移。
+- **安全边界**：API 只返回本项目数据；写操作同时受项目授权与审计约束；不新增模型调用或凭据；旧无 `rule_id` finding 不参与规则建议；`rule_id` 归一化发生在发布前，非法值明确拒绝；事件 payload 只含规则/目录统计与聚合指标，不含 finding 正文、仓库代码或凭据。
+
 ## 与 CO-RSI 的对应关系
 
 | CO-RSI 概念 | 本模块 |

@@ -33,7 +33,7 @@
 
 ## 4. 事件订阅与通知 Outbox
 
-- **事件源原子落库**：任务失败（`task.failed`）由 PostgreSQL 触发器与业务状态同事务写入事件 Outbox；CI 失败（`ci.failed`）与恢复（`ci.recovered`，仅限此前存在故障）在 Webhook 验签事务内入队。
+- **事件源原子落库**：任务失败（`task.failed`）由 PostgreSQL 触发器与业务状态同事务写入事件 Outbox；CI 失败（`ci.failed`）与恢复（`ci.recovered`，仅限此前存在故障）在 Webhook 验签事务内入队。审批收紧（`approval.tightened`）由质量巡检事务写入；检视规则裁剪建议（`review.pruning.suggested`）与热点目录并发（`review.hotspot.concurrency`）由每日巡检按（仓库 × 规则/目录 × 日期）事件键 `ON CONFLICT DO NOTHING` 去重写入，避免重复告警。
 - **游标推进与聚合静默**：消费事件时，订阅游标推进与通知 Outbox fan-out 同事务提交。事件序号在提交前分配，较大的序号可能先于较小的可见，因此写事件的触发器持有事件流共享咨询锁，fan-out 先短暂取得排他锁并读出当前最大序号作为上界，游标只推进到上界为止，不会越过仍未提交的事件；同一 run/incident 在聚合窗口内合并，后续恢复消息以 `parent_id` 关联原通知；命中静默时段则顺延至窗口结束（预测接口 `preview_subscription` 复用同一 `quietUntil` 逻辑）。
 - **投递状态机与多级预算**：
   - 通知 Worker 认领租约调用 `ChannelAdapter.send`（复用稳定逻辑消息键），区分 `pending`、`sending`、`sent`、`retry`、`unknown`、`dead`、`blocked`。网络中断或租约过期可能已跨过外部提交边界，统一记为 `unknown` 停止自动重发，仅在人工显式确认接受可能重复送达后沿用原幂等键补发。

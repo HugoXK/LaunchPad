@@ -136,6 +136,20 @@
   - `PUT /api/repositories/:id/approval-tightening/config/tracked-comment`：设置或关闭可选的追踪线程告警评论目标。
 - **当前限制**：没有控制台页面（仅 API）；自动收紧只涉及项目策略中定义的风险类型，平台红线风险类型保持原样；晋升后的叠加层参与 `/approval-policy/evaluate` 的评估，未接入 GitHub Check Run 或真实合并闸门（沿用审批策略切片 1 边界）。
 
+## 检视规则裁剪与架构风险降低（S3）
+
+在 S2 的质量外循环之上，#48 S3 用稳定的规则 ID 与既有 finding 遥测识别低收益/高噪声的检视规则、聚合同类缺陷并预警热点目录的并发风险。所有输出都只是**建议或待确认候选**，绝不自动修改提示词、`.agents/skills`、代码、工具权限或模型状态。
+
+- **稳定规则 ID 与遥测**：内置规则 ID 为 `review.logic`、`review.concurrency`、`review.resource-leak`、`review.security`、`review.api-compat`、`review.error-handling`、`review.performance`、`review.goal`、`review.fit`、`review.simpler`、`review.proof`、`review.general`；项目 skill 使用 `skill:<name>`，确定性检查使用 `check:<key>`。`finish_review` 与 `post_review` 的 finding 可选携带 `rule_id`；非法值会被明确拒绝（不静默猜测）。发布路径把归一化后的 `rule_id` 与 finding `path` 写入既有 `pr_ai_review_findings`（不新建指标表）。历史无 `rule_id` 的 finding 单独计数，不纳入按规则裁剪统计，避免误建议。
+- **90 天规则修剪**：按规则统计最近 90 天 exposure（finding 数）、adopted（已解决）与 dismissed（未解决即被驳回）；少于 20 次 exposure 标为 `insufficient_data`。满足以下任一信号才给出建议：`adoption = 0`（零收益），或 `adoption < 10%` 且 `dismissed / exposures > 50%`（高噪声）。建议通过接口返回并写入审计，同时发出可订阅的 `review.pruning.suggested` 通知事件；不会自动改动任何提示词、技能、权限或代码，后续调整仍由维护者走正常开发评审。
+- **180 天缺陷聚类**：按规范化签名 `category + rule_id + normalized_path`（路径统一大小写、分隔符与前缀）聚合最近 180 天带 `rule_id` 的 finding；出现 ≥2 次才生成 `pending` 候选。维护者确认或驳回都必须填写原因并写审计；确认只登记决议与审计（状态置为 `confirmed`，驳回为 `dismissed`，同一候选不可重复裁决），不会自动新增 check/test、改 prompt/skills/code 或改权限，后续检查/测试由正常开发流程实现。
+- **30 天热点目录与并发预警**：读取 `pr_lifecycle_files` 与 `pr_lifecycle_metrics` 中带冲突（`ever_conflicted`）或高风险（`is_high_risk`）标记的 PR，按目录输出命中数达阈值的前 N 名（默认窗口 30 天、top 5、至少 3 个 PR 命中；同一 PR 在同一目录只计一次）。当同一热点目录同时被至少 3 个 `open` 状态 PR 触及时发出 `review.hotspot.concurrency` 事件。阈值可按仓库配置（`hotspot_window_days` 1–180、`hotspot_top_n` 1–20、`hotspot_min_hits` 1–100、`hotspot_concurrency_threshold` 1–20），默认值保守。
+- **保留与归档**：原始 `pr_ai_review_findings` 保留 180 天；每日巡检在删除超期原始 finding 前，先按（仓库 × 规则 × 月）把 exposures/adopted/dismissed 归档到 `review_rule_rollups`，聚合长期保留。
+- **API 与权限**（均要求登录且仅可访问本项目；跨项目返回 `403`；写操作需项目配置写权限，全部写审计）：
+  - `GET /api/repositories/:id/review-pruning`：读取默认值与当前设置、各规则评估/建议、缺陷候选、热点目录与聚合归档（只读，不产生告警或写入）；`POST .../inspect`：立即执行一次巡检（后台另有每日自动巡检）；`PUT .../settings`：更新热点阈值；`POST .../clusters/:id/confirm` / `dismiss`：确认或驳回缺陷候选（`reason` 必填）。
+- **通知**：新增可订阅事件类型 `review.pruning.suggested`、`review.hotspot.concurrency`；单个订阅仍最多选择 5 个事件类型。
+- **当前限制**：仅提供 API，不含 S4 的控制台回放 / Rollback UI；不自动修改任何仓库或平台配置；冲突/高风险命中与并发统计依赖已采集的 PR 生命周期数据；同一自然日内相同规则建议或热点目录事件按事件键去重。
+
 ## 注意
 
 - 题目面向平台的角色行为，不是仓库里的单元测试。

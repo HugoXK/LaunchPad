@@ -307,7 +307,7 @@ export async function runReviewPruningInspection(store: Store, repositoryId: str
   await store.pg.transaction(async () => {
     for (const suggestion of overview.suggestions) {
       const key = `review.pruning:${repositoryId}:${suggestion.rule_id}:${suggestion.suggestion}:${dateBucket}`;
-      await emitScheduleEvent(store, {
+      const inserted = await emitScheduleEvent(store, {
         eventKey: key,
         projectId: repositoryId,
         type: 'review.pruning.suggested',
@@ -328,12 +328,12 @@ export async function runReviewPruningInspection(store: Store, repositoryId: str
         },
         createdAt: nowMs,
       });
-      alertsEmitted++;
+      if (inserted) alertsEmitted++;
     }
     for (const hotspot of overview.hotspots) {
       if (!hotspot.alert) continue;
       const key = `review.hotspot:${repositoryId}:${hotspot.directory}:${dateBucket}`;
-      await emitScheduleEvent(store, {
+      const inserted = await emitScheduleEvent(store, {
         eventKey: key,
         projectId: repositoryId,
         type: 'review.hotspot.concurrency',
@@ -349,7 +349,7 @@ export async function runReviewPruningInspection(store: Store, repositoryId: str
         },
         createdAt: nowMs,
       });
-      alertsEmitted++;
+      if (inserted) alertsEmitted++;
     }
   });
 

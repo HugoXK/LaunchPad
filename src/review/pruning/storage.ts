@@ -132,10 +132,12 @@ export async function emitScheduleEvent(store: Store, input: {
   incident: string;
   payload: Record<string, unknown>;
   createdAt: number;
-}): Promise<void> {
+}): Promise<boolean> {
   await store.pg.sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('schedule_events', 0))`;
-  await store.pg.sql`
+  const rows = await store.pg.sql`
     INSERT INTO schedule_events(event_key, project_id, type, incident, payload, created_at)
     VALUES(${input.eventKey}, ${input.projectId}, ${input.type}, ${input.incident}, ${JSON.stringify(input.payload)}, ${input.createdAt})
-    ON CONFLICT (event_key) DO NOTHING`;
+    ON CONFLICT (event_key) DO NOTHING
+    RETURNING sequence`;
+  return rows.length > 0;
 }
