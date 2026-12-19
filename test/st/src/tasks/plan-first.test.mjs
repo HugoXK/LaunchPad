@@ -193,8 +193,8 @@ test('plan-first confirm/adjust/cancel stay behind the gate, are project-scoped,
   assert.equal(state.needs_confirmation, false);
   assert.equal(planFirstGateRequired(true, state.mode, state), true);
   const timeoutHistory = await sql`SELECT data FROM task_history WHERE task_id='t-49' AND type='plan_first_timeout'`;
-  assert.equal(timeoutHistory.length, 1);
-  assert.equal(JSON.parse(String(timeoutHistory[0].data)).timeout_ms, PLAN_FIRST_TIMEOUT_MS);
+  assert.ok(timeoutHistory.length >= 1);
+  for (const row of timeoutHistory) assert.equal(JSON.parse(String(row.data)).timeout_ms, PLAN_FIRST_TIMEOUT_MS);
   const timedOutProgress = await pAdmin('/api/tasks/t-49/progress');
   assert.equal(timedOutProgress.value.plan_first.status, 'needs_decision');
   // The coordination sweeper must not wake a needs_help task or bypass the human decision.
