@@ -9,6 +9,7 @@ import type {
   ReplayResultDetail,
   ReplayResultStatus,
   ReplayResultSummary,
+  ReplayRiskMetrics,
   ReplayRunStatus,
   ReplayRunSummary,
   ReplaySkipReason,
@@ -20,6 +21,7 @@ import type {
   ReplayUsageTotals,
   ReplayVerdict,
 } from './types.js';
+import { REPLAY_TARGET_VERSIONS } from './types.js';
 
 const optionalText = (value: unknown): string | null => value === null || value === undefined ? null : String(value);
 const optionalNumber = (value: unknown): number | null => value === null || value === undefined ? null : Number(value);
@@ -56,13 +58,15 @@ function parseStoredLayers(value: unknown): EvalScoreLayer[] | null {
 }
 
 export function toReplayRunSummary(row: Row): ReplayRunSummary {
+  const target = String(row.target) as ReplayTarget;
   return {
     id: String(row.id),
     repository_id: String(row.repository_id),
     set_id: String(row.set_id),
     model_id: String(row.model_id),
     model_name: String(row.model_name),
-    target: String(row.target) as ReplayTarget,
+    target,
+    target_version: optionalText(row.target_version) ?? REPLAY_TARGET_VERSIONS[target] ?? 'ai_review.v1',
     split: row.split === null || row.split === undefined ? null : String(row.split) as EvalSplit,
     status: String(row.status) as ReplayRunStatus,
     tasks_total: Number(row.tasks_total ?? 0),
@@ -82,6 +86,7 @@ export function toReplayRunSummary(row: Row): ReplayRunSummary {
 
 /** Result summary: never carries `expected` or the raw `observed` payload. */
 export function toReplayResultSummary(row: Row): ReplayResultSummary {
+  const target = String(row.target) as ReplayTarget;
   return {
     id: String(row.id),
     run_id: String(row.run_id),
@@ -91,11 +96,13 @@ export function toReplayResultSummary(row: Row): ReplayResultSummary {
     task_source: String(row.task_source) as ReplayTaskSource,
     kind: String(row.kind) as ReplayKind,
     split: String(row.split) as EvalSplit,
-    target: String(row.target) as ReplayTarget,
+    target,
+    target_version: optionalText(row.target_version) ?? REPLAY_TARGET_VERSIONS[target] ?? 'ai_review.v1',
     status: String(row.status) as ReplayResultStatus,
     eligible: row.eligible === true || Number(row.eligible) === 1,
     skip_reason: optionalText(row.skip_reason) as ReplaySkipReason | null,
     truncated: row.truncated === true || Number(row.truncated) === 1,
+    out_of_scope: row.out_of_scope === true || Number(row.out_of_scope) === 1,
     verdict: optionalText(row.verdict) as ReplayVerdict | null,
     passed: row.passed === null || row.passed === undefined ? null : Number(row.passed) === 1,
     score: optionalNumber(row.score),
@@ -178,11 +185,13 @@ const emptySplit = (): ReplaySplitMetrics => ({
   false_block_rate: { numerator: 0, denominator: 0, rate: null },
   coverage: {
     total: 0, eligible: 0, succeeded: 0, failed: 0, skipped: 0, evaluated: 0, truncated: 0,
-    stale_pr: 0, ineligible: 0, no_contract: 0, evaluated_rate: null, truncated_rate: null, failure_rate: null,
+    stale_pr: 0, ineligible: 0, no_contract: 0, out_of_scope: 0,
+    evaluated_rate: null, truncated_rate: null, failure_rate: null,
   },
 });
 
-type MetricResult = Pick<ReplayResultSummary, 'split' | 'kind' | 'status' | 'eligible' | 'truncated' | 'skip_reason' | 'verdict'>;
+type MetricResult = Pick<ReplayResultSummary, 'split' | 'kind' | 'status' | 'eligible' | 'truncated' | 'skip_reason' | 'verdict'> &
+  Partial<Pick<ReplayResultSummary, 'out_of_scope'>>;
 
 function accumulate(target: ReplaySplitMetrics, result: MetricResult): void {
   const coverage = target.coverage;
@@ -195,8 +204,9 @@ function accumulate(target: ReplaySplitMetrics, result: MetricResult): void {
   if (result.skip_reason === 'stale_pr') coverage.stale_pr++;
   if (result.skip_reason === 'ineligible') coverage.ineligible++;
   if (result.skip_reason === 'no_contract') coverage.no_contract++;
+  if (result.out_of_scope) coverage.out_of_scope++;
   // Main metrics only count eligible, succeeded tasks whose snapshot was not truncated.
-  if (!result.eligible || result.status !== 'scored' || result.truncated) return;
+  if (!result.eligible || result.out_of_scope || result.status !== 'scored' || result.truncated) return;
   coverage.evaluated++;
   if (result.kind === 'fault') {
     target.recall.denominator++;
@@ -239,6 +249,67 @@ export function buildReplayMetrics(results: MetricResult[]): ReplayMetrics {
   finish(splits.test);
   finish(overall);
   return { primary_split: 'test', train: splits.train, validation: splits.validation, test: splits.test, overall };
+}
+
+export interface ReplayRiskMetricEntry {
+  split: EvalSplit;
+  kind: ReplayKind;
+  status: ReplayResultStatus;
+  eligible: boolean;
+  truncated: boolean;
+  out_of_scope: boolean;
+  /** Ground-truth risk type labels mapped from the task's private expected payload. */
+  scope_tags: string[];
+  /** Risk types the classifier actually reported in its observed output. */
+  output_risk_types: string[];
+}
+
+const emptyRiskBucket = (): Record<string, { recall: { numerator: number; denominator: number }; false_block_rate: { numerator: number; denominator: number } }> => ({});
+
+/**
+ * Per-risk-type classifier metrics: only tasks whose ground truth maps to a risk type enter that
+ * risk type's denominator; tasks without mappable labels stay in the overall fault/safe metrics
+ * but are absent from every per-risk bucket. Same denominator rule: eligible && scored && !truncated.
+ */
+export function buildReplayRiskMetrics(entries: ReplayRiskMetricEntry[]): ReplayRiskMetrics {
+  const splits: Record<EvalSplit, ReturnType<typeof emptyRiskBucket>> = {
+    train: emptyRiskBucket(), validation: emptyRiskBucket(), test: emptyRiskBucket(),
+  };
+  const overall = emptyRiskBucket();
+  const accumulate = (bucket: ReturnType<typeof emptyRiskBucket>, entry: ReplayRiskMetricEntry) => {
+    for (const tag of [...new Set(entry.scope_tags)]) {
+      if (!tag) continue;
+      let metric = bucket[tag];
+      if (!metric) metric = bucket[tag] = { recall: { numerator: 0, denominator: 0 }, false_block_rate: { numerator: 0, denominator: 0 } };
+      const target = entry.kind === 'fault' ? metric.recall : metric.false_block_rate;
+      target.denominator++;
+      if (entry.output_risk_types.includes(tag)) target.numerator++;
+    }
+  };
+  for (const entry of entries) {
+    if (!entry.eligible || entry.out_of_scope || entry.status !== 'scored' || entry.truncated) continue;
+    const split = splits[entry.split];
+    if (split) accumulate(split, entry);
+    accumulate(overall, entry);
+  }
+  const finalize = (bucket: ReturnType<typeof emptyRiskBucket>): Record<string, { recall: { numerator: number; denominator: number; rate: number | null }; false_block_rate: { numerator: number; denominator: number; rate: number | null } }> => {
+    const out: Record<string, { recall: { numerator: number; denominator: number; rate: number | null }; false_block_rate: { numerator: number; denominator: number; rate: number | null } }> = {};
+    for (const key of Object.keys(bucket).sort()) {
+      const metric = bucket[key]!;
+      out[key] = {
+        recall: { ...metric.recall, rate: metric.recall.denominator > 0 ? metric.recall.numerator / metric.recall.denominator : null },
+        false_block_rate: { ...metric.false_block_rate, rate: metric.false_block_rate.denominator > 0 ? metric.false_block_rate.numerator / metric.false_block_rate.denominator : null },
+      };
+    }
+    return out;
+  };
+  return {
+    primary_split: 'test',
+    train: finalize(splits.train),
+    validation: finalize(splits.validation),
+    test: finalize(splits.test),
+    overall: finalize(overall),
+  };
 }
 
 export async function replayRoster(store: Store, setId: string, split: EvalSplit | null): Promise<Row[]> {

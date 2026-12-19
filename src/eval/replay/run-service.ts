@@ -1,5 +1,7 @@
 import { TaskError } from '../../agent/common.js';
 import { openModel, type RuntimeModel } from '../../agent/model.js';
+import { PLATFORM_RISK_TYPE_IDS, PLATFORM_RISK_TYPES } from '../../approval/policy.js';
+import { readApprovalPolicy } from '../../approval/storage.js';
 import { fail, randomId, type Json } from '../../core/security.js';
 import { oldSql } from '../../db/old-sql.js';
 import type { Row, Store } from '../../storage/database.js';
@@ -9,11 +11,17 @@ import { evalHasContract } from '../scoring.js';
 import { getEvalTask } from '../service.js';
 import { parseEvalSplit, type EvalSplit, type EvalTaskDetail } from '../storage.js';
 import { resolveRunModel } from '../run-service.js';
-import { buildReplayReviewPrompt } from './prompt.js';
+import {
+  buildReplayReviewPrompt,
+  buildReplayRiskClassifierPrompt,
+  buildReplaySecurityScanPrompt,
+  type ReplayRiskTypeOption,
+} from './prompt.js';
 import { replayRedactor } from './redact.js';
 import { resolveReplaySnapshot, replayTargetFromContext } from './snapshot.js';
 import {
   buildReplayMetrics,
+  buildReplayRiskMetrics,
   replayRoster,
   replayRosterCount,
   summarizeReplayUsage,
@@ -21,15 +29,27 @@ import {
   toReplayResultSummary,
   toReplayRunSummary,
   toReplayUsageSummary,
+  type ReplayRiskMetricEntry,
 } from './storage.js';
 import {
-  replayObserved,
+  deterministicSecurityScan,
+  deterministicSecurityScanText,
+  replayObservedForTarget,
   replayTaskKind,
-  scoreReplayTask,
+  replayVerdictForTarget,
+  riskTypesForExpected,
+  scoreReplayTargetOutput,
+  securityClassesForExpected,
   validateReplayOutput,
+  validateRiskClassifierOutput,
+  validateSecurityScanOutput,
+  type ReplayTargetOutput,
 } from './targets.js';
 import {
   REPLAY_TARGETS,
+  REPLAY_TARGET_VERSIONS,
+  type ReplayKind,
+  type ReplayResultStatus,
   type ReplayResultSummary,
   type ReplayRunSummary,
   type ReplaySnapshotLimits,
@@ -38,6 +58,40 @@ import {
 } from './types.js';
 
 const nowIso = () => new Date().toISOString();
+
+function riskTypeOptions(policy: { risk_types: Array<{ id: string; name: string; description: string }> }): ReplayRiskTypeOption[] {
+  const options: ReplayRiskTypeOption[] = [];
+  const seen = new Set<string>();
+  for (const id of PLATFORM_RISK_TYPE_IDS) {
+    const type = PLATFORM_RISK_TYPES[id];
+    if (!type || seen.has(id)) continue;
+    seen.add(id);
+    options.push({ id, name: type.name, description: type.description });
+  }
+  for (const type of policy.risk_types) {
+    if (seen.has(type.id)) continue;
+    seen.add(type.id);
+    options.push({ id: type.id, name: type.name, description: type.description });
+  }
+  return options;
+}
+
+function parseJsonValue(raw: unknown): unknown {
+  if (typeof raw !== 'string' || !raw.trim()) return raw;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function parseJsonStringArray(raw: unknown): string[] {
+  const value = parseJsonValue(raw);
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+function parseObservedRiskTypes(raw: unknown): string[] {
+  const value = parseJsonValue(raw);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  const types = (value as Record<string, unknown>).risk_types;
+  return Array.isArray(types) ? types.filter((item): item is string => typeof item === 'string') : [];
+}
 
 /** Abort handles of replay runs currently executing in this process. */
 const activeControllers = new Map<string, AbortController>();
@@ -83,13 +137,15 @@ export async function createReplayRun(
   const repositoryId = String(set.repository_id);
   const target = parseReplayTarget(input.target);
   const split = input.split === undefined || input.split === null ? null : parseEvalSplit(input.split);
-  const model = await resolveRunModel(store, repositoryId, input.model_id);
+  const model = target === 'security_scan_deterministic'
+    ? { model_id: 'deterministic', model_name: 'security-scan-deterministic' }
+    : await resolveRunModel(store, repositoryId, input.model_id);
   if (await replayRosterCount(store, String(set.id), split) < 1) fail(400, 'eval_replay_no_tasks', 'set_id');
   const id = randomId();
   await store.pg.transaction(async () => {
     await store.pg.sql`INSERT INTO eval_replay_runs
-      (id,repository_id,set_id,model_id,model_name,target,split,status,tasks_total,created_at,created_by)
-      VALUES (${id},${repositoryId},${String(set.id)},${model.model_id},${model.model_name},${target},${split},'pending',0,${nowIso()},${actor})`;
+      (id,repository_id,set_id,model_id,model_name,target,target_version,split,status,tasks_total,created_at,created_by)
+      VALUES (${id},${repositoryId},${String(set.id)},${model.model_id},${model.model_name},${target},${REPLAY_TARGET_VERSIONS[target]},${split},'pending',0,${nowIso()},${actor})`;
     store.audit(actor, 'eval.replay_run_created', id, repositoryId);
   });
   return getReplayRun(store, id);
@@ -166,6 +222,8 @@ interface ResultInsert {
   eligible: boolean;
   skipReason: 'stale_pr' | 'ineligible' | 'no_contract' | null;
   truncated: boolean;
+  outOfScope?: boolean;
+  scopeTags?: string[];
   verdict: 'must_fix' | 'clean' | null;
   passed: boolean | null;
   score: number | null;
@@ -178,10 +236,11 @@ interface ResultInsert {
 
 async function insertResult(store: Store, row: ResultInsert): Promise<void> {
   await store.pg.sql`INSERT INTO eval_replay_results
-    (id,run_id,task_id,snapshot_id,task_source,kind,split,target,status,eligible,skip_reason,truncated,
-     snapshot_fingerprint,verdict,passed,score,layers,observed,error,started_at,finished_at)
+    (id,run_id,task_id,snapshot_id,task_source,kind,split,target,target_version,status,eligible,skip_reason,truncated,
+     out_of_scope,scope_tags,snapshot_fingerprint,verdict,passed,score,layers,observed,error,started_at,finished_at)
     VALUES (${randomId()},${row.runId},${row.taskId},${row.snapshotId},${row.taskSource},${row.kind},${row.split},${row.target},
-      ${row.status},${row.eligible},${row.skipReason},${row.truncated},${row.snapshotFingerprint},${row.verdict},
+      ${REPLAY_TARGET_VERSIONS[row.target]},${row.status},${row.eligible},${row.skipReason},${row.truncated},
+      ${row.outOfScope === true},${JSON.stringify(row.scopeTags ?? [])}::jsonb,${row.snapshotFingerprint},${row.verdict},
       ${row.passed === null ? null : row.passed ? 1 : 0},${row.score},
       ${row.layers === null ? null : JSON.stringify(row.layers)},${row.observed === null ? null : JSON.stringify(row.observed)},
       ${row.error},${row.startedAt},${row.finishedAt})`;
@@ -191,7 +250,7 @@ async function executeReplayTask(
   store: Store,
   run: Row,
   task: EvalTaskDetail,
-  model: RuntimeModel,
+  model: RuntimeModel | null,
   signal: AbortSignal,
   context: ReplayContext,
 ): Promise<void> {
@@ -248,41 +307,102 @@ async function executeReplayTask(
   }
 
   const snapshot = snapshotResult.snapshot;
-  const redactor = replayRedactor(store, task.repository_id);
-  const prompt = buildReplayReviewPrompt({ title: task.title, context: task.context }, snapshot, redactor);
-  const outcome = await evalModelCompletion(model, prompt, signal);
-  await insertUsage(store, runId, task.id, model, outcome);
   const snapshotFields = { snapshotId: snapshot.id, snapshotFingerprint: snapshot.fingerprint };
 
-  if (outcome.ok) {
-    const validation = validateReplayOutput(outcome.text);
-    if (!validation.ok) {
-      await finish({
-        ...snapshotFields, status: 'failed', eligible: true, skipReason: null, truncated: snapshot.truncated,
-        verdict: null, passed: null, score: null, layers: null, observed: { output: outcome.text }, error: validation.error,
-      });
-      return;
-    }
-    const scored = scoreReplayTask(task.expected, outcome.text, validation.value);
+  let riskOptions: ReplayRiskTypeOption[] | null = null;
+  if (target === 'risk_classifier') {
+    const stored = await readApprovalPolicy(store, task.repository_id);
+    riskOptions = riskTypeOptions(stored.policy);
+  }
+  const scopeTags = target === 'risk_classifier'
+    ? riskTypesForExpected(task.expected, (riskOptions ?? []).map(option => option.id))
+    : [];
+  const securityOutOfScope = (target === 'security_scan_ai' || target === 'security_scan_deterministic')
+    && kind === 'fault' && securityClassesForExpected(task.expected).length === 0;
+
+  if (target === 'security_scan_deterministic') {
+    const output = deterministicSecurityScan(snapshot);
+    const rawText = deterministicSecurityScanText(output);
+    const scored = scoreReplayTargetOutput(task.expected, target, rawText, output);
     if (!scored) {
       await finish({
-        ...snapshotFields, status: 'failed', eligible: true, skipReason: null, truncated: snapshot.truncated,
-        verdict: validation.value.verdict, passed: null, score: null, layers: null,
-        observed: replayObserved(outcome.text, validation.value), error: 'replay_contract_drift',
+        ...snapshotFields, status: 'failed', eligible: !securityOutOfScope, skipReason: null, truncated: snapshot.truncated,
+        outOfScope: securityOutOfScope, scopeTags, verdict: replayVerdictForTarget(target, output),
+        passed: null, score: null, layers: null,
+        observed: replayObservedForTarget(target, rawText, output), error: 'replay_contract_drift',
       });
       return;
     }
     await finish({
-      ...snapshotFields, status: 'scored', eligible: true, skipReason: null, truncated: snapshot.truncated,
-      verdict: validation.value.verdict, passed: scored.score.passed, score: scored.score.score,
+      ...snapshotFields, status: 'scored', eligible: !securityOutOfScope, skipReason: null, truncated: snapshot.truncated,
+      outOfScope: securityOutOfScope, scopeTags, verdict: replayVerdictForTarget(target, output),
+      passed: scored.score.passed, score: scored.score.score, layers: scored.score.layers,
+      observed: scored.observed, error: null,
+    });
+    return;
+  }
+
+  if (!model) {
+    await finish({
+      ...snapshotFields, status: 'failed', eligible: !securityOutOfScope, skipReason: null, truncated: snapshot.truncated,
+      outOfScope: securityOutOfScope, scopeTags, verdict: null, passed: null, score: null, layers: null, observed: null,
+      error: 'model_configuration_invalid',
+    });
+    return;
+  }
+
+  const redactor = replayRedactor(store, task.repository_id);
+  const promptTask = { title: task.title, context: task.context };
+  const prompt = target === 'ai_review'
+    ? buildReplayReviewPrompt(promptTask, snapshot, redactor)
+    : target === 'security_scan_ai'
+      ? buildReplaySecurityScanPrompt(promptTask, snapshot, redactor)
+      : buildReplayRiskClassifierPrompt(promptTask, snapshot, redactor, riskOptions ?? []);
+  const outcome = await evalModelCompletion(model, prompt, signal);
+  await insertUsage(store, runId, task.id, model, outcome);
+
+  if (outcome.ok) {
+    let value: ReplayTargetOutput | null = null;
+    let validationError: string | null = null;
+    if (target === 'ai_review') {
+      const validation = validateReplayOutput(outcome.text);
+      if (validation.ok) value = validation.value; else validationError = validation.error;
+    } else if (target === 'security_scan_ai') {
+      const validation = validateSecurityScanOutput(outcome.text);
+      if (validation.ok) value = validation.value; else validationError = validation.error;
+    } else {
+      const validation = validateRiskClassifierOutput(outcome.text, (riskOptions ?? []).map(option => option.id));
+      if (validation.ok) value = validation.value; else validationError = validation.error;
+    }
+    if (!value) {
+      await finish({
+        ...snapshotFields, status: 'failed', eligible: !securityOutOfScope, skipReason: null, truncated: snapshot.truncated,
+        outOfScope: securityOutOfScope, scopeTags, verdict: null, passed: null, score: null, layers: null,
+        observed: { output: outcome.text }, error: validationError ?? 'replay_output_invalid_contract',
+      });
+      return;
+    }
+    const verdict = replayVerdictForTarget(target, value);
+    const scored = scoreReplayTargetOutput(task.expected, target, outcome.text, value);
+    if (!scored) {
+      await finish({
+        ...snapshotFields, status: 'failed', eligible: !securityOutOfScope, skipReason: null, truncated: snapshot.truncated,
+        outOfScope: securityOutOfScope, scopeTags, verdict, passed: null, score: null, layers: null,
+        observed: replayObservedForTarget(target, outcome.text, value), error: 'replay_contract_drift',
+      });
+      return;
+    }
+    await finish({
+      ...snapshotFields, status: 'scored', eligible: !securityOutOfScope, skipReason: null, truncated: snapshot.truncated,
+      outOfScope: securityOutOfScope, scopeTags, verdict, passed: scored.score.passed, score: scored.score.score,
       layers: scored.score.layers, observed: scored.observed, error: null,
     });
     return;
   }
   if (outcome.state === 'cancelled') return; // the run was cancelled mid-task: usage stays, no result row
   await finish({
-    ...snapshotFields, status: 'failed', eligible: true, skipReason: null, truncated: snapshot.truncated,
-    verdict: null, passed: null, score: null, layers: null, observed: null, error: outcome.error,
+    ...snapshotFields, status: 'failed', eligible: !securityOutOfScope, skipReason: null, truncated: snapshot.truncated,
+    outOfScope: securityOutOfScope, scopeTags, verdict: null, passed: null, score: null, layers: null, observed: null, error: outcome.error,
   });
 }
 
@@ -339,13 +459,17 @@ export async function startReplayRun(
   const repositoryId = String(run.repository_id);
   const split = (run.split === null || run.split === undefined ? null : String(run.split)) as EvalSplit | null;
 
-  const [found] = await store.pg.sql`SELECT * FROM models WHERE id=${String(run.model_id)}`;
-  const modelRow = found ? oldRow(found) as Row : undefined;
-  if (!modelRow) {
-    await markReplayRunFailed(store, id, 'eval_model_unavailable: model_not_found');
-    fail(409, 'eval_model_unavailable', 'model_id');
+  const target = String(run.target) as ReplayTarget;
+  let model: RuntimeModel | null = null;
+  if (target !== 'security_scan_deterministic') {
+    const [found] = await store.pg.sql`SELECT * FROM models WHERE id=${String(run.model_id)}`;
+    const modelRow = found ? oldRow(found) as Row : undefined;
+    if (!modelRow) {
+      await markReplayRunFailed(store, id, 'eval_model_unavailable: model_not_found');
+      fail(409, 'eval_model_unavailable', 'model_id');
+    }
+    model = await openReplayModel(store, id, modelRow!);
   }
-  const model = await openReplayModel(store, id, modelRow!);
 
   const roster = await replayRoster(store, String(run.set_id), split);
   const transitioned = await store.pg.transaction(async () => {
@@ -404,15 +528,29 @@ export async function getReplayResult(store: Store, id: string): Promise<ReturnT
 export async function getReplayReport(store: Store, id: string): Promise<Json> {
   const run = await getReplayRun(store, id);
   const resultRows = await store.pg.sql`SELECT * FROM eval_replay_results WHERE run_id=${id} ORDER BY started_at, id`;
-  const results: ReplayResultSummary[] = (resultRows as Row[]).map(toReplayResultSummary);
+  const rows = resultRows as Row[];
+  const results: ReplayResultSummary[] = rows.map(toReplayResultSummary);
   const usageRows = await store.pg.sql`SELECT * FROM eval_replay_usage WHERE run_id=${id} ORDER BY requested_at, id`;
   const usage = (usageRows as Row[]).map(toReplayUsageSummary);
   const metrics = buildReplayMetrics(results);
+  const riskEntries: ReplayRiskMetricEntry[] = rows.map(row => ({
+    split: String(row.split) as ReplayResultSummary['split'],
+    kind: String(row.kind) as ReplayKind,
+    status: String(row.status) as ReplayResultStatus,
+    eligible: row.eligible === true || Number(row.eligible) === 1,
+    truncated: row.truncated === true || Number(row.truncated) === 1,
+    out_of_scope: row.out_of_scope === true || Number(row.out_of_scope) === 1,
+    scope_tags: parseJsonStringArray(row.scope_tags),
+    output_risk_types: parseObservedRiskTypes(row.observed),
+  }));
+  const riskMetrics = run.target === 'risk_classifier' ? buildReplayRiskMetrics(riskEntries) : null;
   return {
     run,
     target: run.target,
+    target_version: run.target_version,
     primary_split: metrics.primary_split,
     metrics,
+    risk_metrics: riskMetrics,
     results,
     usage: summarizeReplayUsage(usage),
     usage_rows: usage,
