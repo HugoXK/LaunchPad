@@ -273,7 +273,9 @@ test('a later attempt gets the candidate of an earlier one as references, not th
   assert.ok(!raw.includes('command output')&&!raw.includes('artifact body'),'bodies stay out of the prompt');
   // The bound is about the earlier attempt's bodies (~490 KB if leaked); the built-in rule sections (in the system
   // prompt) and the unified Manager's coordination + repository tool schemas account for most of the rest (#1026, #1413).
-  assert.ok(raw.length<150000,'the prompt does not grow with the earlier attempt: '+raw.length);
+  // Raised from 150000 for the optional finding `rule_id` telemetry contract in docs/prompts/pr-review.md (#48); the
+  // earlier attempt's bodies still stay out.
+  assert.ok(raw.length<151000,'the prompt does not grow with the earlier attempt: '+raw.length);
 });
 
 test('active Issue development blocks another task, and a review someone asked for on the bot PR offers one revision at a time',async t=>{
