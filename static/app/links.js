@@ -42,14 +42,17 @@ const technicalTermOriginals = [
   ['权限上限', '能力上限', 'Permission limits'],
 ];
 function technicalDetails(extra) {
+  const english = typeof currentLocale === 'function' && currentLocale() === 'en';
   const details = element('details', '', 'technical-details');
   details.dataset.testid = 'technical-details';
-  const summary = element('summary', '技术详情（Technical details）');
-  details.append(summary);
+  details.append(element('summary', english ? 'Technical details' : '技术详情（Technical details）'));
   const list = element('ul', '');
-  for (const [plain, original, english] of technicalTermOriginals) {
-    list.append(element('li', `${plain}（${english}）· 原术语「${original}」`));
-  }
+  const englishOriginals = ['installation archive', 'lease', 'slot', 'receipt', 'capability ceiling'];
+  technicalTermOriginals.forEach(([plain, original, term], index) => {
+    list.append(element('li', english
+      ? `${term} — original term: ${englishOriginals[index]}`
+      : `${plain}（${term}）· 原术语「${original}」`));
+  });
   details.append(list);
   if (extra) details.append(element('p', extra, 'muted'));
   return details;
