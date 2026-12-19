@@ -72,7 +72,7 @@ function rsiConsolePage({ replayOn = false, role = 'super_admin', onApi = null }
     const custom = onApi?.(method, path, body);
     if (custom) return custom;
     if (method === 'GET' && path.startsWith('/api/eval/sets?')) return [200, { sets: [{ id: 'set-1', name: '冒烟题集', description: '', task_counts: { train: 0, validation: 1, test: 0 }, created_at: '2026-12-10T00:00:00Z' }], total: 1, next_offset: null }];
-    if (method === 'GET' && path === '/api/repositories/101/skills?limit=100') return [200, { skills: sampleSkills, total: 1, next_offset: null }];
+    if (method === 'GET' && path === '/api/repositories/101/skills?limit=100&origin=console') return [200, { skills: sampleSkills, total: 1, next_offset: null }];
     if (method === 'GET' && path.includes('/candidates?')) {
       const promotedOnly = path.includes('status=promoted');
       return [200, { skill_id: skillId, candidates: promotedOnly ? sampleCandidates.filter(c => c.status === 'promoted') : sampleCandidates, total: 2, next_offset: null }];

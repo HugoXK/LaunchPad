@@ -78,7 +78,7 @@ function rsiSkillSelect(repositoryId, name, testid, onChange) {
   select.dataset.testid = testid;
   select.append(rsiOption('', '正在读取技能…'));
   select.addEventListener('change', () => onChange(select.value, null));
-  void api(`/api/repositories/${encodeURIComponent(repositoryId)}/skills?limit=100`).then(data => {
+  void api(`/api/repositories/${encodeURIComponent(repositoryId)}/skills?limit=100&origin=console`).then(data => {
     const skills = (data?.skills || []).map(skill => ({
       id: String(skill.id), slug: String(skill.slug ?? ''), name: String(skill.name ?? skill.slug ?? skill.id),
       origin: String(skill.origin ?? ''), latest_version: Number(skill.latest_version ?? 0),
@@ -597,7 +597,7 @@ function rsiPairwiseView(repositoryId) {
   skillSelect.addEventListener('change', () => { skillId = skillSelect.value; candidateId = ''; rsiCandidateSelect(repositoryId, candidateSelect, skillId, { onChange: (id) => { candidateId = id; void loadEvaluations(); } }); });
   candidateSelect.addEventListener('change', () => { candidateId = candidateSelect.value; void loadEvaluations(); });
   rsiCandidateSelect(repositoryId, candidateSelect, '', { onChange: (id) => { candidateId = id; } });
-  void api(`/api/repositories/${encodeURIComponent(repositoryId)}/skills?limit=100`).then(data => {
+  void api(`/api/repositories/${encodeURIComponent(repositoryId)}/skills?limit=100&origin=console`).then(data => {
     if (!live()) return;
     const skills = (data?.skills || []).map(s => ({ id: String(s.id), slug: String(s.slug ?? ''), name: String(s.name ?? s.slug ?? s.id), latest_version: Number(s.latest_version ?? 0) }));
     skillSelect.replaceChildren();
@@ -750,7 +750,7 @@ function rsiGateView(repositoryId) {
   });
   candidateSelect.addEventListener('change', () => { candidateId = candidateSelect.value; void loadEvals(); });
   rsiCandidateSelect(repositoryId, candidateSelect, '', { onChange: (id) => { candidateId = id; } });
-  void api(`/api/repositories/${encodeURIComponent(repositoryId)}/skills?limit=100`).then(data => {
+  void api(`/api/repositories/${encodeURIComponent(repositoryId)}/skills?limit=100&origin=console`).then(data => {
     if (!live()) return;
     const skills = (data?.skills || []).map(s => ({ id: String(s.id), slug: String(s.slug ?? ''), name: String(s.name ?? s.slug ?? s.id), latest_version: Number(s.latest_version ?? 0) }));
     skillSelect.replaceChildren();
@@ -893,7 +893,7 @@ function rsiRollbackView(repositoryId) {
   candidateSelect.addEventListener('change', () => { candidateId = candidateSelect.value; void loadCandidate(); });
   rsiCandidateSelect(repositoryId, candidateSelect, '', { status: 'promoted', onChange: () => {} });
   renderTarget();
-  void api(`/api/repositories/${encodeURIComponent(repositoryId)}/skills?limit=100`).then(data => {
+  void api(`/api/repositories/${encodeURIComponent(repositoryId)}/skills?limit=100&origin=console`).then(data => {
     if (!live()) return;
     const skills = (data?.skills || []).map(s => ({ id: String(s.id), slug: String(s.slug ?? ''), name: String(s.name ?? s.slug ?? s.id), latest_version: Number(s.latest_version ?? 0) }));
     skillSelect.replaceChildren();

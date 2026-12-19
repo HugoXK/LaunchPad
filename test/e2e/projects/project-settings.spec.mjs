@@ -5,6 +5,8 @@ import { consoleSave } from '../helpers/console-save.mjs';
 import { TaskEngine } from '../../../dist/agent/engine.js';
 import { seed, seed as seedTable } from '../../fixtures/store.mjs';
 import { copyGet } from '../../fixtures/identity-copies.mjs';
+import { createConsoleSkill } from '../../../dist/roles/skill-library.js';
+import { createSkillCandidate, recordSkillCandidateEvent, recordSkillCandidateTransition } from '../../../dist/roles/skill-candidates.js';
 
 async function login(page, f, path, username = 'administrator', password = f.password) {
   await page.goto(f.h.admin + path);
@@ -379,6 +381,70 @@ test.describe('eval-task-bank-ui', () => {
       await expect(page.getByTestId('admin-eval-tasks')).toContainText('题目已退役。');
       await expect(page.getByTestId('admin-eval-tasks')).toContainText('已退役');
       expect(copyGet(f.h.store, "SELECT COUNT(*) AS n FROM eval_tasks WHERE status='retired'").n).toBe(1);
+      expect(errors).toEqual([]);
+    } finally { await f.close(); }
+  });
+
+  test('RSI console sub-tabs: replay visibility, project opt-in, read-only history and rollback confirmation', async ({ page }) => {
+    const f = await identityFixture(), errors = []; page.on('pageerror', err => errors.push(err.message));
+    try {
+      await f.h.store.settings.set('eval.task_bank_ui', true, 'admin');
+      await f.h.store.settings.set('eval.skill_candidates_ui', true, 'admin');
+      await f.h.store.settings.set('eval.skill_promotion', true, 'admin');
+      const created = await createConsoleSkill(f.h.store, '101', { slug: 'deploy-ops', files: [{ path: 'SKILL.md', content: '---\nname: deploy-ops\ndescription: Deploy runbook.\n---\n\n# Body\n' }] }, 'seeder');
+      const candidate = await createSkillCandidate(f.h.store, '101', created.skill.id, { files: [{ path: '.agents/skills/deploy-ops/SKILL.md', content: '---\nname: deploy-ops\ndescription: Proposed runbook update.\n---\n\n# Body\n' }] }, 'seeder');
+      await f.h.store.pg.sql`UPDATE skill_candidates SET status='promoted' WHERE id=${candidate.id}`;
+      await recordSkillCandidateTransition(f.h.store, candidate.id, 'promoted', 'evaluating', 'promoted', { version: 2, previous_version: 1, eval_id: 'eval-rsi-1', gate: { verdict: 'promote' } }, 'admin-1');
+      await recordSkillCandidateEvent(f.h.store, candidate.id, 'rolled_back', 'promoted', {
+        target: { skill_id: created.skill.id, candidate_id: candidate.id, base_version: 1 },
+        from_version: 2, to_version: 1, reason: '回归问题', eval_id: 'eval-rsi-1', decision: { verdict: 'promote' },
+        actor: 'admin-1', rolled_back_at: '2026-12-19T09:00:00.000Z',
+      }, 'admin-1');
+      f.h.store.audit('admin-1', 'skill_candidate.promoted', candidate.id, '101');
+      f.h.store.audit('admin-1', 'skill_candidate.rolled_back', candidate.id, '101');
+      await f.h.store.auditWritten();
+
+      await login(page, f, '/#/projects/101/roles?tab=eval');
+      await expect(page.getByTestId('admin-eval-bank')).toBeVisible();
+      const nav = page.getByTestId('admin-eval-subtabs');
+      await expect(nav.getByRole('button')).toHaveText(['题库', '配对对比', '晋升门禁', '回滚']);
+      await page.getByTestId('admin-eval-subtab-rollback').click();
+      const optIn = page.getByTestId('rsi-console-optin');
+      await expect(optIn).toContainText('已关闭（默认关闭）');
+      await page.getByTestId('rsi-console-optin-toggle').click();
+      await expect(optIn).toContainText('已开启');
+      expect((await f.h.store.pg.sql`SELECT value FROM settings WHERE key='rsi_console.opt_in:101'`)[0]?.value?.enabled).toBe(true);
+      const history = page.getByTestId('rsi-console-history');
+      await expect(history).toContainText('回归问题');
+      await expect(history).toContainText('v2 → v1');
+      await expect(history).toContainText('eval-rsi-1');
+      await expect(history.getByTestId('rsi-console-audit')).toContainText('开启 RSI 控制台试点');
+
+      const target = page.getByTestId('rsi-rollback-target');
+      await expect(target).toContainText('v2 → v1');
+      await page.getByTestId('rsi-rollback-reason').fill('线上回归，回滚恢复');
+      await page.getByTestId('rsi-rollback-open').click();
+      const dialog = page.getByTestId('rsi-rollback-dialog');
+      await expect(dialog).toContainText('deploy-ops');
+      await expect(dialog).toContainText('v2 → v1');
+      await expect(dialog).toContainText('线上回归，回滚恢复');
+      await expect(dialog).toContainText('eval-rsi-1');
+      await dialog.getByRole('button', { name: '取消', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await expect(history).toContainText('回归问题');
+
+      await page.goto(f.h.admin + '/#/projects/101/activity');
+      await expect(page.getByTestId('rsi-console-history')).toContainText('回归问题');
+      await expect(page.getByTestId('rsi-console-history').getByTestId('rsi-console-audit')).toContainText('开启 RSI 控制台试点');
+
+      await f.h.store.settings.set('eval.pr_replay', true, 'admin');
+      await page.goto(f.h.admin + '/#/projects/101/roles?tab=eval');
+      await page.reload();
+      await expect(page.getByTestId('admin-eval-subtabs').getByRole('button')).toHaveText(['题库', '回放运行', '配对对比', '晋升门禁', '回滚']);
+      await page.getByTestId('admin-eval-subtab-replay').click();
+      await expect(page.getByTestId('rsi-replay')).toBeVisible();
+      await expect(page.getByTestId('rsi-replay-set')).toBeVisible();
+      await expect(page.getByTestId('rsi-replay-create')).toBeVisible();
       expect(errors).toEqual([]);
     } finally { await f.close(); }
   });
