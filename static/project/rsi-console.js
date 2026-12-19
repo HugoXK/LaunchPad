@@ -1,8 +1,8 @@
 // RSI console loop (#48 S4): the four approved sub-tabs inside the existing evaluation console
 // (回放运行 / 配对对比 / 晋升门禁 / 回滚), the per-project pilot opt-in card and the read-only
-// history card shared with the project activity page. Everything renders through element() /
-// textContent — no innerHTML and no inline event attributes — and calls only the existing
-// super-admin eval / replay / skill-candidate APIs plus the project rsi-console read/opt-in pair.
+// history card shared with the project activity page. Everything is built with DOM nodes and
+// textContent only — no raw HTML injection and no inline event attributes — and calls only the
+// existing super-admin eval / replay / skill-candidate APIs plus the project rsi-console pair.
 // Replay runs exist only while `eval.pr_replay` is on (checked both here and server-side).
 
 const RSI_REPLAY_TARGETS = [
@@ -306,8 +306,10 @@ function rsiReplayView(repositoryId) {
   setSelect.append(rsiOption('', '正在读取题集…'));
   const targetSelect = element('select', ''); targetSelect.name = 'rsi-replay-target'; targetSelect.dataset.testid = 'rsi-replay-target';
   for (const [value, label] of RSI_REPLAY_TARGETS) targetSelect.append(rsiOption(value, label));
+  targetSelect.value = 'ai_review';
   const splitSelect = element('select', ''); splitSelect.name = 'rsi-replay-split'; splitSelect.dataset.testid = 'rsi-replay-split';
   for (const [value, label] of [['', '不限制（全部切分）'], ['train', 'train'], ['validation', 'validation'], ['test', 'test']]) splitSelect.append(rsiOption(value, label));
+  splitSelect.value = '';
   const modelInput = input('rsi-replay-model', '');
   modelInput.placeholder = '可选：模型 ID（确定性目标不需要）'; modelInput.dataset.testid = 'rsi-replay-model';
   const createBtn = button('创建回放运行', () => void createRun(), 'btn-primary');
@@ -329,6 +331,7 @@ function rsiReplayView(repositoryId) {
     setSelect.replaceChildren();
     if (!sets.length) { setSelect.append(rsiOption('', '这个项目还没有评测题集')); return; }
     for (const set of sets) setSelect.append(rsiOption(String(set.id), `${set.name}（${set.id}）`));
+    setSelect.value = String(sets[0].id);
   }).catch(err => {
     if (!live()) return;
     setSelect.replaceChildren(rsiOption('', '题集读取失败：' + rsiErrorText(err)));
@@ -463,6 +466,7 @@ function rsiPairwiseView(repositoryId) {
   modelInput.placeholder = '可选：模型 ID（留空用项目默认模型）'; modelInput.dataset.testid = 'rsi-pairwise-model';
   const splitSelect = element('select', ''); splitSelect.name = 'rsi-pairwise-split'; splitSelect.dataset.testid = 'rsi-pairwise-split';
   for (const [value, label] of [['', '默认（按题集切分）'], ['train', 'train'], ['validation', 'validation'], ['test', 'test']]) splitSelect.append(rsiOption(value, label));
+  splitSelect.value = '';
   const evaluateBtn = button('发起配对评估', () => void startEval(), 'btn-primary');
   evaluateBtn.dataset.testid = 'rsi-pairwise-evaluate';
   const feedback = rsiStatus('', 'muted'); feedback.hidden = true;
@@ -612,6 +616,7 @@ function rsiPairwiseView(repositoryId) {
     setSelect.replaceChildren();
     if (!sets.length) { setSelect.append(rsiOption('', '这个项目还没有评测题集')); return; }
     for (const set of sets) setSelect.append(rsiOption(String(set.id), `${set.name}（${set.id}）`));
+    setSelect.value = String(sets[0].id);
   }).catch(err => {
     if (!live()) return;
     setSelect.replaceChildren(rsiOption('', '题集读取失败：' + rsiErrorText(err)));
