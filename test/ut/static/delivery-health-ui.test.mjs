@@ -508,6 +508,12 @@ test('delivery observability UI renders metric trend switcher, four-stage funnel
   trend = findByTestId(section, 'delivery-observability-trend');
   assert.equal(trend.dataset.metric, 'conflict');
   assert.match(trend.getAttribute('aria-label'), /冲突率/);
+  findByTestId(section, 'delivery-trend-metric-revert').click();
+  await settle();
+  trend = findByTestId(section, 'delivery-observability-trend');
+  assert.equal(trend.dataset.metric, 'revert');
+  assert.match(trend.getAttribute('aria-label'), /回退率（全部 PR）/);
+  assert.match(textOf(findByTestId(section, 'delivery-observability-panel')), /全部合入 PR/);
   assert.ok(calls.every(call => call.startsWith('GET /api/') === false), 'switching metrics stays client-side');
 });
 
@@ -521,6 +527,8 @@ test('delivery observability Before/After comparison validates dates, fetches th
       { id: 'pr_merged', label: 'PR 合入数', category: 'funnel', unit: 'count', base: 2, compare: 4, absolute_delta: 2, relative_delta_pct: 100, base_samples: null, compare_samples: null },
       { id: 'ttfr', label: '首次有效反馈等待（TTFR）', category: 'dwell', unit: 'hours', base: 4.5, compare: 1.5, absolute_delta: -3, relative_delta_pct: -66.7, base_samples: 4, compare_samples: 5 },
       { id: 'bare_merge_rate', label: '零审阅裸合率', category: 'review', unit: 'pct', base: 20, compare: 10, absolute_delta: -10, relative_delta_pct: -50, base_samples: 4, compare_samples: 5 },
+      { id: 'revert_rate', label: '回退率（Revert）', category: 'quality', unit: 'per_1k', base: 166.7, compare: 100, absolute_delta: -66.7, relative_delta_pct: -40, base_samples: 6, compare_samples: 5 },
+      { id: 'open_conflict_rate', label: '开放 PR 冲突率', category: 'conflict', unit: 'pct', base: 25, compare: 25, absolute_delta: 0, relative_delta_pct: 0, base_samples: 4, compare_samples: 4 },
     ],
   };
   const page = loadConsole(['static/app.js', 'static/views.js', 'static/overview.js'], (method, path) => {
@@ -533,6 +541,11 @@ test('delivery observability Before/After comparison validates dates, fetches th
   const section = ctrl.section;
   let form = findByTestId(section, 'delivery-compare-form');
   assert.ok(form);
+  // Default ranges are two adjacent, equal-length 7-day inclusive windows ending on the snapshot day.
+  assert.equal(form.querySelector('[data-testid=delivery-compare-base_from]').value, '2026-11-29');
+  assert.equal(form.querySelector('[data-testid=delivery-compare-base_to]').value, '2026-12-05');
+  assert.equal(form.querySelector('[data-testid=delivery-compare-compare_from]').value, '2026-12-06');
+  assert.equal(form.querySelector('[data-testid=delivery-compare-compare_to]').value, '2026-12-12');
 
   // Invalid range stays client-side with an explicit error.
   form.querySelector('[data-testid=delivery-compare-base_from]').value = '2026-11-10';
@@ -558,13 +571,23 @@ test('delivery observability Before/After comparison validates dates, fetches th
   assert.equal(query.get('compare_from'), '2026-11-08T00:00:00.000Z');
   assert.equal(query.get('compare_to'), '2026-11-14T23:59:59.999Z');
 
+  // Submitted dates are echoed back into the form after the comparison completes.
+  form = findByTestId(section, 'delivery-compare-form');
+  assert.equal(form.querySelector('[data-testid=delivery-compare-base_from]').value, '2026-11-01');
+  assert.equal(form.querySelector('[data-testid=delivery-compare-base_to]').value, '2026-11-07');
+  assert.equal(form.querySelector('[data-testid=delivery-compare-compare_from]').value, '2026-11-08');
+  assert.equal(form.querySelector('[data-testid=delivery-compare-compare_to]').value, '2026-11-14');
+
   const table = findByTestId(section, 'delivery-compare-table');
   assert.ok(table);
   const tableText = textOf(table);
-  for (const label of ['PR 合入数', '首次有效反馈等待（TTFR）', '零审阅裸合率', '+2.0', '+100.0%', '-3.0h', '-66.7%', '-50.0%']) {
+  for (const label of ['PR 合入数', '首次有效反馈等待（TTFR）', '零审阅裸合率', '+2.0', '+100.0%', '-3.0h', '-66.7%', '-50.0%', '回退率（仅人类 PR）', '开放 PR 冲突率（当前快照）', '当前快照不可比']) {
     assert.ok(tableText.includes(label), `compare table shows ${label}`);
   }
-  assert.ok(textOf(findByTestId(section, 'delivery-compare-panel')).includes('2026-11-01'));
+  const panelText = textOf(findByTestId(section, 'delivery-compare-panel'));
+  assert.ok(panelText.includes('2026-11-01'));
+  assert.match(panelText, /不随所选历史时段变化/);
+  assert.match(panelText, /仅统计人类 PR/);
 });
 
 test('delivery observability drill-down fetches aging PRs, issue lifecycle and hotspot files with concrete links', async () => {
@@ -634,6 +657,55 @@ test('delivery observability drill-down fetches aging PRs, issue lifecycle and h
   assert.equal(panel.dataset.kind, 'conflict_hotspots');
   assert.match(textOf(panel), /src\/app\.ts/);
   assert.match(textOf(panel), /并发 PR 2/);
+});
+
+test('delivery drill and compare discard stale responses after switching the time window', async () => {
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
+  };
+  const oldDrill = deferred();
+  const oldCompare = deferred();
+  const page = loadConsole(['static/app.js', 'static/views.js', 'static/overview.js'], (method, path) => {
+    if (path.includes('/pr-metrics/drilldown?') && path.includes('kind=aging')) return oldDrill.promise;
+    if (path.includes('/pr-metrics/compare?')) return oldCompare.promise;
+    if (path.includes('/pr-metrics/overview?')) return [200, observabilitySnapshot()];
+    return [200, {}];
+  });
+  const win = page.run('window');
+  const ctrl = win.createDeliveryHealthDashboard({ repositoryId: '101', initialData: observabilitySnapshot(), canConfigure: true });
+  const section = ctrl.section;
+
+  findByTestId(section, 'delivery-drill-aging').click();
+  await settle();
+  findByTestId(section, 'delivery-compare-form').querySelector('[data-testid=delivery-compare-base_from]').value = '2026-11-01';
+  let form = findByTestId(section, 'delivery-compare-form');
+  form.querySelector('[data-testid=delivery-compare-base_to]').value = '2026-11-07';
+  form.querySelector('[data-testid=delivery-compare-compare_from]').value = '2026-11-08';
+  form.querySelector('[data-testid=delivery-compare-compare_to]').value = '2026-11-14';
+  await form.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+
+  // Switch the window while both requests are still in flight.
+  const win30 = section.querySelector('[data-delivery-window=30d]');
+  assert.ok(win30);
+  win30.click();
+  await settle();
+  assert.equal(findByTestId(section, 'delivery-drill-panel'), null);
+  assert.equal(findByTestId(section, 'delivery-compare-table'), null);
+
+  oldDrill.resolve([200, { kind: 'aging', items: [{ pr_number: 999, title: 'stale PR', age_hours: 30, mergeable_state: 'dirty', waiting_on: 'conflict' }] }]);
+  oldCompare.resolve([200, {
+    definitions_version: '2026-12-01',
+    base: { from: '2026-11-01T00:00:00.000Z', to: '2026-11-07T23:59:59.999Z' },
+    compare: { from: '2026-11-08T00:00:00.000Z', to: '2026-11-14T23:59:59.999Z' },
+    rows: [{ id: 'pr_merged', label: 'PR 合入数', unit: 'count', base: 2, compare: 4, absolute_delta: 2, relative_delta_pct: 100 }],
+  }]);
+  await settle();
+  assert.equal(findByTestId(section, 'delivery-drill-panel'), null, 'stale drill response must not overwrite the new window');
+  assert.equal(findByTestId(section, 'delivery-compare-table'), null, 'stale compare response must not overwrite the new window');
+  assert.equal(findByTestId(section, 'delivery-compare-form').querySelector('[data-testid=delivery-compare-base_from]').value, '2026-11-29');
 });
 
 test('single-repo public board static script renders delivery health blocks across overview, prs, and ci tabs', () => {

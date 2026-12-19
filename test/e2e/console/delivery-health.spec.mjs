@@ -187,6 +187,11 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     expect((await compareResp).status()).toBe(200);
     await expect(page.getByTestId('delivery-compare-table')).toContainText('PR 合入数');
     await expect(page.locator('[data-testid="delivery-compare-table"] tr[data-metric-id="pr_merged"]')).toContainText('-2.0');
+    await expect(page.getByTestId('delivery-compare-base_from')).toHaveValue(dayOffset(-3));
+    await expect(page.getByTestId('delivery-compare-base_to')).toHaveValue(dayOffset(-1));
+    await expect(page.getByTestId('delivery-compare-compare_from')).toHaveValue(dayOffset(0));
+    await expect(page.getByTestId('delivery-compare-compare_to')).toHaveValue(dayOffset(0));
+    await expect(page.locator('[data-testid="delivery-compare-table"] tr[data-metric-id="open_conflict_rate"]')).toContainText('当前快照不可比');
 
     // Save threshold settings through the inline settings form
     await page.getByTestId('delivery-settings-toggle').click();

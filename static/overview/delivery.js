@@ -83,12 +83,30 @@ const DELIVERY_OBS_TREND_METRICS = [
   { key: 'merge_time', label: '合入耗时 P50/P90', unit: 'hours', series: [{ field: 'merge_p50_hours', label: 'P50' }, { field: 'merge_p90_hours', label: 'P90' }] },
   { key: 'ttfr', label: '首次反馈 TTFR P50/P90', unit: 'hours', series: [{ field: 'ttfr_p50_hours', label: 'P50' }, { field: 'ttfr_p90_hours', label: 'P90' }] },
   { key: 'conflict', label: '冲突率', unit: 'pct', series: [{ field: 'conflict_ratio_pct', label: '开放冲突率' }, { field: 'ever_conflicted_rate_pct', label: '曾经冲突率' }] },
-  { key: 'revert', label: '回退率', unit: 'per_1k', series: [{ field: 'revert_rate_per_1k', label: '回退率' }] },
+  { key: 'revert', label: '回退率（全部 PR）', unit: 'per_1k', series: [{ field: 'revert_rate_per_1k', label: '回退率（全部合入 PR）' }] },
   { key: 'bare_merge', label: '零审阅裸合率', unit: 'pct', series: [{ field: 'bare_merge_rate_pct', label: '裸合率' }] },
   { key: 'ci_pass', label: 'CI 首次通过率', unit: 'pct', series: [{ field: 'ci_first_pass_rate_pct', label: '首次通过率' }] },
   { key: 'ci_duration', label: 'CI 耗时 P50', unit: 'hours', series: [{ field: 'ci_duration_p50_hours', label: 'P50' }] },
   { key: 'issue_close', label: 'Issue 关闭周期 P50', unit: 'hours', series: [{ field: 'issue_close_p50_hours', label: 'P50' }] },
 ];
+// Compare rows whose source metric is computed from the current snapshot only (definitions.ts
+// historical_backfillable=false): both time windows return the same current value, so deltas are
+// not meaningful across periods.
+const DELIVERY_COMPARE_SNAPSHOT_ONLY = new Set([
+  'open_conflict_rate',
+  'ever_conflicted_rate',
+  'conflict_resolutions',
+  'ai_finding_resolution_rate',
+  'ai_finding_dismissed_rate',
+  'ci_first_pass_rate',
+  'ci_rerun_waste_rate',
+  'ci_duration',
+]);
+const DELIVERY_COMPARE_LABEL_OVERRIDES = {
+  // Backend compare maps revert_rate to funnel.human.revert_rate_per_1k, while the timeseries
+  // revert_rate_per_1k counts all merged PRs; label the difference explicitly.
+  revert_rate: '回退率（仅人类 PR）',
+};
 const DELIVERY_WAITING_LABELS = { conflict: '等待解冲', author: '等待作者', ci: '等待 CI', review: '等待审阅' };
 const DELIVERY_AGING_BUCKET_META = [
   ['lt_24h', '<24 小时'],
@@ -154,16 +172,15 @@ function deliveryCompareRanges(snap) {
   const sampledMs = Date.parse(String(snap?.sampled_at || ''));
   const endMs = Number.isFinite(sampledMs) ? sampledMs : Date.now();
   const dayMs = 86_400_000;
-  const compareTo = endMs;
-  const compareFrom = compareTo - 7 * dayMs;
-  const baseTo = compareFrom;
-  const baseFrom = baseTo - 7 * dayMs;
+  // Use two adjacent, equal-length 7-day inclusive ranges ending on the snapshot day:
+  // base = [day-13, day-7], compare = [day-6, day].
+  const endDayMs = Math.floor(endMs / dayMs) * dayMs;
   const day = ms => new Date(ms).toISOString().slice(0, 10);
   return {
-    base_from: day(baseFrom),
-    base_to: day(baseTo),
-    compare_from: day(compareFrom),
-    compare_to: day(compareTo),
+    base_from: day(endDayMs - 13 * dayMs),
+    base_to: day(endDayMs - 7 * dayMs),
+    compare_from: day(endDayMs - 6 * dayMs),
+    compare_to: day(endDayMs),
   };
 }
 
@@ -486,15 +503,25 @@ function deliveryComparePanel(state, onCompare) {
       for (const label of ['指标', '基准', '对比', '变化', '变化幅度']) headRow.append(element('th', label));
       head.append(headRow);
       const body = element('tbody', '');
+      let hasSnapshotOnly = false;
+      let hasRevertRow = false;
       for (const row of rows) {
+        const snapshotOnly = DELIVERY_COMPARE_SNAPSHOT_ONLY.has(row.id);
+        if (snapshotOnly) hasSnapshotOnly = true;
+        if (row.id === 'revert_rate') hasRevertRow = true;
+        const label = DELIVERY_COMPARE_LABEL_OVERRIDES[row.id] || row.label || row.id;
         const tr = element('tr', '');
         tr.dataset.metricId = row.id;
+        if (snapshotOnly) tr.dataset.snapshotOnly = 'true';
+        const relative = row.relative_delta_pct == null
+          ? '—'
+          : `${Number(row.relative_delta_pct) > 0 ? '+' : ''}${Number(row.relative_delta_pct).toFixed(1)}%`;
         tr.append(
-          element('td', row.label || row.id),
+          element('td', snapshotOnly ? `${label}（当前快照）` : label),
           element('td', fmtDeliveryObsValue(row.base, row.unit)),
           element('td', fmtDeliveryObsValue(row.compare, row.unit)),
-          element('td', fmtDeliverySigned(row.absolute_delta, row.unit)),
-          element('td', row.relative_delta_pct == null ? '—' : `${Number(row.relative_delta_pct) > 0 ? '+' : ''}${Number(row.relative_delta_pct).toFixed(1)}%`),
+          element('td', snapshotOnly ? '—' : fmtDeliverySigned(row.absolute_delta, row.unit)),
+          element('td', snapshotOnly ? '当前快照不可比' : relative),
         );
         body.append(tr);
       }
@@ -502,6 +529,12 @@ function deliveryComparePanel(state, onCompare) {
       const wrap = element('div', '', 'delivery-table-wrap');
       wrap.append(table);
       panel.append(wrap);
+      if (hasSnapshotOnly) {
+        panel.append(element('p', '标注「当前快照」的指标由当前数据计算，不随所选历史时段变化，不展示时段变化值。', 'delivery-kv-sub'));
+      }
+      if (hasRevertRow) {
+        panel.append(element('p', '趋势图中的「回退率（全部 PR）」统计全部合入 PR；对比表中的「回退率（仅人类 PR）」仅统计人类 PR，二者口径不同，不可直接比较。', 'delivery-kv-sub'));
+      }
     }
   } else {
     panel.append(element('p', '尚未生成对比，选择日期后点击「生成时段对比」。', 'delivery-kv-sub'));
@@ -772,7 +805,9 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
     compareLoading: false,
     compareError: null,
     compareResult: null,
+    compareRequestSeq: 0,
     drill: { kind: null, loading: false, error: null, items: [], available: true },
+    drillRequestSeq: 0,
     loading: false,
     error: null,
     feedback: null,
@@ -788,6 +823,11 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
     dState.window = win;
     dState.loading = true;
     dState.error = null;
+    // Invalidate any in-flight compare/drill responses from the previous window.
+    dState.compareRequestSeq += 1;
+    dState.drillRequestSeq += 1;
+    dState.compareLoading = false;
+    dState.drill = { kind: null, loading: false, error: null, items: [], available: true };
     render();
     try {
       const res = await api(`/api/repositories/${encodeURIComponent(repositoryId)}/pr-metrics/overview?window=${encodeURIComponent(win)}&include_timeseries=1`);
@@ -796,7 +836,6 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
       dState.compareRanges = deliveryCompareRanges(res);
       dState.compareResult = null;
       dState.compareError = null;
-      dState.drill = { kind: null, loading: false, error: null, items: [], available: true };
       dState.loading = false;
       render();
     } catch (err) {
@@ -808,10 +847,18 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
 
   async function loadCompare(values) {
     if (dState.compareLoading) return;
-    const baseFrom = deliveryIsoStart(String(values.base_from || ''));
-    const baseTo = deliveryIsoEnd(String(values.base_to || ''));
-    const compareFrom = deliveryIsoStart(String(values.compare_from || ''));
-    const compareTo = deliveryIsoEnd(String(values.compare_to || ''));
+    const nextRanges = {
+      base_from: String(values.base_from || ''),
+      base_to: String(values.base_to || ''),
+      compare_from: String(values.compare_from || ''),
+      compare_to: String(values.compare_to || ''),
+    };
+    // Echo the submitted dates back into the form, including after invalid input or reload.
+    dState.compareRanges = nextRanges;
+    const baseFrom = deliveryIsoStart(nextRanges.base_from);
+    const baseTo = deliveryIsoEnd(nextRanges.base_to);
+    const compareFrom = deliveryIsoStart(nextRanges.compare_from);
+    const compareTo = deliveryIsoEnd(nextRanges.compare_to);
     let message = null;
     if (!baseFrom || !baseTo || !compareFrom || !compareTo) message = '请填写完整的基准与对比时段日期。';
     else if (baseFrom > baseTo) message = '基准开始日期不能晚于基准结束日期。';
@@ -822,16 +869,19 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
       render();
       return;
     }
+    const seq = ++dState.compareRequestSeq;
     dState.compareLoading = true;
     dState.compareError = null;
     render();
     try {
       const params = new URLSearchParams({ base_from: baseFrom, base_to: baseTo, compare_from: compareFrom, compare_to: compareTo });
       const res = await api(`/api/repositories/${encodeURIComponent(repositoryId)}/pr-metrics/compare?${params.toString()}`);
+      if (seq !== dState.compareRequestSeq) return;
       dState.compareResult = res;
       dState.compareLoading = false;
       render();
     } catch (err) {
+      if (seq !== dState.compareRequestSeq) return;
       dState.compareLoading = false;
       dState.compareError = `生成时段对比失败：${readErrorText(err)}`;
       render();
@@ -839,11 +889,14 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
   }
 
   async function loadDrill(kind) {
+    const seq = ++dState.drillRequestSeq;
+    const window = dState.window;
     dState.drill = { kind, loading: true, error: null, items: [], available: true };
     render();
     try {
-      const params = new URLSearchParams({ kind, window: dState.window, limit: '20' });
+      const params = new URLSearchParams({ kind, window, limit: '20' });
       const res = await api(`/api/repositories/${encodeURIComponent(repositoryId)}/pr-metrics/drilldown?${params.toString()}`);
+      if (seq !== dState.drillRequestSeq) return;
       dState.drill = {
         kind,
         loading: false,
@@ -852,6 +905,7 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
         available: res?.available !== false,
       };
     } catch (err) {
+      if (seq !== dState.drillRequestSeq) return;
       dState.drill = { kind, loading: false, error: err, items: [], available: true };
     }
     render();
@@ -1421,6 +1475,9 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
         legend.append(legendItem);
       });
       trendPanel.append(trendPanelHead, switchBar, legend, renderDeliveryObsTrendSvg(dState.timeseries, dState.trendMetric));
+      if (activeTrend.key === 'revert') {
+        trendPanel.append(element('p', '此趋势的回退率统计全部合入 PR；下方时段对比表中的「回退率（仅人类 PR）」仅统计人类 PR，二者口径不同。', 'delivery-kv-sub'));
+      }
       nodes.push(trendPanel);
 
       const funnelHead = element('div', '', 'delivery-section-head');
