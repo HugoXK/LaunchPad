@@ -245,8 +245,22 @@
 
 - 门禁通过后，存储的提案在事务内端到端重新校验（三级 Scope 门 → 技能库同一套文件契约 → `content_hash` 一致），并经技能库普通版本写入物化为下一个不可变版本：bump 钉在候选快照的 `base_version` 上（`expected_version` 守卫，配对启动后技能移动过的候选拒绝 `skill_candidate_base_stale`），且只允许 console 来源技能（builtin/repository 内容归其来源所有，下次同步会无声覆盖晋升版本，故拒绝 `skill_promotion_origin_readonly`）。状态迁移（`evaluating → promoted`，事件 `promoted` 带 eval_id、版本号与完整裁决）、版本 bump 与轨迹事件同事务提交或回滚。
 - 版本号永不复用：回滚把 `latest_version` 指针移回基线而保留全部版本行，因此下一次版本写入分配 `max(version) + 1` 而非指针 +1（无回滚时两者恒等，普通写入不受影响）。回滚依据候选自身轨迹记录的晋升版本号（而非 `base_version + 1` 推算）判定"最后一步"，`latest_version` 不再指向晋升版本或内容不一致时拒绝 `skill_rollback_conflict`——绝不无声倒退过后续工作。
-- 回滚是纯指针操作：版本行保持不可变、候选保持 `promoted` 并追加 `rolled_back` 轨迹事件、控制面 `audit` 记录 `skill_candidate.rolled_back`，全部历史可追溯。
-- API 面（全部仅超管，门禁顺序：`super_admin` → 晋升开关 → 候选开关 → `repository()`）：`POST .../candidates/:c/promote`、`POST .../candidates/:c/reject`、`POST .../candidates/:c/rollback`，挂载在技能候选命名空间下（评测路由之后、候选路由之前匹配）。
+- 回滚是纯指针操作：版本行保持不可变、候选保持 `promoted` 并追加 `rolled_back` 轨迹事件、控制面 `audit` 记录 `skill_candidate.rolled_back`，全部历史可追溯。回滚请求 `reason` 必填（trim 后非空且 `SKILL_ROLLBACK_REASON_MAX = 200` 字符，校验失败 `400 invalid_skill_rollback_reason`，未知字段 `400 unknown_field`）；`latestPromotionFromTrail` 读取最近一次 `promoted` 事件取得晋升版本、关联 `eval_id` 与门禁 `decision`，`rolled_back` 事件 `detail` 与返回的 `rollback` 记录 `target`（技能/候选/基线版本）、`from_version`/`to_version`、`reason`、`eval_id`、`decision`、`actor` 与 `rolled_back_at`，并保留控制面审计行。
+- API 面（全部仅超管，门禁顺序：`super_admin` → 晋升开关 → 候选开关 → `repository()`）：`POST .../candidates/:c/promote`、`POST .../candidates/:c/reject`、`POST .../candidates/:c/rollback`、`GET .../candidates/:c/promotion-gate?eval_id=<评测 ID>`，挂载在技能候选命名空间下（评测路由之后、候选路由之前匹配）。其中 `promotion-gate` 为只读预览：复用 `skillPromotionGate` 与 `readPromotionEvidence` 重算证据，不写库、不新增放宽路径；仅 GET（其他方法 `405 method_not_allowed`），`eval_id` 缺失或非法返回 `400 invalid_skill_candidate_eval_id`。
+
+## RSI 控制台闭环与项目级试点（S4，`src/eval/rsi-console.ts`）
+
+S4 把回放运行、配对对比、晋升门禁与回滚收敛到既有评测控制台的子页签，并按项目显式开启试点；不新增迁移，不新增全局平台开关。
+
+### 项目级 opt-in 与权限
+
+- 试点状态写入既有 `settings` 表，key 为 `rsi_console.opt_in:<repositoryId>`（`platformSettingPrefixes` 增加 `'rsi_console.opt_in:'`），值 `{ enabled, updated_by, updated_at }`；key 缺失即关闭。仅超级管理员可写 `POST /api/repositories/:id/rsi-console/opt-in`（仅接受布尔 `enabled`，未知字段 `400 unknown_field`、类型错误 `400 invalid_rsi_opt_in`、非 POST `405`），写入同时记审计 `rsi_console.opt_in` / `rsi_console.opt_out`（resource 为 `rsi_console.opt_in:<repo>`，记录操作者与时间）。这是 S4 已批准的项目级试点开关，`eval.task_bank_ui`、`eval.pr_replay`、`eval.skill_candidates_ui`、`eval.skill_promotion` 继续各自门禁。
+- `GET /api/repositories/:id/rsi-console` 经既有 `repository()` 与 `requireProjectConfigWrite` 只读判定，仅超级管理员与项目管理员可读，普通项目成员 `403`、跨项目拒绝。响应只含 `opt_in`、非敏感 `history`（`skill_candidate_events` 中 `promoted`/`rolled_back` 的摘要：技能/候选、版本指针、理由、`eval_id`、仅 `{verdict,reason?}` 的 `decision`、操作者与时间，上限 100 条）和 `audit`（RSI 相关动作的记录，上限 100 条）；绝不返回回放报告、配对逐题结果、提案文件内容、`expected`/`observed`、模型输出或门禁证据数值。未 opt-in 时返回空 `history`/`audit` 与关闭状态。
+
+### 控制台与活动页
+
+- `static/project/eval-admin.js` 在 `eval.task_bank_ui` 开启后渲染 `admin-eval-subtabs`：顺序为题库、回放运行（仅 `isSuperAdminUser() && me.eval_pr_replay === true`）、配对对比、晋升门禁、回滚；默认仍渲染原题集与题目管理。`static/project/rsi-console.js`（经 `static/project.js` 清单加载）实现四个子页签：回放运行复用 `/api/eval/replay-*` 并对报告只展示任务/切分/类型/状态/裁决/分数/错误；配对对比复用技能候选配对接口并只展示每任务两臂状态与分数；晋升门禁调用只读 `promotion-gate` 预览并复用晋升/拒绝接口；回滚页签提供项目 opt-in 开关、已晋升候选选择、确认对话框（目标技能、`from→to` 指针、关联评测/决策、必填理由 ≤ 200 字符）与历史/审计卡片。全部渲染使用 `element()`/`textContent`，无 `innerHTML` 或内联事件。
+- `static/project/activity.js` 在项目活动页复用同一历史卡片（`rsiConsoleHistoryCard`），403 时隐藏；`auditActionNames`/`auditActionGroups` 补齐 `rsi_console.*` 与 `skill_candidate.*` 的中文标签分组。
 
 ## 质量外循环与影子收紧（S2，`src/approval/tightening/`）
 

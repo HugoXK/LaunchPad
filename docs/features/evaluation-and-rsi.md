@@ -101,7 +101,7 @@
 
 评测任务银行里的历史结果题（`source` 为 `outcome` / `outcome_escape`）可以走"真实 PR Diff 回放"：平台按题目记录的历史 PR 编号与 head SHA 从 GitHub 抓取并缓存 diff 快照，脱敏后交给目标适配器评审，再用题目自带的确定性 `checks` 打分，衡量目标在真实历史故障与安全对照上的召回与误报。
 
-- **开关与权限**：平台设置 `eval.pr_replay` 默认关闭（超管在设置页或 `PATCH /api/settings` 开启）；关闭时所有回放接口返回 `409 eval_pr_replay_disabled`，非超管一律 `403`。本切片不提供控制台 UI，仅 API。
+- **开关与权限**：平台设置 `eval.pr_replay` 默认关闭（超管在设置页或 `PATCH /api/settings` 开启）；关闭时所有回放接口返回 `409 eval_pr_replay_disabled`，非超管一律 `403`。S4 起超管可在项目「角色与工作流 → 评测题库 → 回放运行」子页签查看运行列表、创建/启动/取消运行并查看非敏感报告摘要（逐题 `observed` 仍只走单题结果接口）；该子页签仅在 `eval.pr_replay` 开启时出现。
 - **两个显式步骤**：`POST /api/eval/replay-runs` 只创建 `pending` 运行（不调用模型）；`POST /api/eval/replay-runs/:id/start` 是唯一启动入口，在请求内同步串行执行全部题目；`POST /api/eval/replay-runs/:id/cancel` 取消排队或运行中的运行。不接任何定时或事件自动触发。
 - **抓取与快照**：使用控制面 GitHub 客户端按分页读取 PR 文件，校验实时 `head.sha` 与题目记录的 `head_sha`。不一致记为 `stale_pr` 跳过；权限/缺字段记为 `ineligible`；超出文件数、单文件或总字节上限时截断并记录 `omitted_files`，截断题不计入主指标分母。快照与提示词在落库/发送前统一脱敏，绝不包含 `expected`、历史结论或归因证据。
 - **目标（S1a + S1b）**：`POST /api/eval/replay-runs` 的 `target` 支持四个适配器，运行与单题结果都会记录 `target_version`（契约版本）：
@@ -149,6 +149,18 @@
   - `GET /api/repositories/:id/review-pruning`：读取默认值与当前设置、各规则评估/建议、缺陷候选、热点目录与聚合归档（只读，不产生告警或写入）；`POST .../inspect`：立即执行一次巡检（后台另有每日自动巡检）；`PUT .../settings`：更新热点阈值；`POST .../clusters/:id/confirm` / `dismiss`：确认或驳回缺陷候选（`reason` 必填）。
 - **通知**：新增可订阅事件类型 `review.pruning.suggested`、`review.hotspot.concurrency`；单个订阅仍最多选择 5 个事件类型。
 - **当前限制**：仅提供 API，不含 S4 的控制台回放 / Rollback UI；不自动修改任何仓库或平台配置；冲突/高风险命中与并发统计依赖已采集的 PR 生命周期数据；同一自然日内相同规则建议或热点目录事件按事件键去重。
+
+## RSI 控制台闭环（S4）
+
+S4 把已有的回放、配对对比、晋升门禁与回滚接到同一个评测控制台，并按项目显式开启试点。
+
+- **项目级 opt-in**：试点状态保存在平台 `settings` 表中按项目独立的 key（`rsi_console.opt_in:<项目 ID>`），默认不存在即关闭；只有超级管理员能在「角色与工作流 → 评测题库 → 回滚」中切换，切换记录操作者、时间与审计动作 `rsi_console.opt_in` / `rsi_console.opt_out`。这是 S4 已批准的项目级试点开关，不新增全局平台开关；`eval.task_bank_ui`（默认关闭）、`eval.pr_replay`、`eval.skill_candidates_ui`、`eval.skill_promotion` 等既有开关继续独立生效。
+- **评测子页签**：开启 `eval.task_bank_ui` 后，「评测题库」内按顺序提供「题库 / 回放运行 / 配对对比 / 晋升门禁 / 回滚」；「回放运行」只在 `eval.pr_replay` 开启且当前用户为超级管理员时出现，并复用既有 `/api/eval/replay-*` 接口。配对对比、晋升门禁与回滚继续复用既有技能候选、配对与晋升接口及其开关与超管限制。
+- **只读可见性**：`GET /api/repositories/:id/rsi-console` 仅对超级管理员与项目管理员开放（普通项目成员 `403`，跨项目拒绝）；返回 opt-in 状态、非敏感的晋升/回滚摘要（动作、技能/候选、版本指针、理由、关联评测/决策摘要、操作者、时间）与相关审计记录，绝不包含回放报告、配对逐题结果、提案文件内容、`expected`/`observed` 或模型输出。项目管理员可读但不能写 opt-in（`POST .../rsi-console/opt-in` 仍仅超级管理员）。
+- **晋升门禁只读预览**：`GET /api/repositories/:id/skills/:skillId/candidates/:candidateId/promotion-gate?eval_id=<评测 ID>` 保持仅超级管理员与既有晋升/候选开关门禁，只读复用同一门禁证据计算，不写库、不新增放宽路径；控制台在「晋升门禁」子页签展示预览并要求拒绝时必填原因。
+- **回滚确认与审计**：`POST .../candidates/:candidateId/rollback` 继续仅超级管理员且受晋升/候选开关约束；`reason` 必填（trim 后非空、不超过 200 字符），拒绝未知字段。平台从最近一次 `promoted` 事件读取关联 `eval_id` 与门禁裁决，在 `rolled_back` 轨迹事件与审计中记录目标技能、候选、`from→to` 版本指针、理由、关联 `eval_id`/决策、操作者与时间。控制台确认框展示目标技能与 `from→to` 指针并必填理由，回滚后指针回到基线版本，历史版本与事件全部保留。
+- **活动页历史**：项目「运行诊断 → 活动」页复用只读历史卡片，仅展示非敏感晋升/回滚摘要与审计记录；无权限成员看不到该卡片。
+- **当前限制**：opt-in 仍是按项目显式开启的试点（不会因为开关开启自动创建运行或执行评测）；回放报告与配对逐题结果只对超级管理员可见；回滚只撤销最后一步晋升，不删除历史版本；本切片不新增数据库迁移。
 
 ## 注意
 
