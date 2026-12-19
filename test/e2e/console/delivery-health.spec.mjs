@@ -82,20 +82,26 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
         repositoryId: '101', prNumber: 10, title: 'feat: oauth login', state: 'merged', isDraft: false,
         baseRef: 'main', defaultBranch: 'main', headRef: 'feat/oauth', mergeCommitSha: 'aaaa1010bbbb',
         createdAt: hoursAgo(60), readyForReviewAt: hoursAgo(60), mergedAt: hoursAgo(40),
-        changedFiles: 5, additions: 180, deletions: 30, source: 'webhook', updatedAt: hoursAgo(40),
+        changedFiles: 5, additions: 180, deletions: 30, files: ['src/app.ts'], source: 'webhook', updatedAt: hoursAgo(40),
       });
       await upsertPrLifecycleMetric(h.store, {
         repositoryId: '101', prNumber: 11, title: 'Revert "feat: oauth login (#10)"', body: 'This reverts commit aaaa1010bbbb',
         state: 'merged', isDraft: false, baseRef: 'main', defaultBranch: 'main', headRef: 'revert-10',
         createdAt: hoursAgo(32), readyForReviewAt: hoursAgo(32), mergedAt: hoursAgo(30),
-        changedFiles: 5, additions: 30, deletions: 180, source: 'webhook', updatedAt: hoursAgo(30),
+        changedFiles: 5, additions: 30, deletions: 180, files: ['src/app.ts'], source: 'webhook', updatedAt: hoursAgo(30),
       });
       await upsertPrLifecycleMetric(h.store, {
         repositoryId: '101', prNumber: 42, title: 'ci: rotate release workflow', state: 'open', isDraft: false,
         authorLogin: 'dev-alice', baseRef: 'main', defaultBranch: 'main', headRef: 'ci/release',
         mergeableState: 'dirty', createdAt: hoursAgo(30), readyForReviewAt: hoursAgo(30),
-        files: ['.github/workflows/release.yml'], source: 'webhook', updatedAt: hoursAgo(1),
+        files: ['src/app.ts', '.github/workflows/release.yml'], source: 'webhook', updatedAt: hoursAgo(1),
       });
+      // Seed an open issue with a first response for the #42 Issue lifecycle drill-down.
+      await oldSql(h.store.pg).run(
+        `INSERT INTO issue_lifecycle_metrics(repository_id,issue_number,title,state,is_bot_issue,created_at,first_effective_response_at,waiting_human_since,updated_at)
+         VALUES('101',7,'Fix cold start','open',0,?,?,?,?) ON CONFLICT(repository_id,issue_number) DO UPDATE SET title=excluded.title,state=excluded.state`,
+        hoursAgo(10), hoursAgo(8), hoursAgo(2), hoursAgo(1),
+      );
       // Seed board_objects for PR #42 so overview/prs displays it alongside delivery badges
       await oldSql(h.store.pg).run(
         `INSERT INTO board_objects(repository_id,object_type,object_number,title,github_state,draft,last_seen)
@@ -146,6 +152,42 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     await expect(page.getByTestId('delivery-formal-approval-observation')).toContainText('仅客观观测');
     await expect(page.getByTestId('delivery-health-trend')).toBeVisible();
 
+    // #42 phase B: single-repo delivery observability UI (trend switch, funnel, aging, hotspots, drill-down, compare)
+    await expect(page.getByTestId('delivery-observability-panel')).toBeVisible();
+    await expect(page.getByTestId('delivery-dwell-funnel')).toContainText('Draft → Ready');
+    await expect(page.getByTestId('delivery-dwell-funnel')).toContainText('获批 → 合入');
+    await expect(page.getByTestId('delivery-aging-buckets')).toContainText('1~3 天');
+    const oldestRow = page.getByTestId('delivery-aging-oldest');
+    await expect(oldestRow).toContainText('PR #42');
+    await expect(oldestRow.getByRole('link', { name: 'PR #42' })).toHaveAttribute('href', 'https://github.com/fixture/project-101/pull/42');
+    await expect(page.getByTestId('delivery-conflict-hotspots')).toContainText('src/app.ts');
+
+    await expect(page.getByTestId('delivery-observability-trend')).toHaveAttribute('data-metric', 'throughput');
+    await page.getByTestId('delivery-trend-metric-merge_time').click();
+    await expect(page.getByTestId('delivery-observability-trend')).toHaveAttribute('data-metric', 'merge_time');
+    await expect(page.getByTestId('delivery-observability-trend')).toHaveAttribute('aria-label', /合入耗时 P50\/P90/);
+
+    await page.getByTestId('delivery-drill-aging').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('滞留 PR 明细下钻');
+    await expect(page.getByTestId('delivery-drill-panel').getByRole('link', { name: 'PR #42' })).toHaveAttribute('href', 'https://github.com/fixture/project-101/pull/42');
+    await page.getByTestId('delivery-drill-issues').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('Issue 生命周期下钻');
+    await expect(page.getByTestId('delivery-drill-panel').getByRole('link', { name: 'Issue #7' })).toHaveAttribute('href', 'https://github.com/fixture/project-101/issues/7');
+    await page.getByTestId('delivery-drill-hotspots').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('冲突热点文件下钻');
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('src/app.ts');
+
+    const dayOffset = offset => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    await page.getByTestId('delivery-compare-base_from').fill(dayOffset(-3));
+    await page.getByTestId('delivery-compare-base_to').fill(dayOffset(-1));
+    await page.getByTestId('delivery-compare-compare_from').fill(dayOffset(0));
+    await page.getByTestId('delivery-compare-compare_to').fill(dayOffset(0));
+    const compareResp = page.waitForResponse(res => res.url().includes('/api/repositories/101/pr-metrics/compare?') && res.request().method() === 'GET');
+    await page.getByTestId('delivery-compare-submit').click();
+    expect((await compareResp).status()).toBe(200);
+    await expect(page.getByTestId('delivery-compare-table')).toContainText('PR 合入数');
+    await expect(page.locator('[data-testid="delivery-compare-table"] tr[data-metric-id="pr_merged"]')).toContainText('-2.0');
+
     // Save threshold settings through the inline settings form
     await page.getByTestId('delivery-settings-toggle').click();
     const settingsForm = page.getByTestId('delivery-settings-form');
@@ -165,8 +207,21 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     await expect(page).toHaveURL(/#\/projects\/101\/overview\/delivery$/);
     await expect(dashboard).toBeVisible();
 
-    // Verify mobile viewport (390x844) layout stays overflow-free
+    // Verify mobile viewport (390x844) layout stays overflow-free, including the #42 observability UI.
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId('delivery-observability-panel')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByTestId('delivery-drill-aging').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('PR #42');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByTestId('delivery-compare-base_from').fill(dayOffset(-3));
+    await page.getByTestId('delivery-compare-base_to').fill(dayOffset(-1));
+    await page.getByTestId('delivery-compare-compare_from').fill(dayOffset(0));
+    await page.getByTestId('delivery-compare-compare_to').fill(dayOffset(0));
+    const mobileCompareResp = page.waitForResponse(res => res.url().includes('/api/repositories/101/pr-metrics/compare?') && res.request().method() === 'GET');
+    await page.getByTestId('delivery-compare-submit').click();
+    expect((await mobileCompareResp).status()).toBe(200);
+    await expect(page.getByTestId('delivery-compare-table')).toContainText('PR 合入数');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
     // 5. Verify Public Board single-repo & multi-repo /dashboard/ delivery health rendering
