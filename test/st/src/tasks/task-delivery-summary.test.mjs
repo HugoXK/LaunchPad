@@ -140,7 +140,7 @@ test('review publication appends delivery_summary to the existing summary commen
   await seed(h.store,
     "INSERT INTO tasks(id,repository_id,kind,status,summary,object_number,head_sha,input,created_at,updated_at) VALUES('rev-s5','101','task.request','running','Review PR #7',7,?,?,'2026-12-19T06:30:00Z','2026-12-19T06:31:00Z')",
     head, JSON.stringify({ generic: true, intent: 'review', target: { type: 'pr', number: 7, ref: head }, round: 1, linked_issues: [{ number: 49 }] }));
-  await seed(h.store, "INSERT INTO task_records(task_id,contract) VALUES('rev-s5',?)", JSON.stringify({ goal: '检视 PR #7 的摘要改动', criteria: ['确认只读'], constraints: ['不新增迁移'] }));
+  await seed(h.store, "UPDATE task_records SET contract=? WHERE task_id='rev-s5'", JSON.stringify({ goal: '检视 PR #7 的摘要改动', criteria: ['确认只读'], constraints: ['不新增迁移'] }));
   await h.store.pg.sql`INSERT INTO issue_development_progress(task_id,repository_id,number,language,milestones,pending,final,created_at,updated_at)
     VALUES('rev-s5','101',7,'zh',${JSON.stringify({ plan: { at: '2026-12-19T06:32:00Z', conclusion: '先读改动', changes: ['src/a.ts'] } })}::text,0,1,'2026-12-19T06:30:00Z','2026-12-19T06:32:00Z')`;
   await seed(h.store, "INSERT INTO task_history(task_id,type,data,created_at,actor) VALUES('rev-s5','supplemental_instruction',?,'2026-12-19T06:33:00Z','user:u-1')",
