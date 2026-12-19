@@ -382,7 +382,13 @@ export async function computeDeliveryObservability(
 
   const reviewToApproval: number[] = [];
   const approvalToMerge: number[] = [];
+  const readyToMerge: number[] = [];
   for (const row of mergedDefault) {
+    const readyAt = typeof row.ready_for_review_at === 'string' && row.ready_for_review_at
+      ? row.ready_for_review_at
+      : (typeof row.created_at === 'string' ? row.created_at : null);
+    const readyMerge = hoursBetween(readyAt, typeof row.merged_at === 'string' ? row.merged_at : null);
+    if (readyMerge !== null) readyToMerge.push(readyMerge);
     const feedbackAt = feedbackAtOf(row);
     const approvedAt = typeof row.first_approved_at === 'string' && row.first_approved_at ? row.first_approved_at : null;
     if (feedbackAt && approvedAt) {
@@ -707,6 +713,7 @@ export async function computeDeliveryObservability(
     },
     dwell: {
       draft_to_ready: dwell(draftToReady),
+      ready_to_merge: dwell(readyToMerge),
       ttfr,
       review_to_approval: dwell(reviewToApproval),
       approval_to_merge: dwell(approvalToMerge),

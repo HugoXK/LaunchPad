@@ -28,6 +28,7 @@ import { mapBackfillJobRow, mapNightlyHealthRow, readDeliveryHealthRow, safeJson
 import { findNightlyRegressionCandidates } from './attribution.js';
 import { computeReleaseOverdueDays, evaluateNightlyHealthLive } from './nightly-release.js';
 import { computeDeliveryObservability } from './observability.js';
+import { buildEfficiencyHeadline } from './efficiency.js';
 import { hoursBetween, pct, percentile, round1, round2 } from './math.js';
 export { percentile } from './math.js';
 
@@ -1106,6 +1107,19 @@ export async function getCrossRepoDeliverySnapshot(
 
   for (const r of repoRows) {
     const snap = await getRepositoryDeliverySnapshot(store, String(r.id), { window, nowMs });
+    const days = windowToDays(window);
+    const currentWindow = snap.observability.window;
+    const baselineToIso = currentWindow.from;
+    const baselineFromIso = new Date(Date.parse(currentWindow.from) - days * 86_400_000).toISOString();
+    const baselineObs = await computeDeliveryObservability(store, String(r.id), {
+      fromIso: baselineFromIso,
+      toIso: baselineToIso,
+      nowMs,
+      defaultBranch: snap.default_branch,
+    });
+    const rollbackEscape = snap.quality.breached || snap.quality.attention
+      || snap.quality.fix_forward_30d_count > 0 || snap.quality.incident_30d_count > 0;
+    const headline = buildEfficiencyHeadline(snap.observability, baselineObs, window, days, { rollbackEscape });
     const breachCount = snap.breaches.filter(b => b.severity === 'breach').length;
     const attentionCount = snap.breaches.filter(b => b.severity === 'attention').length;
     const row: CrossRepoDeliveryRow = {
@@ -1161,6 +1175,7 @@ export async function getCrossRepoDeliverySnapshot(
       human_approved_rate_pct: snap.formal_approval.human_approved_7d_rate_pct,
       ai_approved_rate_pct: snap.formal_approval.ai_approved_7d_rate_pct,
       backfill_status: snap.backfill.status,
+      headline,
     };
 
     totals.repositories++;
