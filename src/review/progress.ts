@@ -462,7 +462,7 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
     // once when the PR has none yet. Returns the comment id and URL; never replaces other blocks or creates a second card.
     const writePrCard = async (prNumber: number, section: string, prUrl: string): Promise<{ id: string; url: string; digest: string }> => {
       const digest = sha(section), indexedAnchor = await indexedReviewSummary(store, row.repository_id as string, prNumber);
-      let anchor = indexedAnchor, currentBody: string | null = null, url: string | null = null;
+      let anchor = indexedAnchor, currentBody: string | null = null, url: string | null = null, stale: string | null = null;
       if (anchor) {
         const current = await write('GET', github.path('/issues/comments/' + anchor), undefined, true);
         if (current && typeof current.body === 'string') { currentBody = current.body; url = typeof current.html_url === 'string' ? current.html_url : null; }
@@ -472,12 +472,20 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
       let id = anchor;
       if (anchor) {
         if (body !== currentBody) {
-          const updated = await write('PATCH', github.path('/issues/comments/' + anchor), { body });
-          if (updated && typeof updated.html_url === 'string') url = updated.html_url;
+          try {
+            const updated = await write('PATCH', github.path('/issues/comments/' + anchor), { body });
+            if (updated && typeof updated.html_url === 'string') url = updated.html_url;
+          } catch (error) {
+            // A review summary written by another GitHub App returns non-rate-limit 403: post its updated body as the new
+            // single summary anchor and rebind review_summaries, as Publisher.summary does for its own edits.
+            if (!(error instanceof TaskError && error.code === 'github_permission_403')) throw error;
+            stale = anchor; anchor = null; url = null;
+          }
         }
-      } else {
+      }
+      if (!anchor) {
         const startMarker = progressCardBounds(taskId).start;
-        const made = (await github.pages(github.path(`/issues/${prNumber}/comments`))).find(c => String(c.user?.id) === github.actorId && String(c.body ?? '').includes(startMarker));
+        const made = (await github.pages(github.path(`/issues/${prNumber}/comments`))).find(c => String(c.id) !== String(stale ?? '') && String(c.user?.id) === github.actorId && String(c.body ?? '').includes(startMarker));
         let created = made;
         if (made) {
           if (String(made.body) !== body) { const updated = await write('PATCH', github.path('/issues/comments/' + made.id), { body }); created = updated ?? made; }

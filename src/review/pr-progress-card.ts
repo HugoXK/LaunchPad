@@ -185,7 +185,10 @@ export async function readProgressCardSection(store: Store, taskId: string, opti
   const language: CardLanguage = row.language === 'zh' ? 'zh' : 'en';
   const redactor = configuredRedactor(store, String(task.repository_id));
   const prNumber = options.prNumber ?? (row.handoff_pr == null ? null : Number(row.handoff_pr));
-  const pr = prNumber && Number.isSafeInteger(prNumber) && prNumber > 0 ? { number: prNumber, updated: String(task.status) === 'completed' } : null;
+  const status = String(task.status ?? '');
+  // Mirror state(): only a task that reached its pull request renders the PR status; a stopped/failed task keeps showing why it stopped.
+  const pr = prNumber && Number.isSafeInteger(prNumber) && prNumber > 0 && ['pr_opened', 'completed', 'succeeded'].includes(status)
+    ? { number: prNumber, updated: status === 'completed' } : null;
   return renderProgressCard({ language, taskId, task, milestones, progress, origin: consoleTaskOrigin(store), prNumber, pr, redactor });
 }
 
@@ -194,13 +197,12 @@ export async function readProgressCardSection(store: Store, taskId: string, opti
  * progress row). Review publications include them in the body and semanticSha so they never drop or fight the card.
  */
 export async function readPrProgressCards(store: Store, repositoryId: string, prNumber: number, options: { now?: number } = {}): Promise<string[]> {
-  const sources = await store.pg.sql`SELECT b.source_task_id FROM bot_pull_requests b
-    WHERE b.repository_id=${repositoryId} AND b.number=${prNumber}
-      AND EXISTS (SELECT 1 FROM issue_development_progress p WHERE p.task_id=b.source_task_id AND p.handoff_pr=${prNumber})
-    ORDER BY b.source_task_id LIMIT 5`;
+  const sources = await store.pg.sql`SELECT task_id FROM issue_development_progress
+    WHERE repository_id=${repositoryId} AND handoff_pr=${prNumber}
+    ORDER BY handoff_at NULLS LAST, task_id LIMIT 5`;
   const cards: string[] = [];
   for (const source of sources) {
-    const taskId = String(source.source_task_id);
+    const taskId = String(source.task_id);
     const section = await readProgressCardSection(store, taskId, { now: options.now, prNumber });
     if (section) cards.push(markedProgressCard(taskId, section));
   }

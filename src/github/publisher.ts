@@ -208,7 +208,8 @@ export class Publisher {
     // Issue or PR edit it. Skip a no-op PATCH when nothing semantically changed (same commit, same summary/findings, no
     // new inline comments, no newly resolved threads, and no explicit person trigger to acknowledge).
     const count=await this.earlierReviews(objectNumber),conclusion=!pr&&typeof result.conclusion==='string'?result.conclusion:null;
-    const progressCards=pr?await readPrProgressCards(this.store,String(this.task.repository_id),objectNumber).catch(()=>[]):[];
+    // A card already posted in the summary comment must not disappear on a transient read failure: fail the publication to retry instead.
+    const progressCards=pr?await readPrProgressCards(this.store,String(this.task.repository_id),objectNumber):[];
     const semanticSha=sha(JSON.stringify({language,kind:pr?'pr':'issue',conclusion,recommendation,humanDecision,overview:text.overview,discussion:text.discussion,coverage,human,resolved,pending,skipped,walkthrough,compliance,deliverySummary,progressCards,sha:result.reviewed_sha}));
     const skipUnchanged=!inline.length&&!resolved.length&&!options.trigger?.actor;
     const body=summaryComment({language,kind:pr?'pr':'issue',conclusion,

@@ -107,7 +107,8 @@ test('a development puts the developing label on, creating it first, and keeps o
   assert.ok(start.endsWith(`<!-- dept-bot:development-status:${task.id} -->`));
   // Nothing changed: no request at all, and a client that would have to connect first is not even made.
   const before = f.state.requests.length; assert.equal(await settleProgress(f.h.store, task.id, f.github), true); assert.equal(f.state.requests.length, before);
-  assert.equal(await settleProgress(f.h.store, task.id, () => assert.fail('nothing to write')), true);
+  await f.set(task.id, { status: 'retry_wait' });
+  assert.equal(await settleProgress(f.h.store, task.id, () => assert.fail('nothing to write')), true); await f.set(task.id, { status: 'running' });
   // The plan is an edit of the same comment. A routine "developing" report or an incomplete plan is refused.
   assert.equal((await reportMilestone(f.h.store, task.id, { milestone: 'developing' })).error, 'milestone_invalid');
   assert.equal((await reportMilestone(f.h.store, task.id, { milestone: 'plan', conclusion: 'cut at every "="' })).error, 'milestone_invalid');
@@ -614,6 +615,43 @@ test('one throttled progress card per task: 60s coalescing, PR handoff to the si
   assert.match(reused[0].body, /^<!-- dept-bot:progress-card:[\s\S]*Review summary overview\./);
   const secondFrozen = f.state.comments.filter(comment => comment.issue === 5).find(comment => comment.body.includes(second.id));
   assert.ok(secondFrozen.body.includes('pull/18#issuecomment-500'));
+
+  // Repository isolation: another repository never reads this PR's card.
+  assert.deepEqual(await readPrProgressCards(store, '102', 12), []);
+
+  // Once the card has handed off, stopping the task edits only the live PR card; the frozen Issue card keeps its content.
+  await reportMilestone(store, task.id, { milestone: 'stopped', reason: 'Blocked on API', human_action: 'Pick an option' });
+  await f.set(task.id, { status: 'failed', error_code: 'create_pull_request_required' });
+  assert.equal(await settleProgress(store, task.id, f.github, { now: t0 + 160_000 }), true);
+  const stoppedPr = f.state.comments.filter(comment => comment.issue === 12);
+  assert.equal(stoppedPr.length, 1);
+  assert.match(stoppedPr[0].body, /\*\*Status\*\*: Stopped/);
+  assert.match(stoppedPr[0].body, /Blocked on API/);
+  assert.doesNotMatch(stoppedPr[0].body, /Pull request #12 opened/);
+  const stoppedCards = await readPrProgressCards(store, '101', 12);
+  assert.match(stoppedCards[0], /Stopped/);
+  assert.doesNotMatch(stoppedCards[0], /Pull request #12 opened/);
+  assert.equal(f.state.comments.find(comment => comment.issue === 5 && comment.body.includes(task.id)).body, frozenBody);
+
+  // A summary comment written by another GitHub App (non-rate-limit 403 on PATCH) is replaced by the updated body as the
+  // new single summary anchor, and review_summaries is rebound to it.
+  assert.equal((await reportMilestone(store, second.id, { milestone: 'plan', conclusion: 'Updated plan after handoff', changes: ['src/later.js'] })).recorded, true);
+  const oldAnchorBody = f.state.comments.find(comment => comment.id === 500).body;
+  const baseRequest = f.github.request.bind(f.github);
+  f.github.request = async (method, path, body, ...rest) => {
+    if (method === 'PATCH') throw new TaskError('github_permission_403');
+    return baseRequest(method, path, body, ...rest);
+  };
+  assert.equal(await settleProgress(store, second.id, f.github, { now: t0 + 400_000 }), true);
+  f.github.request = baseRequest;
+  const pr18 = f.state.comments.filter(comment => comment.issue === 18);
+  assert.equal(pr18.length, 2);
+  assert.equal(f.state.comments.find(comment => comment.id === 500).body, oldAnchorBody);
+  const rebound = pr18.find(comment => comment.id !== 500);
+  assert.match(rebound.body, /Updated plan after handoff/);
+  assert.match(rebound.body, /Review summary overview\./);
+  const reboundAnchor = await store.pg.sql`SELECT comment_id FROM review_summaries WHERE repository_id='101' AND object_number=18`;
+  assert.equal(String(reboundAnchor[0].comment_id), String(rebound.id));
 });
 
 test('the development status comment appends delivery_summary and edits it only when its content changes (#49 S5)', async t => {
