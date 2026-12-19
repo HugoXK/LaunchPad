@@ -38,7 +38,7 @@ const causes: Record<FailureCause,{label:string,codes:string[]}> = {
     'release_file_invalid','release_tag_invalid','release_sensitive_body','release_notes_too_large','release_empty_repository','release_ci_unsuccessful',
     'actions_scan_window_overflow','actions_report_sensitive'] },
   task_changed: { label:'任务条件已变化', codes:['obsolete_superseded','obsolete_closed','obsolete_expired','manager_deferred','manager_needs_help','manager_cancel','manager_pause','bot_pr_closed','task_coordination_requested','task_coordination_pending','coordination_source_cancelled','coordination_claim_revoked','role_revision_checkpoint','maintenance_paused','harness_cancelled','harness_run_closed','team_no_progress','role_nomination_stale','acceptance_publication_changed','acceptance_context_changed','checkpoint_context_changed','inherited_artifact_unavailable','acceptance_return','acceptance_insufficient_evidence','acceptance_needs_human','acceptance_no_progress','object_closed_or_draft','pull_request_head_changed','branch_head_changed','branch_disappeared',
-    'task_claim_revoked','task_actor_permission_revoked','release_actor_permission_revoked','repository_policy_disabled','caretaking_disabled','review_requires_human_decision','issue_needs_replan','development_not_approved',
+    'task_claim_revoked','task_actor_permission_revoked','release_actor_permission_revoked','repository_policy_disabled','plan_first_confirmation','plan_first_timeout','plan_first_cancelled','caretaking_disabled','review_requires_human_decision','issue_needs_replan','development_not_approved',
     'target_branch_not_found','target_commit_not_found','target_ref_not_branch',
     'base_branch_changed','bot_branch_history_changed','revision_scope_unconfirmed','pr_head_pending','bot_pr_identity_changed',
     'bot_pr_author_changed','bot_pr_head_repository_changed','bot_pr_branch_changed','bot_pr_ownership_unconfirmed',
@@ -72,7 +72,7 @@ const causes: Record<FailureCause,{label:string,codes:string[]}> = {
     'harness_model_api_unsupported','harness_tool_calls_required','harness_structured_output_unsupported','harness_model_profile_unsupported',
     // RoleRun admission, budgets and recovery (#169): fail closed instead of downgrading or switching silently.
     'unsupported_capability','role_budget_exhausted','role_usage_unknown','conversation_harness_context_required','model_revision_changed','role_recovery_unsupported','claude_usage_budget_unknown','claude_tool_name_unsupported','claude_submission_tool_required',
-    'subscription_mode_not_implemented','claude_local_config_missing','codex_local_config_missing'] },
+    'subscription_mode_not_implemented','claude_local_config_missing','codex_local_config_missing','plan_first_required'] },
   publication: { label:'GitHub 写入结果未知', codes:['github_publication_unknown','release_write_unknown','actions_report_write_unknown','pr_release_label_incomplete'] },
   bot: { label:'Bot 自身问题', codes:['harness_permission_mismatch','pi_environment_required','external_harness_model_request','acceptance_required','task_runtime_failure','agent_limits_invalid','agent_tools_invalid','tool_operation_conflict','invalid_runner_request','pi_execution_failed','model_request_invalid','github_read_token_limit','acp_invalid_prompt',
     'github_tree_mismatch','github_commit_tree_mismatch','github_blob_mismatch','candidate_blob_mismatch','candidate_blob_invalid','branch_not_confirmed','publication_receipt_mismatch',
