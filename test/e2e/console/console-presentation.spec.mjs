@@ -98,10 +98,13 @@ test('控制台按 Manager、角色、任务三层展示：没开协调时走原
     await expect(execution.locator('.role-work > li')).toHaveCount(2);
     await expect(execution.locator('.role-work > li').nth(1)).toContainText('Check the redirect against both criteria');
     await expect(execution).toContainText('这不是预设流程，也不授予权限');
-    // #952: single-column standalone task page stacks summary (with #task-next) -> execution trace (#task-layout) -> archive disclosure (#task-archive-fold).
+    // #952 + #50 S3: single-column standalone task page stacks summary (with #task-next) -> collaboration view ->
+    // diagnostics drawer (#task-layout) -> archive disclosure (#task-archive-fold).
+    await page.locator('#task-diagnostics-summary').click();
     await page.locator('#task-archive-summary').click();
-    const [traceBox, sideBox, nextBox] = await Promise.all([page.locator('#task-layout').boundingBox(), side.boundingBox(), page.locator('#task-next').boundingBox()]);
-    expect(nextBox.y + nextBox.height).toBeLessThanOrEqual(traceBox.y + 40);
+    const [collabBox, traceBox, sideBox, nextBox] = await Promise.all([page.locator('#task-collab').boundingBox(), page.locator('#task-layout').boundingBox(), side.boundingBox(), page.locator('#task-next').boundingBox()]);
+    expect(nextBox.y + nextBox.height).toBeLessThanOrEqual(collabBox.y + 40);
+    expect(collabBox.y + collabBox.height).toBeLessThanOrEqual(traceBox.y + 1);
     expect(traceBox.y + traceBox.height).toBeLessThanOrEqual(sideBox.y + 1);
     await page.locator('#task-actions').getByRole('button', { name: '关闭', exact: true }).click(); await page.waitForFunction(() => openTaskId === null);
 

@@ -30,6 +30,7 @@ test('task logs load a bounded recent page, load earlier evidence on demand and 
   const f = await fixture(), errors = []; page.on('pageerror', err => errors.push(err.message));
   try {
     await login(page, f); await open(page, 'trace-page');
+    await page.locator('#task-diagnostics-summary').click();
     await expect(page.locator('#timeline .step')).toHaveCount(100);
     await expect(page.locator('#timeline')).not.toContainText('Public output 0');
     await expect(page.locator('#timeline')).toContainText('Public output 214');
@@ -57,7 +58,7 @@ test('a log outage keeps readable evidence, while a revoked task read clears all
   const f = await fixture();
   await page.clock.install();
   try {
-    await login(page, f); await open(page, 'trace-page'); await expect(page.locator('#timeline .step')).toHaveCount(100);
+    await login(page, f); await open(page, 'trace-page'); await page.locator('#task-diagnostics-summary').click(); await expect(page.locator('#timeline .step')).toHaveCount(100);
     await page.route('**/api/tasks/trace-page/logs?*', route => route.fulfill({ status: 503, json: { error: 'logs_unavailable' } }));
     await page.getByRole('button', { name: '刷新任务', exact: true }).click();
     await expect(page.locator('#task-log-controls [role=alert]')).toContainText('logs_unavailable');
@@ -168,6 +169,7 @@ test.describe('task-step-io', () => {
       await page.locator('[data-task-id="t-io"]').getByRole('button', { name: '查看任务', exact: true }).click();
       const detail = page.locator('#task-view');
       await expect(detail).toContainText('#1207 每一步的输入与输出');
+      await page.locator('#task-diagnostics-summary').click();
       const runs = detail.locator('#role-runs-list > details.role-run-fold');
       await expect(runs).toHaveCount(1);
       await runs.locator('summary').first().click();

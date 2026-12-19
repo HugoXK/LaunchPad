@@ -107,7 +107,7 @@ function bindTaskDetailControls(node) {
     guidanceForm.dataset.bound = '1';
     guidanceForm.addEventListener('submit', event => {
       event.preventDefault();
-      void sendTaskGuidance();
+      return sendTaskGuidance();
     });
   }
 }
