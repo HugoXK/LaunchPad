@@ -3,6 +3,7 @@ import { fail, fields, type Json } from '../core/security.js';
 import { requireProjectConfigWrite } from '../projects/service.js';
 import type { Store } from '../storage/database.js';
 import { evaluateApproval } from './engine.js';
+import { readEffectiveApprovalPolicy } from './tightening/storage.js';
 import { APPROVAL_POLICY_DEFINITIONS_VERSION, type ApprovalActor } from './types.js';
 import {
   listApprovalPolicyRevisions,
@@ -147,12 +148,13 @@ export async function approvalPolicyApi(
 
   if (tail === '/evaluate' && method === 'POST') {
     const evaluateInput = parseEvaluateInput(input);
-    const stored = await readApprovalPolicy(store, id);
-    const evaluation = evaluateApproval(stored.policy, evaluateInput);
+    const { base, effective, enforced_risk_types } = await readEffectiveApprovalPolicy(store, id);
+    const evaluation = evaluateApproval(effective, evaluateInput);
     return {
       repository_id: id,
-      active_revision: stored.active_revision,
-      policy_source: stored.source,
+      active_revision: base.active_revision,
+      policy_source: base.source,
+      enforced_risk_types,
       ...evaluation,
     };
   }

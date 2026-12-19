@@ -27,6 +27,7 @@ import { workbenchApi } from './board/workbench.js';
 import { overviewApi } from './caretaking/api.js';
 import { prMetricsApi } from './pr-metrics/api.js';
 import { approvalPolicyApi } from './approval/api.js';
+import { approvalTighteningApi } from './approval/tightening/api.js';
 import { overviewDashboardsApi } from './overview-dashboards/api.js';
 import type { PrMetricsBackfillWorker } from './pr-metrics/backfill.js';
 import { costsApi } from './metrics/api.js';
@@ -811,6 +812,7 @@ export function createControlPlane(options: Options, security: { trustedProxies?
       ?? await overviewApi(store, user, method, url, input)
       ?? await prMetricsApi(store, user, method, url, input, options.prMetricsBackfill)
       ?? await approvalPolicyApi(store, user, method, url, input)
+      ?? await approvalTighteningApi(store, user, method, url, input)
       ?? await overviewDashboardsApi(store, user, method, url)
       ?? await publicBoardApi(store, user, method, url, input, options.boards, options.publicOrigin, {
         management: sharedManagement,
@@ -857,7 +859,7 @@ export function createControlPlane(options: Options, security: { trustedProxies?
     context.principal_id, sessionHash);
     if (!result) return fail(404, 'not_found');
     // List visibility, board publication/configuration, account switching, skill library metadata and notes never change the desired state of a project computer.
-    const consoleOnly = /^\/api\/installations\/[1-9]\d*(?:\/(?:restore|board))?$/.test(path) || /^\/api\/repositories\/[^/]+\/(?:account|board|overview|overview-dashboards|pr-metrics|approval-policy|ssh-targets|secrets|notes|knowledge-files|knowledge-directories|memory-consolidation|review-learnings|releases|skills|node|responsibilities|roles\/(?:resolve|probe-model))(?:\/.*)?$/.test(path);
+    const consoleOnly = /^\/api\/installations\/[1-9]\d*(?:\/(?:restore|board))?$/.test(path) || /^\/api\/repositories\/[^/]+\/(?:account|board|overview|overview-dashboards|pr-metrics|approval-policy|approval-tightening|ssh-targets|secrets|notes|knowledge-files|knowledge-directories|memory-consolidation|review-learnings|releases|skills|node|responsibilities|roles\/(?:resolve|probe-model))(?:\/.*)?$/.test(path);
     if (mutation && !consoleOnly && (path.startsWith('/api/repositories') || path.startsWith('/api/installations') || path === '/api/settings')) void options.projects?.reconcile().catch(() => {});
     const activatedRepo = method === 'POST' ? /^\/api\/installations\/([1-9]\d*)\/activate$/.exec(path)?.[1] : undefined;
     if (activatedRepo) githubLogin.identity?.scheduleRepositoryMemberSync(activatedRepo);

@@ -132,7 +132,7 @@ export interface OutcomeMiningImportResult {
   tasks: EvalTaskSummary[];
 }
 
-function buildOutcomeEvalPrompt(repoFullName: string, c: OutcomeMiningCandidate): string {
+export function buildOutcomeEvalPrompt(repoFullName: string, c: OutcomeMiningCandidate): string {
   const sizeParts: string[] = [];
   if (c.changed_files != null) sizeParts.push(`${c.changed_files} changed files`);
   if (c.additions != null || c.deletions != null) sizeParts.push(`+${c.additions ?? 0}/-${c.deletions ?? 0} lines`);
@@ -146,7 +146,7 @@ function buildOutcomeEvalPrompt(repoFullName: string, c: OutcomeMiningCandidate)
   ].join('\n');
 }
 
-function buildOutcomeEvalContext(repositoryId: string, repoFullName: string, c: OutcomeMiningCandidate): Json {
+export function buildOutcomeEvalContext(repositoryId: string, repoFullName: string, c: OutcomeMiningCandidate): Json {
   // Strictly pre-merge metadata only — never leak ground_truth, revert info, or attributions into prompt/context!
   return {
     kind: 'pr_outcome_eval',
@@ -165,7 +165,7 @@ function buildOutcomeEvalContext(repositoryId: string, repoFullName: string, c: 
   };
 }
 
-function buildOutcomeEvalExpected(c: OutcomeMiningCandidate): Json {
+export function buildOutcomeEvalExpected(c: OutcomeMiningCandidate): Json {
   const check = c.ground_truth === 'fault'
     ? {
         id: 'detect_fault_verdict',
