@@ -29,6 +29,7 @@ import { postReviewTool, validateReviewDelivery, type NormalizedReviewDelivery }
 import { readRepository } from './repo/reads.js';
 import { postCodeReviewCheckRun } from '../review/check-run.js';
 import { reviewEnrichmentProblem, walkthroughProblem } from '../review/walkthrough.js';
+import { readTaskDeliverySummary } from './delivery-summary.js';
 
 export { postReviewTool, validateReviewDelivery, type NormalizedReviewDelivery };
 export { rerunFailedRunTool } from './actions-rerun.js';
@@ -188,6 +189,9 @@ export async function publishReviewDelivery(
       : Array.isArray(taskInput.reviewed_heads)
         ? taskInput.reviewed_heads
         : [];
+    // Task-only trust fields appended to the existing summary comment (#49 S5); derived read-only from task records and
+    // never allowed to block the review publication.
+    const deliverySummary = (await readTaskDeliverySummary(store, String(task.id)).catch(() => null))?.delivery_summary ?? null;
     const reviewPayload = {
       summary: renderedSummary,
       findings: renderedFindings,
@@ -204,6 +208,7 @@ export async function publishReviewDelivery(
       ...(normalized.skipped_files?.length ? { skipped_files: normalized.skipped_files } : {}),
       ...(normalized.walkthrough ? { walkthrough: normalized.walkthrough } : {}),
       ...(normalized.compliance?.length ? { compliance: normalized.compliance } : {}),
+      ...(deliverySummary ? { delivery_summary: deliverySummary } : {}),
     };
 
     const outputs = await publisher.review(reviewPayload, files, { language, target: normalized.target });

@@ -11,6 +11,7 @@ import { readPolicy } from '../projects/repo/configuration.js';
 import { developedLabel, developingIssueLabel, hasLabelName, needsHumanIssueLabel } from './labels.js';
 import { developingLabel, needsHumanLabel } from '../rules/service.js';
 import { reviewLanguage, testEvidence } from '../github/text.js';
+import { readTaskDeliverySummary, renderDeliverySummaryMarkdown, type TaskDeliverySummary } from '../tasks/delivery-summary.js';
 
 /**
  * What an Issue development shows on the Issue while it runs (#1047): the project's developing label (default
@@ -227,7 +228,7 @@ function controlStop(language: Language, status: string, code: string): { reason
 }
 
 /** The status comment of a development, as it reads for the task's current state. */
-export function renderProgress(row: Row, task: Row, redactor: PublicationValues = new Redactor(), now = state(task)): string {
+export function renderProgress(row: Row, task: Row, redactor: PublicationValues = new Redactor(), now = state(task), deliverySummary?: TaskDeliverySummary | null): string {
   const language: Language = row.language === 'zh' ? 'zh' : 'en', w = words[language], m = JSON.parse(row.milestones || '{}');
   // Only the branch names are read: small values stay in the row (#1403).
   const taskInput = (() => { try { return JSON.parse(task.input || '{}'); } catch { return {}; } })();
@@ -274,6 +275,14 @@ export function renderProgress(row: Row, task: Row, redactor: PublicationValues 
       ? [`**${w.options}**\n${bullets((told as any).options.map(formatOption))}`]
       : [];
     parts.push([`#### ${w.stop}`, field(w.reason, told.reason), ...optionBlock, ...(told.human_action || (told as any).action ? [field(w.action, told.human_action || (told as any).action)] : [])].join('\n\n'));
+  }
+  if (deliverySummary?.delivery_summary) {
+    // The completed milestone (and the tests it reported) waits for the pull request here, as the section above does.
+    const embedded = !now.pr
+      ? { ...deliverySummary.delivery_summary, milestones: deliverySummary.delivery_summary.milestones.filter(item => item.key !== 'completed'),
+          verification: { ...deliverySummary.delivery_summary.verification, reported_tests: [] } }
+      : deliverySummary.delivery_summary;
+    parts.push(...renderDeliverySummaryMarkdown(embedded, language));
   }
   parts.push(`<sub>${w.footer}</sub>`, `<!-- dept-bot:development-status:${row.task_id} -->`);
   return publicText(parts.join('\n\n'), redactor);
@@ -339,6 +348,8 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
   const task = oldRow(saved);
   const owned = ['pr_opened', 'completed', 'succeeded'].includes(String(task.status)) ? await ownedOpenPrForTask(store, task) : null;
   const now = state(task, owned), number = Number(row.number);
+  // The task-only trust fields appended to the same status comment (#49 S5); a read failure leaves the existing body.
+  const deliverySummary = await readTaskDeliverySummary(store, taskId, { now: Date.now() }).catch(() => null);
   // Once a continuous multi-round task enters Round 2+ PR revisions, never mutate or regress the
   // original Issue's labels or status comment once PR opening has been settled (or while non-PR states run).
   const inputRound = (() => { try { return Number(inputOf(store, task.input).round || 1); } catch { return 1; } })();
@@ -368,7 +379,7 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
         AND EXISTS (SELECT 1 FROM tasks WHERE id=${taskId} AND status=${now.status})`;
   };
   try {
-    if (typeof client === 'function' && !changeDeveloping && !changeNeedsHuman && !markDeveloped && sha(renderProgress(row, task, configuredRedactor(store), now)) === row.body_sha) {
+    if (typeof client === 'function' && !changeDeveloping && !changeNeedsHuman && !markDeveloped && sha(renderProgress(row, task, configuredRedactor(store), now, deliverySummary)) === row.body_sha) {
       await settled();
       return true;
     }
@@ -402,7 +413,7 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
     }
     const redactor = registeredRedactor(store);
     for (const value of github.redactor?.values ?? []) redactor.add(value);
-    const body = renderProgress(row, task, redactor, now), digest = sha(body);
+    const body = renderProgress(row, task, redactor, now, deliverySummary), digest = sha(body);
     if (digest !== row.body_sha) {
       const marker = `<!-- dept-bot:development-status:${taskId} -->`;
       let id: string | null = row.comment_id ? String(row.comment_id) : null;

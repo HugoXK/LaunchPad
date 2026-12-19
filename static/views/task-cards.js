@@ -90,6 +90,136 @@ function progressElapsedSummary(v) {
   if (v.running) parts.push(`运行中 ${v.running}`);
   return v.total ? `共 ${v.total} 条${parts.length ? ' · ' + parts.join(' · ') : ''}` : '暂无';
 }
+// Read-only trust-delivery summary (#49 S5): reuses the #44 walkthrough/compliance shapes and adds the task-only
+// delivery_summary fields. The server sends whitelisted, redacted fields; the panel only renders them, it never
+// replaces the PR description or the published summary comment.
+let currentTaskDeliverySummary = null;
+const deliveryMilestoneLabels = { start: '开始', plan: '方案', completed: '完成', stopped: '停止', steering: '人工指导' };
+const deliveryVerifyLabels = { passed: ['通过', 'success'], failed: ['失败', 'danger'], running: ['运行中', 'info'] };
+function deliverySummaryTime(at) { if (!at) return ''; const ms = Date.parse(at); return Number.isNaN(ms) ? '' : timestamp(at); }
+function deliverySummarySections(summary) {
+  const nodes = [];
+  const data = summary?.delivery_summary;
+  if (!data) return nodes;
+  const section = (title, testid, content) => {
+    const box = element('div', '', 'task-delivery-section');
+    box.dataset.testid = testid;
+    box.append(element('h4', title, 'task-delivery-section-title'), content);
+    nodes.push(box);
+  };
+  const muted = text => element('p', text, 'muted');
+  const list = (items, className) => {
+    const ul = element('ul', '', className || 'task-delivery-list');
+    for (const item of items) { const li = element('li', ''); if (item instanceof Node) li.append(item); else li.textContent = String(item); ul.append(li); }
+    return ul;
+  };
+  const labeled = (title, ...values) => { const p = element('p', '', 'task-delivery-line'); p.append(element('strong', title + '：', 'task-delivery-key'), ...values); return p; };
+  const intent = data.intent;
+  if (intent && (intent.goal || intent.criteria?.length)) {
+    const wrap = element('div');
+    if (intent.goal) wrap.append(element('p', intent.goal, 'say'));
+    if (intent.criteria?.length) wrap.append(element('p', '验收标准', 'muted'), list(intent.criteria));
+    section('改动意图', 'delivery-summary-intent', wrap);
+  } else section('改动意图', 'delivery-summary-intent', muted('暂无改动意图记录。'));
+
+  if (summary.walkthrough?.layers?.length) {
+    const wrap = element('div');
+    const ol = element('ol', '', 'task-delivery-walkthrough');
+    for (const layer of summary.walkthrough.layers) {
+      const li = element('li', '');
+      li.append(element('strong', layer.title || ''));
+      if (layer.summary) li.append(element('p', layer.summary));
+      if (layer.files?.length) {
+        const files = element('ul', '', 'task-delivery-files');
+        for (const file of layer.files) { const fi = element('li', ''); fi.append(element('code', file)); files.append(fi); }
+        li.append(files);
+      }
+      ol.append(li);
+    }
+    wrap.append(ol);
+    if (summary.walkthrough.impact) wrap.append(labeled('影响面', element('span', summary.walkthrough.impact)));
+    section('分层改动导读', 'delivery-summary-walkthrough', wrap);
+  } else section('分层改动导读', 'delivery-summary-walkthrough', muted('暂无分层改动导读记录。'));
+
+  if (summary.compliance?.length) {
+    const wrap = element('div', '', 'task-delivery-compliance');
+    for (const entry of summary.compliance) {
+      const box = element('div', '', 'task-delivery-compliance-issue');
+      box.append(element('strong', 'Issue #' + entry.issue_number + ' 验收对照'));
+      const ul = element('ul', '', 'task-delivery-list');
+      for (const req of entry.requirements || []) {
+        const li = element('li', '');
+        const [label, tone] = req.status === 'missing' ? ['疑似遗漏', 'warning'] : ['已覆盖', 'success'];
+        li.append(badge(label, tone), element('span', req.requirement || ''));
+        if (req.evidence) li.append(element('span', '（' + req.evidence + '）', 'muted'));
+        ul.append(li);
+      }
+      box.append(ul);
+      wrap.append(box);
+    }
+    section('关联 Issue 验收对照', 'delivery-summary-compliance', wrap);
+  } else section('关联 Issue 验收对照', 'delivery-summary-compliance', muted('暂无关联 Issue 验收对照记录。'));
+
+  if (data.milestones?.length) {
+    const ol = element('ol', '', 'task-delivery-milestones');
+    for (const milestone of data.milestones) {
+      const li = element('li', '');
+      const head = element('div', '', 'task-delivery-milestone-head');
+      head.append(badge(deliveryMilestoneLabels[milestone.key] || milestone.key, milestone.key === 'steering' ? 'info' : ''));
+      const when = deliverySummaryTime(milestone.at);
+      if (when) head.append(element('span', when, 'muted'));
+      if (milestone.actor) head.append(element('span', '· ' + milestone.actor, 'muted'));
+      li.append(head);
+      if (milestone.summary) li.append(element('p', milestone.summary));
+      if (milestone.items?.length) li.append(labeled('主要改动', element('span', milestone.items.join('；'))));
+      if (milestone.acceptance?.length) li.append(labeled('验收', element('span', milestone.acceptance.join('；'))));
+      if (milestone.tests?.length) li.append(labeled('测试', element('span', milestone.tests.join('；'))));
+      if (milestone.human_action) li.append(labeled('需要人做的', element('span', milestone.human_action)));
+      ol.append(li);
+    }
+    section('过程里程碑', 'delivery-summary-milestones', ol);
+  } else section('过程里程碑', 'delivery-summary-milestones', muted('暂无过程里程碑记录。'));
+
+  const verification = data.verification || {};
+  const verifyWrap = element('div');
+  if (verification.total || verification.commands?.length || verification.reported_tests?.length) {
+    if (verification.total) verifyWrap.append(element('p', `通过 ${verification.passed || 0} · 失败 ${verification.failed || 0} · 运行中 ${verification.running || 0}`, 'muted'));
+    if (verification.commands?.length) {
+      const ul = element('ul', '', 'task-delivery-verify-list');
+      for (const item of verification.commands) {
+        const [label, tone] = deliveryVerifyLabels[item.state] || [item.state || '已执行', ''];
+        const li = element('li', '');
+        li.append(badge(label, tone), element('code', item.command || '—'));
+        if (item.state !== 'running' && item.exit_code !== null && item.exit_code !== undefined) li.append(element('span', '退出码 ' + item.exit_code, 'muted'));
+        const when = deliverySummaryTime(item.at);
+        if (when) li.append(element('span', when, 'muted'));
+        ul.append(li);
+      }
+      verifyWrap.append(ul);
+    }
+    if (verification.reported_tests?.length) verifyWrap.append(labeled('已汇报测试', element('span', verification.reported_tests.join('；'))));
+    section('验证证据', 'delivery-summary-verification', verifyWrap);
+  } else section('验证证据', 'delivery-summary-verification', muted('暂无验证证据记录。'));
+
+  if (data.risks_and_assumptions?.length) section('已知风险与假设', 'delivery-summary-risks', list(data.risks_and_assumptions));
+  else section('已知风险与假设', 'delivery-summary-risks', muted('暂无已知风险与假设记录。'));
+  return nodes;
+}
+function renderTaskDeliverySummary(summary) {
+  const host = $('task-delivery-summary');
+  currentTaskDeliverySummary = summary && summary.delivery_summary ? summary : null;
+  if (!host) return;
+  host.replaceChildren();
+  if (!currentTaskDeliverySummary) { host.hidden = true; return; }
+  host.hidden = false;
+  const head = element('div', '', 'task-delivery-head');
+  head.append(element('h3', '交付信任摘要', 'task-delivery-title'));
+  const meta = element('div', '', 'task-delivery-meta');
+  if (currentTaskDeliverySummary.target?.type && currentTaskDeliverySummary.target.number) meta.append(badge((currentTaskDeliverySummary.target.type === 'pr' ? 'PR #' : 'Issue #') + currentTaskDeliverySummary.target.number, 'info'));
+  meta.append(element('span', '只读汇总，来自任务记录、里程碑、验证命令与最新检视结果。', 'muted'));
+  head.append(meta);
+  host.append(head, ...deliverySummarySections(currentTaskDeliverySummary));
+}
 const evidenceSource = source => source === 'policy_validation' ? '历史策略校验' : /^task_history:\d+$/.test(source) ? '任务记录 #' + source.slice(13) : source;
 // Goal, candidate, evidence, acceptance and publication, each read from the task's own record. A part that has not
 // happened yet says what produces it, so the card never looks like a plan the page made up.
@@ -415,6 +545,13 @@ function resultCard(task) {
   } else if (!review) {
     section.append(facts([['分支', result.branch], ['PR', result.pr_url ? link(result.pr_url, 'PR #' + result.pr_number) : null],
       ['测试', result.validation?.command && result.validation?.exit_code !== undefined ? `${result.validation.command} · 退出码 ${result.validation.exit_code}` : (result.test_command || result.validation?.command || null)], ['提交', result.sha?.slice(0, 12)]]));
+  }
+  // Non-PR results show the same trust-delivery structure in the task result card (#49 S5) as well as the dedicated block.
+  if (!review && !result.pr_url && currentTaskDeliverySummary?.delivery_summary) {
+    const box = element('div', '', 'task-delivery-embedded');
+    box.dataset.testid = 'task-result-delivery-summary';
+    box.append(element('h4', '交付信任摘要', 'task-delivery-title'), ...deliverySummarySections(currentTaskDeliverySummary));
+    section.append(box);
   }
   return section;
 }

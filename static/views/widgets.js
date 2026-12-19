@@ -200,8 +200,11 @@ function ensureTaskDetailView() {
     const progressBox = slot('section', 'task-progress', 'task-progress');
     progressBox.hidden = true;
     progressBox.setAttribute('aria-label', '任务过程进度');
+    const deliveryBox = slot('section', 'task-delivery-summary', 'task-delivery-summary');
+    deliveryBox.hidden = true;
+    deliveryBox.setAttribute('aria-label', '交付信任摘要');
     const evidenceHost = slot('div', 'task-browser-evidence', 'task-browser-evidence');
-    summaryCard.append(topRow, err, title, goalBox, nextSec, faultBox, progressBox, extBar, flowBar, evidenceHost);
+    summaryCard.append(topRow, err, title, goalBox, nextSec, faultBox, progressBox, deliveryBox, extBar, flowBar, evidenceHost);
 
     const traceSec = slot('section', 'task-layout', 'task-trace-section');
     traceSec.setAttribute('aria-labelledby', 'timeline-heading');

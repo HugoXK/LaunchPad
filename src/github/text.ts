@@ -1,5 +1,6 @@
 import { groupIssueFindings, missingDetails } from './issue-missing.js';
 import type { ReviewWalkthrough, IssueCompliance } from '../review/walkthrough.js';
+import { renderDeliverySummaryMarkdown, type DeliverySummary } from '../tasks/delivery-summary.js';
 
 // Titles and commit messages have their own contract, separate from review/comment templates.
 export function shortTitle(value: string, limit = 160): string {
@@ -178,6 +179,7 @@ export function summaryComment(o: {
   conclusion?: string | null, recommendation?: string | null, overview: string, discussion: string[], coverage: string, human: HumanItem[],
   resolved: Place[], open?: Place[], pending?: PendingItem[], skipped?: SkippedItem[], humanDecision?: SummaryHumanDecision | null,
   walkthrough?: ReviewWalkthrough | null, compliance?: IssueCompliance[] | null,
+  deliverySummary?: DeliverySummary | null,
 }): string {
   const w = words[o.language], parts: string[] = [];
   const issue = o.kind === 'issue' || (o.kind === undefined && (o.conclusion !== undefined || o.humanDecision !== undefined));
@@ -203,6 +205,7 @@ export function summaryComment(o: {
     const rows = entry.requirements.map(req => `- ${req.status === 'missing' ? w.complianceMissing : w.complianceCovered}${w.colon}${String(req.requirement || '').trim()}${req.evidence ? w.paren(String(req.evidence).trim()) : ''}`);
     parts.push([`**${w.compliance(Number(entry.issue_number))}**`, ...rows].join('\n'));
   }
+  if (o.deliverySummary) parts.push(...renderDeliverySummaryMarkdown(o.deliverySummary, o.language));
   parts.push(o.overview);
   const questionVisible = issue && decision?.question && o.human.length && !o.human.some(item => dedupeKey(item.text).includes(dedupeKey(decision.question!)));
   if (questionVisible) parts.push(`**${needsInfo ? w.needsInfo : w.needsDecision}**${w.colon}${decision!.question}`);

@@ -10,6 +10,7 @@ import { indexedReviewSummary, recordBotPrHead, saveReviewSummary } from '../rev
 import { assertTaskExternalEffect } from '../tasks/management.js';
 import { objectReviewPublishHistory, recordReviewPublishState, reviewPacingConfig } from '../review/pacing.js';
 import { tracePublication } from '../tasks/trace.js';
+import type { DeliverySummary } from '../tasks/delivery-summary.js';
 
 /**
  * A bot pull request now at `sha`. Only a confirmed head and its refreshed description count, once across retries. `revisions`
@@ -201,15 +202,16 @@ export class Publisher {
     const recommendation=!pr&&typeof result.recommendation==='string'&&result.recommendation.trim()?result.recommendation.trim():null;
     const walkthrough=pr&&result.walkthrough&&typeof result.walkthrough==='object'?result.walkthrough:null;
     const compliance=pr&&Array.isArray(result.compliance)?result.compliance:[];
+    const deliverySummary=result.delivery_summary&&typeof result.delivery_summary==='object'&&!Array.isArray(result.delivery_summary)?result.delivery_summary as DeliverySummary:null;
     // Every review publishes one summary discussion comment, even when all findings are inline; later reviews of the same
     // Issue or PR edit it. Skip a no-op PATCH when nothing semantically changed (same commit, same summary/findings, no
     // new inline comments, no newly resolved threads, and no explicit person trigger to acknowledge).
     const count=await this.earlierReviews(objectNumber),conclusion=!pr&&typeof result.conclusion==='string'?result.conclusion:null;
-    const semanticSha=sha(JSON.stringify({language,kind:pr?'pr':'issue',conclusion,recommendation,humanDecision,overview:text.overview,discussion:text.discussion,coverage,human,resolved,pending,skipped,walkthrough,compliance,sha:result.reviewed_sha}));
+    const semanticSha=sha(JSON.stringify({language,kind:pr?'pr':'issue',conclusion,recommendation,humanDecision,overview:text.overview,discussion:text.discussion,coverage,human,resolved,pending,skipped,walkthrough,compliance,deliverySummary,sha:result.reviewed_sha}));
     const skipUnchanged=!inline.length&&!resolved.length&&!options.trigger?.actor;
     const body=summaryComment({language,kind:pr?'pr':'issue',conclusion,
       overview:text.overview,discussion:text.discussion,coverage,human,resolved,pending,skipped,humanDecision,recommendation,
-      ...(walkthrough?{walkthrough}:{}), ...(compliance.length?{compliance}:{}),
+      ...(walkthrough?{walkthrough}:{}), ...(compliance.length?{compliance}:{}), ...(deliverySummary?{deliverySummary}:{}),
       review:{count:count+1,at:new Date().toISOString().replace('T',' ').slice(0,16)+' UTC',sha:result.reviewed_sha,actor:options.trigger?.actor,url:options.trigger?.url,what:options.trigger?.what}});
     outputs.push({...await this.summary(body,objectNumber,{semanticSha,skipUnchanged}),...(resolved.length?{resolved_threads:resolved.map(r=>r.id),resolved_comments:resolved.map(r=>Number(r.id))}:{})});
     await this.validate();return outputs;
