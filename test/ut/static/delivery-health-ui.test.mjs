@@ -361,6 +361,281 @@ test('collaboration workbench renders top delivery guardrails strip and high-ris
   assert.ok(boardText.includes('有合并冲突'));
 });
 
+const sampleObservability = {
+  definitions_version: '2026-12-01',
+  window: { from: '2026-12-05T00:00:00.000Z', to: '2026-12-12T12:00:00.000Z', days: 7 },
+  funnel: {
+    opened: 12, opened_default: 11, merged_default: 10, merged_other: 1, closed_unmerged: 2,
+    closed_unmerged_rate_pct: 14.3, net_backlog_change: 0,
+    human: { prs: 8, share_pct: 66.7, merged: 6, closed_unmerged: 2, adoption_rate_pct: 75, multi_round_prs: 3, multi_round_adoption_rate_pct: 66.7, median_changed_lines: 180, reverts: 1, revert_rate_per_1k: 166.7 },
+    bot: { prs: 4, share_pct: 33.3, merged: 4, closed_unmerged: 0, adoption_rate_pct: 100, multi_round_prs: 1, multi_round_adoption_rate_pct: 100, median_changed_lines: 90, reverts: 0, revert_rate_per_1k: 0 },
+  },
+  wip: {
+    open_total: 5, draft: 1, non_draft: 4, waiting_review: 2, waiting_author: 1, waiting_ci: 1, conflicted: 1,
+    aging_buckets: { lt_24h: 1, d1_3: 2, d3_7: 1, gt_7d: 1 },
+    oldest: [
+      { pr_number: 42, title: 'ci: rotate release workflow', age_hours: 30, is_draft: false, is_bot_pr: false, author_login: 'dev-alice', mergeable_state: 'dirty', waiting_on: 'conflict', review_rounds: 2, latest_ai_review_verdict: 'must_fix' },
+      { pr_number: 43, title: 'feat: add export', age_hours: 200, is_draft: false, is_bot_pr: true, author_login: 'bot', mergeable_state: 'clean', waiting_on: 'review', review_rounds: 1, latest_ai_review_verdict: null },
+    ],
+  },
+  dwell: {
+    draft_to_ready: { samples: 4, p50_hours: 2, p90_hours: 6 },
+    ready_to_merge: { samples: 10, p50_hours: 12.5, p90_hours: 54 },
+    ttfr: {
+      samples: 8, p50_hours: 1.5, p90_hours: 4, within_30m_pct: 62.5, within_1h_pct: 87.5,
+      working_hours: { samples: 5, p50_hours: 1.2, p90_hours: 3 },
+      non_working_hours: { samples: 3, p50_hours: 2.2, p90_hours: 5 },
+    },
+    review_to_approval: { samples: 7, p50_hours: 8, p90_hours: 20 },
+    approval_to_merge: { samples: 6, p50_hours: 1, p90_hours: 3 },
+    review_rounds: { samples: 10, p50: 2, p95: 4 },
+    changes_requested_rate_pct: 20,
+    changes_requested_samples: 10,
+  },
+  conflicts: {
+    open_non_draft: 4, conflicted: 1, open_conflict_ratio_pct: 25,
+    ever_conflicted_merged_samples: 10, ever_conflicted_rate_pct: 20,
+    resolution_count: { samples: 10, p50: 1, p90: 3 },
+    hotspots: [
+      { path: 'src/app.ts', pr_count: 3, concurrent_pr_count: 2, conflicted_pr_count: 2 },
+      { path: 'src/index.ts', pr_count: 2, concurrent_pr_count: 1, conflicted_pr_count: 1 },
+    ],
+    hotspots_available: true,
+  },
+  quality_review: {
+    merged_default_samples: 10, review_coverage_rate_pct: 80, bare_merge_rate_pct: 20, bare_merge_count: 2,
+    formal_approved_rate_pct: 80, human_approved_rate_pct: 60, ai_approved_rate_pct: 30, short_term_rework_files: [],
+  },
+  ai_review: {
+    available: true, findings_total: 10, must_fix_total: 4, resolved_total: 7, must_fix_resolved_total: 3,
+    dismissed_total: 1, resolution_rate_pct: 70, must_fix_resolution_rate_pct: 75, dismissed_rate_pct: 10,
+    avg_blocking_per_pr: 0.4, merged_context_prs: 10,
+  },
+  issues: {
+    available: true, opened: 6, closed: 5, open_backlog: 3, net_change: 1, response_coverage_pct: 83.3,
+    ttfr: { samples: 5, p50_hours: 2, p90_hours: 8, within_30m_pct: 40, within_1h_pct: 60, working_hours: { samples: 3, p50_hours: 1, p90_hours: 3 }, non_working_hours: { samples: 2, p50_hours: 3, p90_hours: 9 } },
+    close_cycle: { samples: 5, p50_hours: 24, p90_hours: 72 },
+    lead_time: { samples: 4, p50_hours: 6, p90_hours: 20 },
+    waiting_human_avg_hours: 4, waiting_human_p90_hours: 9,
+  },
+  ci_gate: {
+    available: true, first_pass_rate_pct: 80, rerun_waste_rate_pct: 10,
+    duration: { samples: 12, p50_hours: 0.5, p90_hours: 1.5 }, runs: 12,
+    queue_exit_rate_pct: 5, queue_exit_available: true,
+  },
+  ai_roi: { non_working_share_pct: 30, non_working_samples: 10, tasks: [] },
+  notes: [],
+};
+
+const sampleObservabilityTimeseries = [
+  {
+    week_start: '2026-11-02', merged_count: 6, merge_p50_hours: 8, merge_p90_hours: 30, reverts_count: 0,
+    revert_rate_per_1k: 0, fix_forward_count: 0, formal_approved_rate_pct: null, human_approved_rate_pct: null,
+    ai_approved_rate_pct: null, opened_count: 8, closed_unmerged_count: 1, ttfr_p50_hours: 1,
+    ttfr_p90_hours: 3, feedback_within_30m_pct: 60, feedback_within_1h_pct: 80, conflict_ratio_pct: 10,
+    ever_conflicted_rate_pct: 5, review_coverage_rate_pct: 80, bare_merge_rate_pct: 20,
+    ai_resolution_rate_pct: 70, ai_dismissed_rate_pct: 10, issue_created_count: 4, issue_closed_count: 3,
+    issue_close_p50_hours: 12, ci_first_pass_rate_pct: 80, ci_rerun_rate_pct: 10, ci_duration_p50_hours: 0.5,
+  },
+  {
+    week_start: '2026-11-09', merged_count: 10, merge_p50_hours: 12.5, merge_p90_hours: 54, reverts_count: 1,
+    revert_rate_per_1k: 100, fix_forward_count: 2, formal_approved_rate_pct: null, human_approved_rate_pct: null,
+    ai_approved_rate_pct: null, opened_count: 12, closed_unmerged_count: 2, ttfr_p50_hours: 1.5,
+    ttfr_p90_hours: 4, feedback_within_30m_pct: 62.5, feedback_within_1h_pct: 87.5, conflict_ratio_pct: 25,
+    ever_conflicted_rate_pct: 20, review_coverage_rate_pct: 80, bare_merge_rate_pct: 20,
+    ai_resolution_rate_pct: 70, ai_dismissed_rate_pct: 10, issue_created_count: 6, issue_closed_count: 5,
+    issue_close_p50_hours: 24, ci_first_pass_rate_pct: 75, ci_rerun_rate_pct: 15, ci_duration_p50_hours: 0.75,
+  },
+];
+
+function observabilitySnapshot() {
+  const { weekly_trend: _legacyTrend, ...rest } = sampleDeliverySnapshot;
+  return { ...rest, observability: sampleObservability, timeseries: sampleObservabilityTimeseries };
+}
+
+test('delivery observability UI renders metric trend switcher, four-stage funnel, aging buckets and conflict hotspots without extra requests', async () => {
+  const calls = [];
+  const page = loadConsole(['static/app.js', 'static/views.js', 'static/overview.js'], (method, path) => {
+    calls.push(`${method} ${path}`);
+    return [200, {}];
+  });
+  const win = page.run('window');
+  const ctrl = win.createDeliveryHealthDashboard({ repositoryId: '101', initialData: observabilitySnapshot(), canConfigure: true });
+  const section = ctrl.section;
+
+  assert.ok(findByTestId(section, 'delivery-observability-panel'));
+  const funnel = findByTestId(section, 'delivery-dwell-funnel');
+  assert.ok(funnel);
+  const funnelText = textOf(funnel);
+  for (const label of ['Draft → Ready', '首次有效反馈（TTFR）', '首次反馈 → 正式批准', '获批 → 合入', 'P50 2.0h', 'P90 6.0h', '样本 4', '30 分钟内 62.5%', '1 小时内 87.5%']) {
+    assert.ok(funnelText.includes(label), `funnel shows ${label}`);
+  }
+  assert.ok(findByTestId(funnel, 'delivery-dwell-stage-draft_to_ready'));
+  assert.ok(findByTestId(funnel, 'delivery-dwell-stage-approval_to_merge'));
+
+  const aging = findByTestId(section, 'delivery-aging-buckets');
+  assert.ok(aging);
+  const agingText = textOf(aging);
+  for (const label of ['<24 小时', '1~3 天', '3~7 天', '>7 天', 'PR #42', 'ci: rotate release workflow', '有合并冲突 · 等待解冲', '滞留 30.0h']) {
+    assert.ok(agingText.includes(label), `aging shows ${label}`);
+  }
+  assert.ok(findByTestId(aging, 'delivery-aging-oldest'));
+
+  const hotspots = findByTestId(section, 'delivery-conflict-hotspots');
+  assert.ok(hotspots);
+  const hotspotText = textOf(hotspots);
+  for (const label of ['src/app.ts', 'src/index.ts', '开放冲突率 25.0%', '合入前曾经冲突率 20.0%', '并发 PR']) {
+    assert.ok(hotspotText.includes(label), `hotspots show ${label}`);
+  }
+  assert.ok(findByTestId(hotspots, 'delivery-hotspot-table'));
+
+  let trend = findByTestId(section, 'delivery-observability-trend');
+  assert.ok(trend);
+  assert.equal(trend.dataset.metric, 'throughput');
+  assert.match(trend.getAttribute('aria-label'), /PR 吞吐/);
+  assert.ok(calls.every(call => call.startsWith('GET /api/') === false), 'rendering the new sections issues no extra API request');
+
+  findByTestId(section, 'delivery-trend-metric-merge_time').click();
+  await settle();
+  trend = findByTestId(section, 'delivery-observability-trend');
+  assert.equal(trend.dataset.metric, 'merge_time');
+  assert.match(trend.getAttribute('aria-label'), /合入耗时 P50\/P90/);
+  assert.equal(findByTestId(section, 'delivery-trend-metric-merge_time').getAttribute('aria-pressed'), 'true');
+  assert.equal(findByTestId(section, 'delivery-trend-metric-throughput').getAttribute('aria-pressed'), 'false');
+
+  findByTestId(section, 'delivery-trend-metric-conflict').click();
+  await settle();
+  trend = findByTestId(section, 'delivery-observability-trend');
+  assert.equal(trend.dataset.metric, 'conflict');
+  assert.match(trend.getAttribute('aria-label'), /冲突率/);
+  assert.ok(calls.every(call => call.startsWith('GET /api/') === false), 'switching metrics stays client-side');
+});
+
+test('delivery observability Before/After comparison validates dates, fetches the compare API and renders deltas', async () => {
+  const calls = [];
+  const compareResponse = {
+    definitions_version: '2026-12-01',
+    base: { from: '2026-11-01T00:00:00.000Z', to: '2026-11-07T23:59:59.999Z' },
+    compare: { from: '2026-11-08T00:00:00.000Z', to: '2026-11-14T23:59:59.999Z' },
+    rows: [
+      { id: 'pr_merged', label: 'PR 合入数', category: 'funnel', unit: 'count', base: 2, compare: 4, absolute_delta: 2, relative_delta_pct: 100, base_samples: null, compare_samples: null },
+      { id: 'ttfr', label: '首次有效反馈等待（TTFR）', category: 'dwell', unit: 'hours', base: 4.5, compare: 1.5, absolute_delta: -3, relative_delta_pct: -66.7, base_samples: 4, compare_samples: 5 },
+      { id: 'bare_merge_rate', label: '零审阅裸合率', category: 'review', unit: 'pct', base: 20, compare: 10, absolute_delta: -10, relative_delta_pct: -50, base_samples: 4, compare_samples: 5 },
+    ],
+  };
+  const page = loadConsole(['static/app.js', 'static/views.js', 'static/overview.js'], (method, path) => {
+    calls.push({ method, path });
+    if (path.includes('/pr-metrics/compare?')) return [200, compareResponse];
+    return [200, {}];
+  });
+  const win = page.run('window');
+  const ctrl = win.createDeliveryHealthDashboard({ repositoryId: '101', initialData: observabilitySnapshot(), canConfigure: true });
+  const section = ctrl.section;
+  let form = findByTestId(section, 'delivery-compare-form');
+  assert.ok(form);
+
+  // Invalid range stays client-side with an explicit error.
+  form.querySelector('[data-testid=delivery-compare-base_from]').value = '2026-11-10';
+  form.querySelector('[data-testid=delivery-compare-base_to]').value = '2026-11-01';
+  await form.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+  assert.equal(calls.filter(c => c.path.includes('/pr-metrics/compare?')).length, 0);
+  assert.match(textOf(findByTestId(section, 'delivery-compare-panel')), /基准开始日期不能晚于基准结束日期/);
+
+  form = findByTestId(section, 'delivery-compare-form');
+  form.querySelector('[data-testid=delivery-compare-base_from]').value = '2026-11-01';
+  form.querySelector('[data-testid=delivery-compare-base_to]').value = '2026-11-07';
+  form.querySelector('[data-testid=delivery-compare-compare_from]').value = '2026-11-08';
+  form.querySelector('[data-testid=delivery-compare-compare_to]').value = '2026-11-14';
+  await form.listeners.submit[0]({ preventDefault() {} });
+  await settle();
+
+  const compareCall = calls.find(c => c.path.includes('/pr-metrics/compare?'));
+  assert.ok(compareCall, 'compare API is requested');
+  const query = new URL(`http://localhost${compareCall.path}`).searchParams;
+  assert.equal(query.get('base_from'), '2026-11-01T00:00:00.000Z');
+  assert.equal(query.get('base_to'), '2026-11-07T23:59:59.999Z');
+  assert.equal(query.get('compare_from'), '2026-11-08T00:00:00.000Z');
+  assert.equal(query.get('compare_to'), '2026-11-14T23:59:59.999Z');
+
+  const table = findByTestId(section, 'delivery-compare-table');
+  assert.ok(table);
+  const tableText = textOf(table);
+  for (const label of ['PR 合入数', '首次有效反馈等待（TTFR）', '零审阅裸合率', '+2.0', '+100.0%', '-3.0h', '-66.7%', '-50.0%']) {
+    assert.ok(tableText.includes(label), `compare table shows ${label}`);
+  }
+  assert.ok(textOf(findByTestId(section, 'delivery-compare-panel')).includes('2026-11-01'));
+});
+
+test('delivery observability drill-down fetches aging PRs, issue lifecycle and hotspot files with concrete links', async () => {
+  const calls = [];
+  const page = loadConsole(['static/app.js', 'static/views.js', 'static/overview.js'], (method, path) => {
+    calls.push({ method, path });
+    if (path.includes('/pr-metrics/drilldown?')) {
+      const query = new URL(`http://localhost${path}`).searchParams;
+      const kind = query.get('kind');
+      if (kind === 'aging') {
+        return [200, { kind, items: [{ pr_number: 42, title: 'ci: rotate release workflow', age_hours: 30, is_draft: false, is_bot_pr: false, author_login: 'dev-alice', mergeable_state: 'dirty', waiting_on: 'conflict', review_rounds: 2, latest_ai_review_verdict: null }] }];
+      }
+      if (kind === 'issues') {
+        return [200, { kind, items: [{ issue_number: 7, title: 'Fix cold start', state: 'open', is_bot_issue: false, created_at: '2026-12-01T00:00:00.000Z', closed_at: null, first_effective_response_at: '2026-12-01T01:00:00.000Z', ttfr_hours: 1, close_cycle_hours: null, reopened_count: 0, waiting_human: true }] }];
+      }
+      if (kind === 'conflict_hotspots') {
+        return [200, { kind, available: true, items: [{ path: 'src/app.ts', pr_count: 3, concurrent_pr_count: 2, conflicted_pr_count: 2 }] }];
+      }
+    }
+    return [200, {}];
+  });
+  const win = page.run('window');
+  const ctrl = win.createDeliveryHealthDashboard({ repositoryId: '101', initialData: observabilitySnapshot(), canConfigure: true });
+  const section = ctrl.section;
+
+  findByTestId(section, 'delivery-drill-aging').click();
+  await settle();
+  let drillCall = calls.find(c => c.path.includes('/pr-metrics/drilldown?'));
+  assert.ok(drillCall);
+  let query = new URL(`http://localhost${drillCall.path}`).searchParams;
+  assert.equal(query.get('kind'), 'aging');
+  assert.equal(query.get('window'), '7d');
+  let panel = findByTestId(section, 'delivery-drill-panel');
+  assert.ok(panel);
+  assert.equal(panel.dataset.kind, 'aging');
+  assert.match(textOf(panel), /PR #42/);
+  assert.match(textOf(panel), /ci: rotate release workflow/);
+  assert.match(textOf(panel), /有合并冲突 · 等待解冲/);
+  let prLinks = [];
+  walk(panel, node => { if (node.tagName === 'A' && String(node.textContent).includes('PR #42')) prLinks.push(node); });
+  assert.equal(prLinks.length, 1);
+  assert.equal(prLinks[0].href, 'https://github.com/acme/app/pull/42');
+  assert.equal(prLinks[0].target, '_blank');
+
+  findByTestId(section, 'delivery-drill-issues').click();
+  await settle();
+  drillCall = calls.filter(c => c.path.includes('/pr-metrics/drilldown?')).at(-1);
+  query = new URL(`http://localhost${drillCall.path}`).searchParams;
+  assert.equal(query.get('kind'), 'issues');
+  panel = findByTestId(section, 'delivery-drill-panel');
+  assert.equal(panel.dataset.kind, 'issues');
+  assert.match(textOf(panel), /Issue #7/);
+  assert.match(textOf(panel), /Fix cold start/);
+  assert.match(textOf(panel), /等待人工决策/);
+  assert.match(textOf(panel), /首次响应 1.0h/);
+  let issueLinks = [];
+  walk(panel, node => { if (node.tagName === 'A' && String(node.textContent).includes('Issue #7')) issueLinks.push(node); });
+  assert.equal(issueLinks.length, 1);
+  assert.equal(issueLinks[0].href, 'https://github.com/acme/app/issues/7');
+
+  findByTestId(section, 'delivery-drill-hotspots').click();
+  await settle();
+  drillCall = calls.filter(c => c.path.includes('/pr-metrics/drilldown?')).at(-1);
+  query = new URL(`http://localhost${drillCall.path}`).searchParams;
+  assert.equal(query.get('kind'), 'conflict_hotspots');
+  panel = findByTestId(section, 'delivery-drill-panel');
+  assert.equal(panel.dataset.kind, 'conflict_hotspots');
+  assert.match(textOf(panel), /src\/app\.ts/);
+  assert.match(textOf(panel), /并发 PR 2/);
+});
+
 test('single-repo public board static script renders delivery health blocks across overview, prs, and ci tabs', () => {
   const appSrc = readFileSync(new URL('../../../public-board/single-repo/static/app.js', import.meta.url), 'utf8');
   assert.ok(appSrc.includes('./data/delivery-health.json'));

@@ -76,6 +76,498 @@ function fmtDeliveryPermille(val) {
   return `${Number(val).toFixed(1)}‰`;
 }
 
+// #42 phase B: single-repo delivery observability UI. Everything here reads the existing
+// /api/repositories/:id/pr-metrics/* endpoints and shares their metric definitions.
+const DELIVERY_OBS_TREND_METRICS = [
+  { key: 'throughput', label: 'PR 吞吐', unit: 'count', series: [{ field: 'merged_count', label: '合入' }, { field: 'opened_count', label: '新建' }] },
+  { key: 'merge_time', label: '合入耗时 P50/P90', unit: 'hours', series: [{ field: 'merge_p50_hours', label: 'P50' }, { field: 'merge_p90_hours', label: 'P90' }] },
+  { key: 'ttfr', label: '首次反馈 TTFR P50/P90', unit: 'hours', series: [{ field: 'ttfr_p50_hours', label: 'P50' }, { field: 'ttfr_p90_hours', label: 'P90' }] },
+  { key: 'conflict', label: '冲突率', unit: 'pct', series: [{ field: 'conflict_ratio_pct', label: '开放冲突率' }, { field: 'ever_conflicted_rate_pct', label: '曾经冲突率' }] },
+  { key: 'revert', label: '回退率', unit: 'per_1k', series: [{ field: 'revert_rate_per_1k', label: '回退率' }] },
+  { key: 'bare_merge', label: '零审阅裸合率', unit: 'pct', series: [{ field: 'bare_merge_rate_pct', label: '裸合率' }] },
+  { key: 'ci_pass', label: 'CI 首次通过率', unit: 'pct', series: [{ field: 'ci_first_pass_rate_pct', label: '首次通过率' }] },
+  { key: 'ci_duration', label: 'CI 耗时 P50', unit: 'hours', series: [{ field: 'ci_duration_p50_hours', label: 'P50' }] },
+  { key: 'issue_close', label: 'Issue 关闭周期 P50', unit: 'hours', series: [{ field: 'issue_close_p50_hours', label: 'P50' }] },
+];
+const DELIVERY_WAITING_LABELS = { conflict: '等待解冲', author: '等待作者', ci: '等待 CI', review: '等待审阅' };
+const DELIVERY_AGING_BUCKET_META = [
+  ['lt_24h', '<24 小时'],
+  ['d1_3', '1~3 天'],
+  ['d3_7', '3~7 天'],
+  ['gt_7d', '>7 天'],
+];
+const DELIVERY_DRILL_TITLES = {
+  aging: '滞留 PR 明细下钻',
+  conflict_hotspots: '冲突热点文件下钻',
+  issues: 'Issue 生命周期下钻',
+};
+
+function deliverySvgEl(tag, attrs = {}) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  return node;
+}
+
+function deliveryGithubUrl(fullName, kind, number) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(String(fullName || ''))) return null;
+  if (!/^\d+$/.test(String(number))) return null;
+  const segment = kind === 'issue' ? 'issues' : 'pull';
+  return `https://github.com/${fullName}/${segment}/${number}`;
+}
+
+function deliveryGithubLink(fullName, kind, number, caption) {
+  const url = deliveryGithubUrl(fullName, kind, number);
+  const label = caption || `${kind === 'issue' ? 'Issue' : 'PR'} #${number}`;
+  if (url) return link(url, label, 'delivery-drill-link');
+  return element('span', label, 'delivery-drill-link');
+}
+
+function fmtDeliveryObsValue(value, unit) {
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  const v = Number(value);
+  if (unit === 'hours') return fmtDeliveryHours(v);
+  if (unit === 'pct') return fmtDeliveryPct(v);
+  if (unit === 'per_1k') return fmtDeliveryPermille(v);
+  if (unit === 'rounds') return `${v.toFixed(1)} 轮`;
+  if (unit === 'currency') return v.toFixed(2);
+  return Number.isInteger(v) ? String(v) : v.toFixed(1);
+}
+
+function fmtDeliveryObsAxis(value, unit) {
+  const v = Number(value);
+  if (unit === 'pct') return `${Math.round(v)}%`;
+  if (unit === 'per_1k') return `${Math.round(v)}‰`;
+  if (unit === 'hours') return v >= 24 ? `${(v / 24).toFixed(1)}d` : `${Math.round(v)}h`;
+  return String(Math.round(v));
+}
+
+function fmtDeliverySigned(value, unit, suffix = '') {
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  const v = Number(value);
+  const sign = v > 0 ? '+' : v < 0 ? '-' : '';
+  const abs = Math.abs(v);
+  const formatted = unit === 'count' || unit === 'rounds' ? abs.toFixed(1) : fmtDeliveryObsValue(abs, unit);
+  return `${sign}${formatted}${suffix}`;
+}
+
+function deliveryCompareRanges(snap) {
+  const sampledMs = Date.parse(String(snap?.sampled_at || ''));
+  const endMs = Number.isFinite(sampledMs) ? sampledMs : Date.now();
+  const dayMs = 86_400_000;
+  const compareTo = endMs;
+  const compareFrom = compareTo - 7 * dayMs;
+  const baseTo = compareFrom;
+  const baseFrom = baseTo - 7 * dayMs;
+  const day = ms => new Date(ms).toISOString().slice(0, 10);
+  return {
+    base_from: day(baseFrom),
+    base_to: day(baseTo),
+    compare_from: day(compareFrom),
+    compare_to: day(compareTo),
+  };
+}
+
+function deliveryIsoStart(dateValue) {
+  const ms = Date.parse(`${dateValue}T00:00:00.000Z`);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function deliveryIsoEnd(dateValue) {
+  const ms = Date.parse(`${dateValue}T23:59:59.999Z`);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function renderDeliveryObsTrendSvg(points, metricKey) {
+  const meta = DELIVERY_OBS_TREND_METRICS.find(m => m.key === metricKey) || DELIVERY_OBS_TREND_METRICS[0];
+  const list = Array.isArray(points) ? points.slice(-12) : [];
+  const W = 560;
+  const H = 176;
+  const padL = 46;
+  const padR = 16;
+  const padT = 18;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const svg = deliverySvgEl('svg', {
+    class: 'delivery-trend-svg delivery-obs-trend-svg',
+    viewBox: `0 0 ${W} ${H}`,
+    role: 'img',
+    'aria-label': `多指标趋势：${meta.label}`,
+  });
+  svg.dataset.testid = 'delivery-observability-trend';
+  svg.dataset.metric = meta.key;
+
+  const values = [];
+  for (const pt of list) {
+    for (const series of meta.series) {
+      const raw = pt?.[series.field];
+      if (raw != null && Number.isFinite(Number(raw))) values.push(Number(raw));
+    }
+  }
+  if (!list.length || !values.length) {
+    const empty = deliverySvgEl('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', class: 'delivery-trend-empty' });
+    empty.textContent = `${meta.label}：已采集周内暂无数据`;
+    svg.append(empty);
+    return svg;
+  }
+
+  const minVal = Math.min(0, ...values);
+  const maxVal = Math.max(...values, minVal + 1);
+  const xOf = idx => (list.length > 1 ? padL + (plotW * idx) / (list.length - 1) : padL + plotW / 2);
+  const yOf = val => padT + plotH - ((val - minVal) / (maxVal - minVal)) * plotH;
+
+  for (let i = 0; i <= 3; i++) {
+    const y = padT + (plotH * i) / 3;
+    svg.append(deliverySvgEl('line', { x1: padL, y1: y.toFixed(1), x2: W - padR, y2: y.toFixed(1), class: 'delivery-trend-grid' }));
+    const tick = deliverySvgEl('text', { x: padL - 6, y: (y + 3).toFixed(1), 'text-anchor': 'end', class: 'delivery-trend-axis' });
+    tick.textContent = fmtDeliveryObsAxis(maxVal - ((maxVal - minVal) * i) / 3, meta.unit);
+    svg.append(tick);
+  }
+
+  meta.series.forEach((series, seriesIdx) => {
+    let d = '';
+    let drawing = false;
+    list.forEach((pt, idx) => {
+      const raw = pt?.[series.field];
+      if (raw == null || !Number.isFinite(Number(raw))) {
+        drawing = false;
+        return;
+      }
+      const x = xOf(idx).toFixed(1);
+      const y = yOf(Number(raw)).toFixed(1);
+      d += `${drawing ? ' L' : ' M'}${x} ${y}`;
+      drawing = true;
+      svg.append(deliverySvgEl('circle', { cx: x, cy: y, r: 3, class: `delivery-obs-dot delivery-obs-series-${seriesIdx}` }));
+    });
+    if (d) svg.append(deliverySvgEl('path', { d: d.trim(), class: `delivery-obs-line delivery-obs-series-${seriesIdx}${seriesIdx ? ' is-dashed' : ''}` }));
+  });
+
+  const labelIdx = list.length > 1 ? [0, Math.floor((list.length - 1) / 2), list.length - 1] : [0];
+  for (const idx of new Set(labelIdx)) {
+    const text = deliverySvgEl('text', { x: xOf(idx).toFixed(1), y: H - 8, 'text-anchor': 'middle', class: 'delivery-trend-axis' });
+    text.textContent = String(list[idx]?.week_start || '').slice(5);
+    svg.append(text);
+  }
+  return svg;
+}
+
+function renderDeliveryDwellFunnel(obs) {
+  const dwell = obs.dwell || {};
+  const ttfr = dwell.ttfr || {};
+  const reviewRounds = dwell.review_rounds || {};
+  const stages = [
+    {
+      key: 'draft_to_ready',
+      label: '① Draft → Ready',
+      summary: dwell.draft_to_ready || {},
+      detail: '草稿阶段停留时长',
+    },
+    {
+      key: 'ttfr',
+      label: '② Ready → 首次有效反馈（TTFR）',
+      summary: ttfr,
+      detail: `30 分钟内 ${fmtDeliveryPct(ttfr.within_30m_pct)} · 1 小时内 ${fmtDeliveryPct(ttfr.within_1h_pct)} · 工作时段 P50 ${fmtDeliveryHours(ttfr.working_hours?.p50_hours)} · 非工作时段 P50 ${fmtDeliveryHours(ttfr.non_working_hours?.p50_hours)}`,
+    },
+    {
+      key: 'review_to_approval',
+      label: '③ 首次反馈 → 正式批准',
+      summary: dwell.review_to_approval || {},
+      detail: `检视往返轮次 P50 ${reviewRounds.p50 ?? '—'} / P95 ${reviewRounds.p95 ?? '—'} · 变更请求比例 ${fmtDeliveryPct(dwell.changes_requested_rate_pct)}`,
+    },
+    {
+      key: 'approval_to_merge',
+      label: '④ 获批 → 合入',
+      summary: dwell.approval_to_merge || {},
+      detail: '获批后等待 CI、合并队列与解冲',
+    },
+  ];
+  const maxP50 = Math.max(1, ...stages.map(stage => Number(stage.summary.p50_hours || 0)));
+  const wrap = element('div', '', 'delivery-dwell-funnel');
+  wrap.dataset.testid = 'delivery-dwell-funnel';
+  for (const stage of stages) {
+    const card = element('article', '', 'delivery-dwell-stage');
+    card.dataset.stage = stage.key;
+    card.dataset.testid = `delivery-dwell-stage-${stage.key}`;
+    const samples = Number(stage.summary.samples || 0);
+    const barWidth = stage.summary.p50_hours != null ? Math.max(2, Math.min(160, (Number(stage.summary.p50_hours) / maxP50) * 160)) : 0;
+    const bar = deliverySvgEl('svg', { viewBox: '0 0 160 10', class: 'delivery-funnel-svg', role: 'img', 'aria-label': `${stage.label} P50 相对耗时` });
+    bar.append(
+      deliverySvgEl('rect', { x: 0, y: 1, width: 160, height: 8, rx: 4, class: 'delivery-funnel-track' }),
+      ...(barWidth > 0 ? [deliverySvgEl('rect', { x: 0, y: 1, width: barWidth.toFixed(1), height: 8, rx: 4, class: 'delivery-funnel-bar' })] : []),
+    );
+    card.append(
+      element('strong', stage.label, 'delivery-dwell-label'),
+      element('p', `P50 ${fmtDeliveryHours(stage.summary.p50_hours)} · P90 ${fmtDeliveryHours(stage.summary.p90_hours)} · 样本 ${samples}`, 'delivery-obs-main'),
+      bar,
+      element('p', stage.detail, 'delivery-kv-sub'),
+    );
+    wrap.append(card);
+  }
+  wrap.append(element(
+    'p',
+    `Ready → 合入总耗时 P50 ${fmtDeliveryHours(dwell.ready_to_merge?.p50_hours)} / P90 ${fmtDeliveryHours(dwell.ready_to_merge?.p90_hours)} · 样本 ${dwell.ready_to_merge?.samples ?? 0}；四段耗时仅作过程观测，不改变健康阈值。`,
+    'delivery-kv-sub',
+  ));
+  return wrap;
+}
+
+function deliveryAgingPanel(obs, snap, state, onDrill) {
+  const wip = obs.wip || {};
+  const panel = element('article', '', 'delivery-obs-panel');
+  panel.dataset.testid = 'delivery-aging-buckets';
+  panel.append(element('h4', '开放 PR 老化分桶', 'delivery-metric-title'));
+  panel.append(element(
+    'p',
+    `当前开放 ${wip.open_total ?? 0}（草稿 ${wip.draft ?? 0} / 非草稿 ${wip.non_draft ?? 0}）· 等审阅 ${wip.waiting_review ?? 0} · 等作者 ${wip.waiting_author ?? 0} · 等 CI ${wip.waiting_ci ?? 0} · 有冲突 ${wip.conflicted ?? 0}`,
+    'delivery-kv-sub',
+  ));
+  const buckets = wip.aging_buckets || {};
+  const maxBucket = Math.max(1, ...DELIVERY_AGING_BUCKET_META.map(([key]) => Number(buckets[key] || 0)));
+  const bucketWrap = element('div', '', 'delivery-aging-rows');
+  for (const [key, label] of DELIVERY_AGING_BUCKET_META) {
+    const count = Number(buckets[key] || 0);
+    const row = element('div', '', 'delivery-aging-row');
+    row.dataset.bucket = key;
+    const bar = deliverySvgEl('svg', { viewBox: '0 0 140 10', class: 'delivery-aging-svg', role: 'img', 'aria-label': `${label} ${count} 个 PR` });
+    bar.append(
+      deliverySvgEl('rect', { x: 0, y: 1, width: 140, height: 8, rx: 4, class: 'delivery-aging-track' }),
+      deliverySvgEl('rect', { x: 0, y: 1, width: Math.max(count ? 2 : 0, (count / maxBucket) * 140).toFixed(1), height: 8, rx: 4, class: 'delivery-aging-bar' }),
+    );
+    row.append(element('span', label, 'delivery-aging-label'), element('strong', String(count), 'delivery-aging-count'), bar);
+    bucketWrap.append(row);
+  }
+  panel.append(bucketWrap);
+
+  const oldest = Array.isArray(wip.oldest) ? wip.oldest.slice(0, 5) : [];
+  if (oldest.length) {
+    const list = element('ul', '', 'delivery-drill-list delivery-aging-oldest');
+    list.dataset.testid = 'delivery-aging-oldest';
+    for (const item of oldest) {
+      const row = element('li', '', 'delivery-drill-row');
+      row.dataset.prNumber = String(item.pr_number);
+      const waiting = DELIVERY_WAITING_LABELS[item.waiting_on] || item.waiting_on || '等待处理';
+      row.append(
+        deliveryGithubLink(snap?.full_name, 'pr', item.pr_number, `PR #${item.pr_number}`),
+        element('span', ` ${item.title || ''}`, 'delivery-drill-title'),
+        badge(Number(item.mergeable_state === 'dirty') ? '有合并冲突 · 等待解冲' : waiting, item.mergeable_state === 'dirty' ? 'danger' : 'warning'),
+        element('span', ` 滞留 ${fmtDeliveryHours(item.age_hours)} · 轮次 ${item.review_rounds ?? 0}${item.is_draft ? ' · 草稿' : ''}${item.is_bot_pr ? ' · Bot PR' : ''}`, 'delivery-kv-sub'),
+      );
+      list.append(row);
+    }
+    panel.append(list);
+  } else {
+    panel.append(element('p', '当前没有开放 PR 滞留记录。', 'delivery-kv-sub'));
+  }
+
+  const actions = element('div', '', 'overview-item-actions');
+  const agingBtn = button(state.drill?.kind === 'aging' && state.drill?.loading ? '正在下钻…' : '下钻滞留 PR 明细', () => onDrill('aging'), 'quiet');
+  agingBtn.dataset.testid = 'delivery-drill-aging';
+  agingBtn.disabled = Boolean(state.drill?.loading);
+  const issueBtn = button(state.drill?.kind === 'issues' && state.drill?.loading ? '正在下钻…' : '下钻 Issue 生命周期', () => onDrill('issues'), 'quiet');
+  issueBtn.dataset.testid = 'delivery-drill-issues';
+  issueBtn.disabled = Boolean(state.drill?.loading);
+  const prLink = consoleLink(`#/projects/${encodeURIComponent(String(snap?.repository_id || ''))}/overview/prs`, '在 Issue 与 PR 中查看 →');
+  actions.append(agingBtn, issueBtn, prLink);
+  panel.append(actions);
+  return panel;
+}
+
+function deliveryHotspotPanel(obs, state, onDrill) {
+  const conflicts = obs.conflicts || {};
+  const panel = element('article', '', 'delivery-obs-panel');
+  panel.dataset.testid = 'delivery-conflict-hotspots';
+  panel.append(element('h4', '冲突热点文件 Top N', 'delivery-metric-title'));
+  panel.append(element(
+    'p',
+    `开放冲突率 ${fmtDeliveryPct(conflicts.open_conflict_ratio_pct)}（${conflicts.conflicted ?? 0}/${conflicts.open_non_draft ?? 0}）· 合入前曾经冲突率 ${fmtDeliveryPct(conflicts.ever_conflicted_rate_pct)}（样本 ${conflicts.ever_conflicted_merged_samples ?? 0}）· 单 PR 解冲次数 P50 ${conflicts.resolution_count?.p50 ?? '—'} / P90 ${conflicts.resolution_count?.p90 ?? '—'}`,
+    'delivery-kv-sub',
+  ));
+  const hotspots = Array.isArray(conflicts.hotspots) ? conflicts.hotspots : [];
+  if (!conflicts.hotspots_available) {
+    panel.append(element('p', '尚未采集到 PR 文件路径明细，热点文件排行待采集后展示。', 'delivery-kv-sub'));
+  } else if (!hotspots.length) {
+    panel.append(element('p', '当前窗口内暂无冲突热点文件记录。', 'delivery-kv-sub'));
+  } else {
+    const table = element('table', '', 'delivery-hotspot-table');
+    table.dataset.testid = 'delivery-hotspot-table';
+    const head = element('thead', '');
+    const headRow = element('tr', '');
+    for (const caption of ['文件路径', '涉及 PR', '并发 PR', '曾冲突 PR']) headRow.append(element('th', caption));
+    head.append(headRow);
+    const body = element('tbody', '');
+    for (const item of hotspots) {
+      const row = element('tr', '');
+      row.dataset.path = String(item.path || '');
+      row.append(
+        element('td', String(item.path || ''), 'delivery-hotspot-path'),
+        element('td', String(item.pr_count ?? 0)),
+        element('td', String(item.concurrent_pr_count ?? 0)),
+        element('td', String(item.conflicted_pr_count ?? 0)),
+      );
+      body.append(row);
+    }
+    table.append(head, body);
+    const wrap = element('div', '', 'delivery-table-wrap');
+    wrap.append(table);
+    panel.append(wrap);
+  }
+  const actions = element('div', '', 'overview-item-actions');
+  const hotspotBtn = button(state.drill?.kind === 'conflict_hotspots' && state.drill?.loading ? '正在下钻…' : '下钻热点文件明细', () => onDrill('conflict_hotspots'), 'quiet');
+  hotspotBtn.dataset.testid = 'delivery-drill-hotspots';
+  hotspotBtn.disabled = Boolean(state.drill?.loading);
+  actions.append(hotspotBtn);
+  panel.append(actions);
+  return panel;
+}
+
+function deliveryComparePanel(state, onCompare) {
+  const panel = element('div', '', 'delivery-obs-panel delivery-compare-panel');
+  panel.dataset.testid = 'delivery-compare-panel';
+  panel.append(element('h4', 'Before / After 时段对比', 'delivery-metric-title'));
+  panel.append(element('p', '选择基准时段与对比时段，输出同一口径下关键指标的绝对值与变化幅度（默认对比近 7 天与之前 7 天）。', 'delivery-kv-sub'));
+  const ranges = state.compareRanges || {};
+  const form = element('form', '', 'delivery-compare-form');
+  form.dataset.testid = 'delivery-compare-form';
+  const makeDate = (labelText, name, value) => {
+    const label = element('label', labelText);
+    const input = document.createElement('input');
+    input.type = 'date';
+    input.name = name;
+    input.dataset.testid = `delivery-compare-${name}`;
+    if (value) input.value = value;
+    label.append(input);
+    return label;
+  };
+  form.append(
+    makeDate('基准开始', 'base_from', ranges.base_from),
+    makeDate('基准结束', 'base_to', ranges.base_to),
+    makeDate('对比开始', 'compare_from', ranges.compare_from),
+    makeDate('对比结束', 'compare_to', ranges.compare_to),
+  );
+  const actions = element('div', '', 'overview-item-actions');
+  const submit = element('button', state.compareLoading ? '正在对比…' : '生成时段对比', 'btn-secondary');
+  submit.type = 'submit';
+  submit.disabled = Boolean(state.compareLoading);
+  submit.dataset.testid = 'delivery-compare-submit';
+  actions.append(submit);
+  form.append(actions);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    onCompare({
+      base_from: form.querySelector('[data-testid=delivery-compare-base_from]').value,
+      base_to: form.querySelector('[data-testid=delivery-compare-base_to]').value,
+      compare_from: form.querySelector('[data-testid=delivery-compare-compare_from]').value,
+      compare_to: form.querySelector('[data-testid=delivery-compare-compare_to]').value,
+    });
+  });
+  panel.append(form);
+
+  if (state.compareLoading) {
+    panel.append(element('p', '正在计算前后时段对比…', 'muted'));
+  } else if (state.compareError) {
+    const err = element('p', state.compareError, 'view-error');
+    err.setAttribute('role', 'alert');
+    panel.append(err);
+  } else if (state.compareResult) {
+    const result = state.compareResult;
+    const rows = Array.isArray(result.rows) ? result.rows : [];
+    panel.append(element(
+      'p',
+      `基准 ${String(result.base?.from || '').slice(0, 10)} ~ ${String(result.base?.to || '').slice(0, 10)} · 对比 ${String(result.compare?.from || '').slice(0, 10)} ~ ${String(result.compare?.to || '').slice(0, 10)} · 定义版本 ${result.definitions_version || '—'}`,
+      'delivery-kv-sub',
+    ));
+    if (!rows.length) {
+      panel.append(element('p', '所选时段内暂无可对比指标。', 'delivery-kv-sub'));
+    } else {
+      const table = element('table', '', 'delivery-compare-table');
+      table.dataset.testid = 'delivery-compare-table';
+      const head = element('thead', '');
+      const headRow = element('tr', '');
+      for (const label of ['指标', '基准', '对比', '变化', '变化幅度']) headRow.append(element('th', label));
+      head.append(headRow);
+      const body = element('tbody', '');
+      for (const row of rows) {
+        const tr = element('tr', '');
+        tr.dataset.metricId = row.id;
+        tr.append(
+          element('td', row.label || row.id),
+          element('td', fmtDeliveryObsValue(row.base, row.unit)),
+          element('td', fmtDeliveryObsValue(row.compare, row.unit)),
+          element('td', fmtDeliverySigned(row.absolute_delta, row.unit)),
+          element('td', row.relative_delta_pct == null ? '—' : `${Number(row.relative_delta_pct) > 0 ? '+' : ''}${Number(row.relative_delta_pct).toFixed(1)}%`),
+        );
+        body.append(tr);
+      }
+      table.append(head, body);
+      const wrap = element('div', '', 'delivery-table-wrap');
+      wrap.append(table);
+      panel.append(wrap);
+    }
+  } else {
+    panel.append(element('p', '尚未生成对比，选择日期后点击「生成时段对比」。', 'delivery-kv-sub'));
+  }
+  return panel;
+}
+
+function deliveryDrillPanel(drill, snap) {
+  if (!drill?.kind) return null;
+  const panel = element('div', '', 'delivery-obs-panel delivery-drill-panel');
+  panel.dataset.testid = 'delivery-drill-panel';
+  panel.dataset.kind = drill.kind;
+  panel.append(element('h4', DELIVERY_DRILL_TITLES[drill.kind] || '下钻明细', 'delivery-metric-title'));
+  if (drill.loading) {
+    panel.append(element('p', '正在读取下钻明细…', 'muted'));
+    return panel;
+  }
+  if (drill.error) {
+    const err = element('p', `读取下钻明细失败：${readErrorText(drill.error)}`, 'view-error');
+    err.setAttribute('role', 'alert');
+    panel.append(err);
+    return panel;
+  }
+  const items = Array.isArray(drill.items) ? drill.items : [];
+  if (drill.available === false) {
+    panel.append(element('p', '该维度尚未采集到明细数据，待采集或历史回填完成后展示。', 'delivery-kv-sub'));
+  }
+  if (!items.length) {
+    panel.append(element('p', '当前窗口内暂无下钻明细。', 'delivery-kv-sub'));
+    return panel;
+  }
+  const list = element('ul', '', 'delivery-drill-list');
+  for (const item of items) {
+    const row = element('li', '', 'delivery-drill-row');
+    if (drill.kind === 'aging') {
+      row.dataset.prNumber = String(item.pr_number);
+      const waiting = DELIVERY_WAITING_LABELS[item.waiting_on] || item.waiting_on || '等待处理';
+      row.append(
+        deliveryGithubLink(snap?.full_name, 'pr', item.pr_number, `PR #${item.pr_number}`),
+        element('span', ` ${item.title || ''}`, 'delivery-drill-title'),
+        badge(Number(item.mergeable_state === 'dirty') ? '有合并冲突 · 等待解冲' : waiting, item.mergeable_state === 'dirty' ? 'danger' : 'warning'),
+        element('span', ` 滞留 ${fmtDeliveryHours(item.age_hours)} · 审阅轮次 ${item.review_rounds ?? 0}${item.is_draft ? ' · 草稿' : ''}${item.is_bot_pr ? ' · Bot PR' : ''}`, 'delivery-kv-sub'),
+      );
+    } else if (drill.kind === 'issues') {
+      row.dataset.issueNumber = String(item.issue_number);
+      row.append(
+        deliveryGithubLink(snap?.full_name, 'issue', item.issue_number, `Issue #${item.issue_number}`),
+        element('span', ` ${item.title || ''}`, 'delivery-drill-title'),
+        badge(String(item.state) === 'closed' ? '已关闭' : '开放', String(item.state) === 'closed' ? 'success' : 'info'),
+        element('span', ` 首次响应 ${fmtDeliveryHours(item.ttfr_hours)} · 关闭周期 ${fmtDeliveryHours(item.close_cycle_hours)}${item.waiting_human ? ' · 等待人工决策' : ''}`, 'delivery-kv-sub'),
+      );
+    } else if (drill.kind === 'conflict_hotspots') {
+      row.dataset.path = String(item.path || '');
+      row.append(
+        element('strong', String(item.path || ''), 'delivery-hotspot-path'),
+        element('span', ` 涉及 PR ${item.pr_count ?? 0} · 并发 PR ${item.concurrent_pr_count ?? 0} · 曾冲突 PR ${item.conflicted_pr_count ?? 0}`, 'delivery-kv-sub'),
+      );
+    } else {
+      row.append(element('span', String(item.title || item.path || item.id || ''), 'delivery-drill-title'));
+    }
+    list.append(row);
+  }
+  panel.append(list);
+  return panel;
+}
+
 function renderDeliveryTrendSvg(points) {
   const ns = 'http://www.w3.org/2000/svg';
   const svgEl = (tag, attrs = {}) => {
@@ -275,6 +767,12 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
       : Array.isArray(initialData?.timeseries)
         ? initialData.timeseries
         : [],
+    trendMetric: 'throughput',
+    compareRanges: deliveryCompareRanges(initialData || null),
+    compareLoading: false,
+    compareError: null,
+    compareResult: null,
+    drill: { kind: null, loading: false, error: null, items: [], available: true },
     loading: false,
     error: null,
     feedback: null,
@@ -295,6 +793,10 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
       const res = await api(`/api/repositories/${encodeURIComponent(repositoryId)}/pr-metrics/overview?window=${encodeURIComponent(win)}&include_timeseries=1`);
       dState.snapshot = res;
       if (Array.isArray(res.timeseries)) dState.timeseries = res.timeseries;
+      dState.compareRanges = deliveryCompareRanges(res);
+      dState.compareResult = null;
+      dState.compareError = null;
+      dState.drill = { kind: null, loading: false, error: null, items: [], available: true };
       dState.loading = false;
       render();
     } catch (err) {
@@ -302,6 +804,57 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
       dState.error = err;
       render();
     }
+  }
+
+  async function loadCompare(values) {
+    if (dState.compareLoading) return;
+    const baseFrom = deliveryIsoStart(String(values.base_from || ''));
+    const baseTo = deliveryIsoEnd(String(values.base_to || ''));
+    const compareFrom = deliveryIsoStart(String(values.compare_from || ''));
+    const compareTo = deliveryIsoEnd(String(values.compare_to || ''));
+    let message = null;
+    if (!baseFrom || !baseTo || !compareFrom || !compareTo) message = '请填写完整的基准与对比时段日期。';
+    else if (baseFrom > baseTo) message = '基准开始日期不能晚于基准结束日期。';
+    else if (compareFrom > compareTo) message = '对比开始日期不能晚于对比结束日期。';
+    if (message) {
+      dState.compareError = message;
+      dState.compareResult = null;
+      render();
+      return;
+    }
+    dState.compareLoading = true;
+    dState.compareError = null;
+    render();
+    try {
+      const params = new URLSearchParams({ base_from: baseFrom, base_to: baseTo, compare_from: compareFrom, compare_to: compareTo });
+      const res = await api(`/api/repositories/${encodeURIComponent(repositoryId)}/pr-metrics/compare?${params.toString()}`);
+      dState.compareResult = res;
+      dState.compareLoading = false;
+      render();
+    } catch (err) {
+      dState.compareLoading = false;
+      dState.compareError = `生成时段对比失败：${readErrorText(err)}`;
+      render();
+    }
+  }
+
+  async function loadDrill(kind) {
+    dState.drill = { kind, loading: true, error: null, items: [], available: true };
+    render();
+    try {
+      const params = new URLSearchParams({ kind, window: dState.window, limit: '20' });
+      const res = await api(`/api/repositories/${encodeURIComponent(repositoryId)}/pr-metrics/drilldown?${params.toString()}`);
+      dState.drill = {
+        kind,
+        loading: false,
+        error: null,
+        items: Array.isArray(res?.items) ? res.items : [],
+        available: res?.available !== false,
+      };
+    } catch (err) {
+      dState.drill = { kind, loading: false, error: err, items: [], available: true };
+    }
+    render();
   }
 
   async function loadAttributions() {
@@ -834,6 +1387,61 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
     );
     trendWrap.append(trendHead, renderDeliveryTrendSvg(dState.timeseries));
     nodes.push(trendWrap);
+
+    // #42 phase B: single-repo delivery observability UI on the existing aggregated snapshot.
+    const obs = snap.observability;
+    if (obs) {
+      const obsHead = element('div', '', 'delivery-section-head');
+      obsHead.append(
+        element('h3', '交付效率全链路观测与下钻', 'delivery-section-title'),
+        element('span', '多指标趋势切换、四段停留漏斗、开放 PR 老化分桶、冲突热点文件 Top N 与 Before/After 时段对比；数据来自同一聚合口径', 'delivery-kv-sub'),
+      );
+      nodes.push(obsHead);
+
+      const trendPanel = element('div', '', 'delivery-obs-panel');
+      trendPanel.dataset.testid = 'delivery-observability-panel';
+      const trendPanelHead = element('div', '', 'delivery-metric-head');
+      const activeTrend = DELIVERY_OBS_TREND_METRICS.find(m => m.key === dState.trendMetric) || DELIVERY_OBS_TREND_METRICS[0];
+      trendPanelHead.append(
+        element('h4', '多指标趋势（近 12 周）', 'delivery-metric-title'),
+        element('span', '切换指标查看周级趋势；复用 overview 已返回的 180 天 timeseries，不新增聚合请求', 'delivery-kv-sub'),
+      );
+      const switchBar = element('div', '', 'overview-filter-bar delivery-trend-switch');
+      for (const metric of DELIVERY_OBS_TREND_METRICS) {
+        const btn = button(metric.label, () => { dState.trendMetric = metric.key; render(); }, 'quiet workbench-filter-pill');
+        btn.setAttribute('aria-pressed', String(dState.trendMetric === metric.key));
+        btn.dataset.trendMetric = metric.key;
+        btn.dataset.testid = `delivery-trend-metric-${metric.key}`;
+        switchBar.append(btn);
+      }
+      const legend = element('div', '', 'delivery-trend-legend');
+      activeTrend.series.forEach((series, idx) => {
+        const legendItem = element('span', '', 'delivery-trend-legend-item');
+        legendItem.append(element('span', '', `delivery-obs-legend-dot delivery-obs-series-${idx}`), element('span', series.label));
+        legend.append(legendItem);
+      });
+      trendPanel.append(trendPanelHead, switchBar, legend, renderDeliveryObsTrendSvg(dState.timeseries, dState.trendMetric));
+      nodes.push(trendPanel);
+
+      const funnelHead = element('div', '', 'delivery-section-head');
+      funnelHead.append(
+        element('h3', '四段停留时间漏斗', 'delivery-section-title'),
+        element('span', 'Draft → Ready → 首次有效反馈（TTFR）→ 正式批准 → 合入', 'delivery-kv-sub'),
+      );
+      nodes.push(funnelHead, renderDeliveryDwellFunnel(obs));
+
+      const obsGrid = element('div', '', 'delivery-obs-grid');
+      obsGrid.append(
+        deliveryAgingPanel(obs, snap, dState, kind => void loadDrill(kind)),
+        deliveryHotspotPanel(obs, dState, kind => void loadDrill(kind)),
+      );
+      nodes.push(obsGrid);
+
+      const drillPanel = deliveryDrillPanel(dState.drill, snap);
+      if (drillPanel) nodes.push(drillPanel);
+
+      nodes.push(deliveryComparePanel(dState, values => void loadCompare(values)));
+    }
 
     section.replaceChildren(...nodes);
     if (dState.focusMetric && !dState.focusScrolled) {
