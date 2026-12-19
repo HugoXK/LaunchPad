@@ -263,8 +263,9 @@ test.describe('primary-nav', () => {
     });
   }
 
-  // #549, #1369: a project administrator's navigation is a super administrator's without 全局设置. Every page the retired
-  // 更多功能 directory used to hold has a visible entry: 用量与成本 in the sidebar and the phone bar, 存储 under 个人设置.
+  // #549, #1369, #50 S2: a project administrator's navigation is a super administrator's without 全局设置. The all-projects
+  // rail carries the four top-level pages plus the pinned entries; 用量与成本 sits in the project work navigation and 存储
+  // under 个人设置.
   test('#549 #1369 项目管理员侧栏没有更多功能，用量与成本和存储有可见入口，1440/768/390 无横向溢出', async ({ page }) => {
     test.setTimeout(90000);
     const h = await harness();
@@ -278,14 +279,16 @@ test.describe('primary-nav', () => {
 
       await page.setViewportSize({ width: 1440, height: 900 });
       await login(page, h, 'nav-member', password);
-      expect(await visiblePrimaryCaptions(page)).toEqual(['项目', '待处理', '管理助手', '用量与成本', '飞书会话', 'Agent API 与 Skill', '系统设置', '个人设置']);
+      expect(await visiblePrimaryCaptions(page)).toEqual(['工作台', '项目', '助手', '效率', '飞书会话', 'Agent API 与 Skill', '系统设置', '个人设置']);
       for (const name of ['更多功能', '存储', '全局设置']) await expect(page.locator('#console-sidebar').getByRole('link', { name, exact: true })).toHaveCount(0);
       await expect(page.locator('#console-sidebar').getByRole('button', { name: '仓库事件', exact: true })).toHaveCount(0);
       await expect(page.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(1440);
 
       const sidebar = page.locator('#console-sidebar');
+      // #50 S2: 用量与成本 lives in the project work navigation; the all-projects rail carries the four top-level pages.
+      await switchConsoleProject(page, '101');
       await sidebar.getByRole('link', { name: '用量与成本', exact: true }).click();
-      await expect(page).toHaveURL(/#\/costs$/);
+      await expect(page).toHaveURL(/#\/projects\/101\/costs$/);
       await expect(page.getByRole('heading', { name: '用量与成本', exact: true })).toBeVisible();
       await expect(sidebar.getByRole('link', { name: '用量与成本', exact: true })).toHaveAttribute('aria-current', 'page');
       // 个人设置 opens #/identity with the 4 pure personal entries.
@@ -305,22 +308,24 @@ test.describe('primary-nav', () => {
       await expect(sidebar.getByRole('link', { name: '系统设置', exact: true })).toHaveAttribute('aria-current', 'page');
       await expect(page.locator('#page-title')).toHaveText('系统设置');
 
+      // The all-projects rail is checked again at tablet width; switch the retained project scope back to all projects.
+      await switchConsoleProject(page, '');
       await page.setViewportSize({ width: 768, height: 900 });
       await expect(page.locator('#console-sidebar')).toBeVisible();
-      expect(await visiblePrimaryCaptions(page)).toEqual(['项目', '待处理', '管理助手', '用量与成本', '飞书会话', 'Agent API 与 Skill', '系统设置', '个人设置']);
+      expect(await visiblePrimaryCaptions(page)).toEqual(['工作台', '项目', '助手', '效率', '飞书会话', 'Agent API 与 Skill', '系统设置', '个人设置']);
       await expect(page.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(768);
 
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(h.admin + '/#/projects');
       await expect(page.locator('#console-sidebar')).toBeHidden();
       await expect(page.locator('#console-mobile-nav')).toBeVisible();
-      await expect(page.locator('#console-mobile-nav a')).toHaveText(['项目', '待处理', '助手', '用量与成本']);
+      await expect(page.locator('#console-mobile-nav a')).toHaveText(['工作台', '项目', '助手', '效率']);
       const boxes = await page.locator('#console-mobile-nav a').evaluateAll(nodes =>
         nodes.map(n => ({ width: n.getBoundingClientRect().width, height: n.getBoundingClientRect().height })));
       expect(boxes.every(b => b.width >= 44 && b.height >= 44)).toBe(true);
       await expect(page.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(390);
-      await page.locator('#console-mobile-nav').getByRole('link', { name: '用量与成本', exact: true }).click();
-      await expect(page.getByRole('heading', { name: '用量与成本', exact: true })).toBeVisible();
+      await page.locator('#console-mobile-nav').getByRole('link', { name: '效率', exact: true }).click();
+      await expect(page.getByTestId('efficiency-page')).toBeVisible();
       // The phone reaches 个人设置 and 系统设置 from the account menu, and 存储与清理 from 系统设置's page picker.
       await page.locator('#console-account').click();
       await page.locator('#console-account-menu').getByRole('link', { name: '个人设置', exact: true }).click();

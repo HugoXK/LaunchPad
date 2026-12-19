@@ -31,7 +31,7 @@ test('#641 连接请求一直没有返回时 10 秒内进入失败态，「重�
       }
       await route.continue();
     });
-    await page.locator('#tabs').getByRole('link', { name: '管理助手', exact: true }).click();
+    await page.locator('.console-primary-nav').getByRole('link', { name: '助手', exact: true }).click();
     const panel = page.locator('#management-chat .management-panel');
     await expect(panel.getByText('正在连接管理助手…')).toBeVisible();
     // After three seconds the loading state says it is still connecting and offers a way out.
@@ -65,7 +65,7 @@ test('#641 长视口与短视口（含 768×432 的 250% 缩放）下面板四�
     await page.setViewportSize({ width: 768, height: 900 });
     await page.goto(f.h.admin + '/#/projects');
     await signIn(page, f.h, f.password);
-    await page.locator('#tabs').getByRole('link', { name: '管理助手', exact: true }).click();
+    await page.locator('.console-primary-nav').getByRole('link', { name: '助手', exact: true }).click();
     await expect(page.locator('#management-chat .management-scope-name')).toBeVisible();
     const measure = () => page.evaluate(() => {
       const box = node => {

@@ -102,7 +102,7 @@ test('the management page keeps drafts and a running conversation across console
     await page.getByRole('button', { name: '登录', exact: true }).click();
     const chat = page.getByRole('region', { name: '管理助手', exact: true });
     await expect(page.locator('#management-launcher')).toHaveCount(0); await expect(chat).toBeHidden();
-    await page.locator('#tabs').getByRole('link', { name: '管理助手', exact: true }).click();
+    await page.locator('.console-primary-nav').getByRole('link', { name: '助手', exact: true }).click();
     await expect(page).toHaveURL(/#\/management$/); await expect(chat).toBeVisible();
     await switchConsoleProject(page, '101');
     const message = page.getByLabel('管理消息', { exact: true }); await message.fill('任务为什么没有继续？');
@@ -251,7 +251,7 @@ test('management uses one shell header and a persistent conversation sidebar on 
     await page.getByLabel('用户名', { exact: true }).fill('administrator'); await page.getByLabel('密码', { exact: true }).fill(f.password);
     await page.getByRole('button', { name: '登录', exact: true }).click();
     const chat = page.locator('#management-chat');
-    await page.locator('#tabs').getByRole('link', { name: '管理助手', exact: true }).click(); await switchConsoleProject(page, '101');
+    await page.locator('.console-primary-nav').getByRole('link', { name: '助手', exact: true }).click(); await switchConsoleProject(page, '101');
     const message = page.getByLabel('管理消息', { exact: true }), send = page.getByRole('button', { name: '发送', exact: true });
     const feed = page.getByRole('log', { name: '管理会话记录' });
     await message.fill('任务为什么没有继续？'); await send.click();

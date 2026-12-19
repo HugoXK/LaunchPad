@@ -148,8 +148,8 @@ test('#562 390 / 768 / 1440 核心页不横向溢出，主操作不被浮钮或�
     await page.goto(h.admin + '/#/projects/101/roles');
     await expect(page.getByTestId('role-list-manager')).toBeVisible();
 
-    // #1369: 用量与成本 is a phone bar destination now; the page it opens fits the width.
-    await page.locator('#console-mobile-nav').getByRole('link', { name: '用量与成本', exact: true }).click();
+    // #50 S2: 用量与成本 moved into the project navigation; #/costs stays reachable as an address and fits the width.
+    await page.goto(h.admin + '/#/costs');
     await expect(page.getByRole('heading', { name: '用量与成本', exact: true })).toBeVisible();
     const costs390 = await metrics(page, '用量与成本');
     expect(costs390.overflow).toBe(390);

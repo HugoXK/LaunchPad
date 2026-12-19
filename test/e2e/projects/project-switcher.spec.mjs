@@ -42,7 +42,7 @@ test('searchable scope list, long names, disabled state, keyboard and focus acro
       await noOverflow(page);
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.keyboard.press('Control+k');
+    await trigger(page).click();
     const search = page.getByRole('combobox', { name: '搜索项目或组织' });
     await expect(search).toBeFocused();
     await expect(trigger(page)).toHaveAttribute('aria-expanded', 'true');
@@ -69,7 +69,7 @@ test('searchable scope list, long names, disabled state, keyboard and focus acro
     await trigger(page).click(); await page.keyboard.press('Escape');
     await expect(trigger(page)).toBeFocused();
     await expect(trigger(page)).toHaveAttribute('aria-expanded', 'false');
-    await page.keyboard.press('Meta+k'); await expect(search).toBeFocused();
+    await trigger(page).click(); await expect(search).toBeFocused();
     await page.locator('#project-page .project-head h1').click(); await expect(page.locator('#console-scope-picker')).not.toBeVisible();
     // Choosing the current row only closes: no re-render, navigation or extra project read.
     let reads = 0; page.on('request', request => { if (new URL(request.url()).pathname === '/api/repositories/202') reads++; });
@@ -195,17 +195,29 @@ test('mobile range bar stays visible on board, inbox and projects; drawer is sea
   } finally { await h.stop(); }
 });
 
-test('scope shortcut leaves assistant input and modal dialogs in control of their keys', async ({ page }) => {
+test('command palette owns Ctrl+K in text fields while modal dialogs keep their keys', async ({ page }) => {
   const { h, password } = await fixture();
   try {
     await login(page, h, password, '#/management');
+    const palette = page.locator('#command-palette');
     const message = page.getByRole('textbox', { name: '管理消息', exact: true });
-    await message.fill('keep typing'); await page.keyboard.press('Control+k');
-    await expect(page.locator('#console-scope-picker')).not.toBeVisible(); await expect(message).toBeFocused();
-    await page.evaluate(() => { const modal = document.createElement('dialog'); modal.id = 'shortcut-test-modal'; modal.innerHTML = '<input aria-label="modal input">'; document.body.append(modal); modal.showModal(); });
+    await message.fill('keep typing'); await message.focus(); await page.keyboard.press('Control+k');
+    await expect(palette).toBeVisible();
+    await expect(page.locator('#command-palette-input')).toBeFocused();
+    await expect(page.locator('#console-scope-picker')).not.toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(palette).toBeHidden();
+    await expect(message).toBeFocused(); await expect(message).toHaveValue('keep typing');
+    await page.evaluate(() => {
+      const modal = document.createElement('dialog'); modal.id = 'shortcut-test-modal';
+      modal.innerHTML = '<input aria-label="modal input">'; document.body.append(modal); modal.showModal();
+      modal.querySelector('input').focus();
+    });
     await page.keyboard.press('Control+k');
+    await expect(palette).toBeHidden();
     await expect(page.locator('#console-scope-picker')).not.toBeVisible();
     await expect(page.locator('#shortcut-test-modal')).toBeVisible();
+    await expect(page.locator('#shortcut-test-modal input')).toBeFocused();
   } finally { await h.stop(); }
 });
 
