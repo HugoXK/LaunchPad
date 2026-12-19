@@ -21,6 +21,7 @@ import { ActionsFailures } from './actions/service.js';
 import { ActionsScheduleGuard } from './actions/schedule-guard.js';
 import { PrMetricsBackfillWorker } from './pr-metrics/backfill.js';
 import { ApprovalTighteningWorker } from './approval/tightening/worker.js';
+import { ReviewPruningWorker } from './review/pruning/worker.js';
 import { GitHubLogin } from './identity/github-login.js';
 import { GitHubRefresh } from './identity/github-refresh.js';
 import { deploymentBoardOrigin, deploymentOrigin, loginCallbackPath } from './onboarding/public-url.js';
@@ -181,6 +182,7 @@ const actionsFailures = new ActionsFailures(store, process.env.BOT_GITHUB_API_UR
 const actionsScheduleGuard = new ActionsScheduleGuard(store, { apiUrl: process.env.BOT_GITHUB_API_URL, gitCache }); actionsScheduleGuard.start();
 const prMetricsBackfill = new PrMetricsBackfillWorker(store, { apiUrl: process.env.BOT_GITHUB_API_URL }); await prMetricsBackfill.start();
 const approvalTightening = new ApprovalTighteningWorker(store); approvalTightening.start();
+const reviewPruning = new ReviewPruningWorker(store); reviewPruning.start();
 // Logs a blocked event loop with the requests in flight, and slow requests (see core/stalls.ts).
 const stalls = new StallMonitor(); stalls.start();
 // Cleanup by days (#671): daily, from ten minutes after the start.
@@ -293,7 +295,7 @@ function shutdown(forceExit: ReturnType<typeof setTimeout>) {
   forceConnections.unref?.();
   server.close(async () => {
     clearTimeout(forceConnections);
-    const settled = await Promise.allSettled([modelGatewayServer?.close(), projectTools.stop(), agentToolsAuto.stop(), storage.stop(), githubRefresh.close(), modelCatalog(store).close(), installations.close(), engine.close(), external.forwarder.close(), releases.close(), boards.close(), actionsFailures.close(), actionsScheduleGuard.close(), prMetricsBackfill.close(), approvalTightening.stop(), pauseSaved, retention.stop(), store.trajectories.stopSweep()]);
+    const settled = await Promise.allSettled([modelGatewayServer?.close(), projectTools.stop(), agentToolsAuto.stop(), storage.stop(), githubRefresh.close(), modelCatalog(store).close(), installations.close(), engine.close(), external.forwarder.close(), releases.close(), boards.close(), actionsFailures.close(), actionsScheduleGuard.close(), prMetricsBackfill.close(), approvalTightening.stop(), reviewPruning.stop(), pauseSaved, retention.stop(), store.trajectories.stopSweep()]);
     for (const entry of settled) if (entry.status === 'rejected') console.error('[bot] shutdown step failed:', entry.reason);
     try { await store.closeAsync(); } catch (error) { console.error('[bot] store close failed:', error); }
     try { await database.close(); } catch (error) { console.error("[bot] database close failed:", error); }

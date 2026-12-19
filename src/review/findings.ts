@@ -1,4 +1,5 @@
 import { stop } from '../agent/common.js';
+import { normalizeRuleId } from './rule-catalog.js';
 export const retiredReviewFields = ['requires_code_change', 'issue_requests_code', 'clarification_required', 'implementation_goal', 'request_quote'];
 /** The conclusions of an Issue review (#1026), defined in docs/prompts/issue-review.md. */
 export const reviewConclusions = ['ready_for_development', 'needs_information', 'human_decision_required', 'no_code_change'] as const;
@@ -19,6 +20,11 @@ export function findingTitleProblem(title: unknown): string | null {
 export function findingSeverityProblem(severity: unknown): string | null {
   if (severity === undefined) return null;
   if (typeof severity !== 'string' || !(reviewSeverities as readonly string[]).includes(severity)) return 'finding.severity must be one of low, medium, high';
+  return null;
+}
+export function findingRuleIdProblem(ruleId: unknown): string | null {
+  if (ruleId === undefined) return null;
+  if (normalizeRuleId(ruleId) === null) return 'finding.rule_id must be a built-in review rule (review.logic, ...), skill:<name>, or check:<key>';
   return null;
 }
 export function skippedFileProblem(item: any): string | null {
@@ -52,6 +58,11 @@ export function validateReview(value: any) {
     if (titleProblem) stop('model_finding_invalid', undefined, `${titleProblem}。`);
     const severityProblem = findingSeverityProblem(finding.severity);
     if (severityProblem) stop('model_finding_invalid', undefined, `${severityProblem}。`);
+    if (finding.rule_id !== undefined) {
+      const normalized = normalizeRuleId(finding.rule_id);
+      if (normalized === null) stop('model_finding_invalid', undefined, '检视意见的 rule_id 必须是内置 review 规则、skill:<name> 或 check:<key>。');
+      finding.rule_id = normalized;
+    }
   }
   // The authorization fields a review returned before #815 are dropped, so nothing reads them: whether to develop is the
   // Manager's decision, with a basis the control plane checks.
@@ -73,6 +84,11 @@ export function validateReply(value: any) {
     if (titleProblem) stop('model_finding_invalid', undefined, `${titleProblem}。`);
     const severityProblem = findingSeverityProblem(finding.severity);
     if (severityProblem) stop('model_finding_invalid', undefined, `${severityProblem}。`);
+    if (finding.rule_id !== undefined) {
+      const normalized = normalizeRuleId(finding.rule_id);
+      if (normalized === null) stop('model_finding_invalid', undefined, '工作流结果的 rule_id 必须是内置 review 规则、skill:<name> 或 check:<key>。');
+      finding.rule_id = normalized;
+    }
   }
   return { summary: value.summary, findings: value.findings, ...(value.labels ? { labels: value.labels } : {}), ...(value.skipped_files ? { skipped_files: value.skipped_files } : {}) };
 }

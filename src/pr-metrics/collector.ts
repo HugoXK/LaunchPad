@@ -23,6 +23,7 @@ import {
 } from './nightly-release.js';
 import { isNoiseBot } from './definitions.js';
 import { projectLabels } from '../rules/service.js';
+import { normalizeRuleId } from '../review/rule-catalog.js';
 
 export function normalizeMergeableState(raw: unknown, mergeableBool?: unknown): MergeableState {
   if (typeof raw === 'string') {
@@ -497,6 +498,8 @@ export interface AiReviewFindingInput {
   format?: string | null;
   actionable?: boolean;
   severity?: string | null;
+  rule_id?: string | null;
+  path?: string | null;
   title?: string | null;
   body?: string | null;
 }
@@ -556,12 +559,14 @@ export async function recordAiReviewMetric(
         const format = finding.format === 'inline' ? 'inline' : 'discussion';
         const title = String(finding.title || '').trim().slice(0, 300);
         const bodyExcerpt = String(finding.body || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+        const ruleId = normalizeRuleId(finding.rule_id);
+        const findingPath = finding.path != null && String(finding.path).trim() ? String(finding.path).trim().slice(0, 500) : null;
         const id = `pairf_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
         await metrics.run(store,
           `INSERT INTO pr_ai_review_findings(
              id, repository_id, pr_number, task_id, head_sha, comment_id, finding_ref, format,
-             actionable, severity, title, body_excerpt, created_at
-           ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             actionable, severity, rule_id, path, title, body_excerpt, created_at
+           ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(repository_id, pr_number, finding_ref) DO UPDATE SET
              task_id=excluded.task_id,
              head_sha=COALESCE(excluded.head_sha, pr_ai_review_findings.head_sha),
@@ -569,6 +574,8 @@ export async function recordAiReviewMetric(
              format=excluded.format,
              actionable=excluded.actionable,
              severity=COALESCE(excluded.severity, pr_ai_review_findings.severity),
+             rule_id=COALESCE(excluded.rule_id, pr_ai_review_findings.rule_id),
+             path=COALESCE(excluded.path, pr_ai_review_findings.path),
              title=CASE WHEN excluded.title != '' THEN excluded.title ELSE pr_ai_review_findings.title END,
              body_excerpt=CASE WHEN excluded.body_excerpt != '' THEN excluded.body_excerpt ELSE pr_ai_review_findings.body_excerpt END`,
           id,
@@ -581,6 +588,8 @@ export async function recordAiReviewMetric(
           format,
           finding.actionable === true ? 1 : 0,
           finding.severity != null && String(finding.severity).trim() ? String(finding.severity).trim().slice(0, 40) : null,
+          ruleId,
+          findingPath,
           title,
           bodyExcerpt,
           nowIso,

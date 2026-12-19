@@ -1,6 +1,7 @@
 import { TaskError } from '../agent/common.js';
 import { commentMediaSchema, planMarkdownMedia, type StoredMedia } from '../github/pull-request-media.js';
-import { inlineLocation, reviewConclusions, findingTitleProblem, findingSeverityProblem, skippedFilesProblem, type SkippedFile } from './findings.js';
+import { inlineLocation, reviewConclusions, findingTitleProblem, findingSeverityProblem, findingRuleIdProblem, skippedFilesProblem, type SkippedFile } from './findings.js';
+import { normalizeRuleId } from './rule-catalog.js';
 import { humanDecisionSchema, validateHumanDecision, type HumanDecisionCard } from '../board/decision.js';
 import type { Row } from '../storage/database.js';
 import type { ReviewOverlapReport } from './pr-overlap.js';
@@ -69,6 +70,7 @@ export const postReviewTool = fn(
           id: { type: 'string' },
           title: { type: 'string', maxLength: 160, description: 'Optional short one-line plain-text title of the issue, used in the grouped summary. Never put a long description or multiple lines here.' },
           severity: { type: 'string', enum: ['low', 'medium', 'high'], description: 'Optional severity badge for the grouped summary, only when reliably known; never invent a severity.' },
+          rule_id: { type: 'string', description: 'Optional stable rule identifier for review telemetry: a built-in review rule (e.g. review.logic, review.security), skill:<name>, or check:<key>.' },
           body: { type: 'string' },
           format: { type: 'string', enum: ['inline', 'discussion'] },
           path: { type: 'string' },
@@ -338,12 +340,16 @@ export function validateReviewDelivery(
     if (titleProblem) return { ok: false, error: { error: 'invalid_arguments', detail: `${titleProblem}. Nothing was sent.` } };
     const severityProblem = findingSeverityProblem(f.severity);
     if (severityProblem) return { ok: false, error: { error: 'invalid_arguments', detail: `${severityProblem}. Nothing was sent.` } };
+    const ruleProblem = findingRuleIdProblem(f.rule_id);
+    if (ruleProblem) return { ok: false, error: { error: 'invalid_arguments', detail: `${ruleProblem}. Nothing was sent.` } };
+    const ruleId = f.rule_id !== undefined ? normalizeRuleId(f.rule_id) : null;
     rawFindings.push({
       id: typeof f.id === 'string' && f.id.trim() ? f.id.trim() : `F${seq++}`,
       body: String(f.body).trim(),
       format: f.format,
       ...(typeof f.title === 'string' && f.title.trim() ? { title: f.title.trim() } : {}),
       ...(typeof f.severity === 'string' ? { severity: f.severity } : {}),
+      ...(ruleId ? { rule_id: ruleId } : {}),
       ...(f.path !== undefined ? { path: String(f.path) } : {}),
       ...(f.line !== undefined ? { line: Number(f.line) } : {}),
       ...(f.side !== undefined ? { side: f.side } : f.format === 'inline' ? { side: 'RIGHT' } : {}),

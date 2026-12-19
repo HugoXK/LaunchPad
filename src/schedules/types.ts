@@ -2,7 +2,7 @@ import type { ActorContext } from '../identity/authorization.js';
 import type { Json } from '../core/security.js';
 
 // project.daily left with the daily report plans (#1027): a scheduled summary in Feishu is a timer on that chat now.
-export const eventTypes = ['task.failed', 'ci.failed', 'ci.recovered', 'approval.tightened'] as const;
+export const eventTypes = ['task.failed', 'ci.failed', 'ci.recovered', 'approval.tightened', 'review.pruning.suggested', 'review.hotspot.concurrency'] as const;
 export interface Limits {
   concurrency: number; runtime_ms: number; runs: number; model_calls: number; cost_micros: number;
   retries: number; manual_retries: number; notifications_per_minute: number;

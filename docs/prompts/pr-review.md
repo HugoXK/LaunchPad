@@ -176,6 +176,11 @@ viable options, list candidate options with one recommended option and pros and 
   optional `severity` (`low`, `medium`, or `high`) only when it is reliably supported by the code and impact; never
   invent a severity. Set `actionable` to true for `must-fix` findings. Inline findings link their title to the inline
   discussion; discussion findings expand their details inside the summary comment.
+- Each finding may also include optional `rule_id` for review telemetry: a built-in rule (`review.logic`,
+  `review.concurrency`, `review.resource-leak`, `review.security`, `review.api-compat`, `review.error-handling`,
+  `review.performance`, `review.goal`, `review.fit`, `review.simpler`, `review.proof`, `review.general`),
+  `skill:<name>` when a repository skill caused the finding, or `check:<key>` for a deterministic check. Omit it
+  when no listed rule fits; never invent a value to influence future pruning.
 - On follow-up reviews, refer to an earlier bot inline comment that still applies with `comment_id` (shown as still
   open from an earlier review) and pass only comments whose threads this round actually confirms closed in
   `resolved_comments`; never guess that something is new or resolved without comparison evidence. Use optional

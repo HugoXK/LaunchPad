@@ -239,6 +239,8 @@ export async function publishReviewDelivery(
             format: f?.format === 'inline' ? 'inline' : 'discussion',
             actionable: f?.actionable === true,
             severity: typeof f?.severity === 'string' ? f.severity : null,
+            rule_id: typeof f?.rule_id === 'string' ? f.rule_id : null,
+            path: typeof f?.path === 'string' ? f.path : null,
             title: typeof f?.title === 'string' ? f.title : '',
             body: typeof f?.body === 'string' ? f.body : '',
           };
