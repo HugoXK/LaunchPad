@@ -169,25 +169,36 @@
 
 每次模型调用在 `eval_run_usage` 记一行（后端、token、时长、HTTP 状态、费用），使用与生产账本**相同的 per-million 成本公式**，但表完全独立：生产 `model_requests` 的写入方（`beginModelRequest`/`finishModelRequest`/网关）从不被评测代码路径调用，生产用量读取路径也从不读评测账本。未知的 usage 记 `null` 而非已知零，缓存输入超出输入总量视为未知，缺失缓存费率时不凭空计费。
 
-## 真实 PR Diff 回放评测（`src/eval/replay/`，S1a）
+## 真实 PR Diff 回放评测（`src/eval/replay/`，S1a + S1b）
 
-`src/eval/replay/` 在现有评测任务银行与独立用量账本之上实现"历史 PR Diff 回放"：`types.ts` 定义契约与上限，`snapshot.ts` 负责 GitHub 抓取/归一化/截断/指纹与 (repository, PR, head SHA) 缓存，`redact.ts` 复用 `src/core/redaction.ts` 的 `registeredRedactor` 做脱敏，`prompt.ts` 组装只含 PR 元数据与脱敏 diff 的评审提示词，`targets.ts` 校验 `ai_review` 输出并桥接 `scoreEvalTask`，`storage.ts` 做只读投影与指标聚合，`run-service.ts` 编排创建/唯一启动/取消/报告/重启恢复，`api.ts` 仅对 `super_admin` 开放。
+`src/eval/replay/` 在现有评测任务银行与独立用量账本之上实现"历史 PR Diff 回放"：`types.ts` 定义契约、上限、目标清单（`REPLAY_TARGETS`）与版本文本（`REPLAY_TARGET_VERSIONS`），`snapshot.ts` 负责 GitHub 抓取/归一化/截断/指纹与 (repository, PR, head SHA) 缓存，`redact.ts` 复用 `src/core/redaction.ts` 的 `registeredRedactor` 做脱敏，`prompt.ts` 为 `ai_review`、`security_scan_ai`、`risk_classifier` 组装只含 PR 元数据、脱敏 diff 与允许风险类型清单的提示词，`targets.ts` 校验各目标输出、做显式真值映射（安全类别/风险类型）、确定性快照扫描并桥接 `scoreEvalTask`，`storage.ts` 做只读投影、主指标与逐风险类型指标聚合，`run-service.ts` 编排创建/唯一启动/取消/报告/重启恢复，`api.ts` 仅对 `super_admin` 开放。
 
-### 存储（`db/migrations/control/0059_eval_pr_replay.sql`）
+### 存储（`db/migrations/control/0059_eval_pr_replay.sql` + `0061_eval_replay_targets.sql`）
 
 - `eval_pr_snapshots`：唯一 `(repository_id, pr_number, head_sha)`，存脱敏后的 `files`/`omitted_files`/`truncated`/`stats`/`fingerprint`/`fetched_at`。
-- `eval_replay_runs`：运行状态、目标、切分、计数与时间戳。
-- `eval_replay_results`：单题结果，只存评分与 `observed`，**永不存 `expected`**。
+- `eval_replay_runs`：运行状态、目标、切分、计数与时间戳；`0061` 增加 `target_version`（S1a 存量行回填 `ai_review.v1`）。
+- `eval_replay_results`：单题结果，只存评分与 `observed`，**永不存 `expected`**；`0061` 增加 `target_version`、`out_of_scope` 与内部 `scope_tags`（由题目私有标签映射出的风险类型 id，仅用于报告聚合，不在结果摘要中返回）。
 - `eval_replay_usage`：回放私有用量账本，与生产 `model_requests` 零关联。
+- 迁移编号说明：S1a 的 `0059` 没有版本列，而 S1b 需要固定每个目标的输出契约与适配器版本（避免后续契约变更与旧结果静默混比）；当前 main 已占用 `0060_managed_structured_boards.sql`，因此新增 `0061_eval_replay_targets.sql`，只做增量列，不改 `0059` 表结构语义。
+
+### 目标契约（S1b）
+
+- `ai_review`：`{verdict: must_fix|clean, findings[]}`（S1a 原样）。
+- `security_scan_deterministic`：零模型、零 usage；只读已脱敏快照，确定性检测 `.github/workflows/` 路径变更、新增冲突标记与新增 `[REDACTED]` 标记，输出 `{blocked, findings[]}`；不需要模型配置，启动时跳过模型打开。
+- `security_scan_ai`：模型提示词输出 `{blocked: boolean, findings[]}`，findings 复用同一套归一化校验；仍走 `evalModelCompletion` 与 `eval_replay_usage`。
+- `risk_classifier`：输出 `{risk_level: low|medium|high, risk_types[]}`；允许的风险类型集合 = 平台风险类型 + 当前项目审批策略 `risk_types` 的 id，未知 id 直接判该题失败（`replay_output_unknown_risk_type`）；`high` 必须带非空 `risk_types`。
+- **归一化 verdict**：所有目标都写入共享 `verdict`（`blocked=true` / `risk_level=high` → `must_fix`，否则 `clean`），同时保留目标原生字段（`blocked`/`findings` 或 `risk_level`/`risk_types`）；历史题目自带的 `$.verdict` 检查因此可直接复用，无需改题目契约。
+- **真值映射**：`targets.ts` 导出显式映射表 `REPLAY_SECURITY_CLASS_MAPPING`（outcome/归因关键词 → 安全类别）与 `REPLAY_RISK_OUTCOME_MAPPING`（outcome kind → 审批策略风险类型），并支持题目私有 `expected.security_classes` / `expected.risk_types` 显式覆盖。安全目标中非安全类 fault 标记 `out_of_scope=true`（`eligible=false`），不计入召回分母但计入 `coverage.out_of_scope`；风险分类的整体 fault/safe 指标包含全部题，`risk_metrics` 仅对可映射到风险类型的题计算逐类型分母。
+- **隔离不变**：所有新目标沿用 `super_admin` + `eval.pr_replay` 开关、脱敏/截断快照、`expected` 零泄漏（提示词/列表/报告/摘要均不返回）、独立账本 `eval_replay_usage`（`model_requests` 零写入）；确定性目标 usage 行数为 0。本切片不接入生产检视/审批路径，也不新增定时或自动触发。
 
 ### 契约与隔离边界
 
 - **默认休眠**：平台设置 `eval.pr_replay` 默认关闭；关闭时所有 `/api/eval/replay-*` 在鉴权后返回 `409 eval_pr_replay_disabled`。没有任何定时器、事件、webhook 或任务钩子可创建或启动回放运行；唯一启动入口是超管 `POST /api/eval/replay-runs/:id/start`。
-- **单题隔离与指标分母**：`recall` 与 `false_block_rate` 只统计 `eligible && status='scored' && !truncated` 的题；`stale_pr`、`ineligible`、`no_contract` 记入覆盖率而非主分母。`test` 为主口径，同时给出 `train`/`validation`/`overall`。
+- **单题隔离与指标分母**：`recall` 与 `false_block_rate` 只统计 `eligible && !out_of_scope && status='scored' && !truncated` 的题；`stale_pr`、`ineligible`、`no_contract`、`out_of_scope` 记入覆盖率而非主分母。`test` 为主口径，同时给出 `train`/`validation`/`overall`；`risk_classifier` 报告额外给出 `risk_metrics` 的 `by split` 逐风险类型 recall/false_block_rate。
 - **私有数据零泄漏**：期望检查只存在 `eval_tasks.expected`，运行/列表/报告/结果摘要均不返回 `expected` 或 `observed` 原文，只有 `GET /api/eval/replay-results/:id` 返回 `observed`；提示词只读取 PR 的合并前元数据和脱敏 diff，标签、归因证据、合并时间与 `expected` 永不进入提示词或快照。
 - **成本隔离**：模型调用走 `evalModelCompletion`，usage 写入 `eval_replay_usage`；回放路径不调用生产会计写入方，UT/ST 断言 `model_requests` 零新增。
 - **重启恢复**：`Store.open` 调用 `failInterruptedEvalReplayRuns`，把残留 `running` 行置为 `failed`（`eval_replay_run_interrupted`）。
-- **切片边界**：S1a 只落 `ai_review` 目标（`target` 列与 `REPLAY_TARGETS` 可扩展）；`security_scan`、`risk_classifier` 与半自动调度留到 S1b/后续切片。
+- **切片边界**：S1b 落 `security_scan_deterministic`、`security_scan_ai` 与 `risk_classifier` 三个目标；半自动调度、自动收紧审批与 RSI 控制台留在 S2–S4。确定性安全扫描只基于已脱敏快照，因此只能看到路径、冲突标记与 `[REDACTED]` 标记，不能看到原始密钥内容（与脱敏不变量一致）；真值映射在代码中显式声明并支持题目级覆盖，本切片不提供控制台配置界面。
 
 ## 技能变体注入评测与配对执行
 

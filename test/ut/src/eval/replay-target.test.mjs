@@ -126,7 +126,7 @@ test('security_scan output contract validates blocked and findings and rejects b
   assert.deepEqual(validateSecurityScanOutput('{'), { ok: false, error: 'replay_output_invalid_json' });
   assert.deepEqual(validateSecurityScanOutput('{"blocked":"yes","findings":[]}'), { ok: false, error: 'replay_output_invalid_blocked' });
   assert.deepEqual(validateSecurityScanOutput('{"blocked":false,"findings":{}}'), { ok: false, error: 'replay_output_invalid_findings' });
-  assert.deepEqual(validateSecurityScanOutput('{"blocked":false,"findings":[{"body":""}]}'), { ok: false, error: 'replay_output_invalid_findings' });
+  assert.deepEqual(validateSecurityScanOutput('{"blocked":false,"findings":[{"body":""}]}'), { ok: false, error: 'replay_output_invalid_finding' });
 });
 
 test('risk_classifier output requires a valid level and explicit allowed risk types', async () => {

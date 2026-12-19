@@ -128,15 +128,15 @@ function normalizeFinding(raw: unknown): ReplayFinding | null {
   return finding;
 }
 
-function normalizeFindings(raw: unknown): ReplayFinding[] | null {
-  if (!Array.isArray(raw) || raw.length > REPLAY_FINDINGS_MAX) return null;
+function normalizeFindings(raw: unknown): { ok: true; findings: ReplayFinding[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw) || raw.length > REPLAY_FINDINGS_MAX) return { ok: false, error: 'replay_output_invalid_findings' };
   const findings: ReplayFinding[] = [];
   for (const item of raw) {
     const finding = normalizeFinding(item);
-    if (!finding) return null;
+    if (!finding) return { ok: false, error: 'replay_output_invalid_finding' };
     findings.push(finding);
   }
-  return findings;
+  return { ok: true, findings };
 }
 
 function parseJsonObject(rawText: string): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
@@ -157,8 +157,8 @@ export function validateReplayOutput(rawText: string): ReplayOutputValidation {
     return { ok: false, error: 'replay_output_invalid_verdict' };
   }
   const findings = normalizeFindings(parsed.value.findings);
-  if (!findings) return { ok: false, error: 'replay_output_invalid_findings' };
-  return { ok: true, value: { verdict: parsed.value.verdict as ReplayVerdict, findings } };
+  if (!findings.ok) return findings;
+  return { ok: true, value: { verdict: parsed.value.verdict as ReplayVerdict, findings: findings.findings } };
 }
 
 /** Validates a `{blocked: boolean, findings[]}` security scan completion. */
@@ -167,8 +167,8 @@ export function validateSecurityScanOutput(rawText: string): ReplayValidation<Re
   if (!parsed.ok) return parsed;
   if (typeof parsed.value.blocked !== 'boolean') return { ok: false, error: 'replay_output_invalid_blocked' };
   const findings = normalizeFindings(parsed.value.findings);
-  if (!findings) return { ok: false, error: 'replay_output_invalid_findings' };
-  return { ok: true, value: { blocked: parsed.value.blocked, findings } };
+  if (!findings.ok) return findings;
+  return { ok: true, value: { blocked: parsed.value.blocked, findings: findings.findings } };
 }
 
 /**

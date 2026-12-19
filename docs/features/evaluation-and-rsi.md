@@ -104,8 +104,14 @@
 - **开关与权限**：平台设置 `eval.pr_replay` 默认关闭（超管在设置页或 `PATCH /api/settings` 开启）；关闭时所有回放接口返回 `409 eval_pr_replay_disabled`，非超管一律 `403`。本切片不提供控制台 UI，仅 API。
 - **两个显式步骤**：`POST /api/eval/replay-runs` 只创建 `pending` 运行（不调用模型）；`POST /api/eval/replay-runs/:id/start` 是唯一启动入口，在请求内同步串行执行全部题目；`POST /api/eval/replay-runs/:id/cancel` 取消排队或运行中的运行。不接任何定时或事件自动触发。
 - **抓取与快照**：使用控制面 GitHub 客户端按分页读取 PR 文件，校验实时 `head.sha` 与题目记录的 `head_sha`。不一致记为 `stale_pr` 跳过；权限/缺字段记为 `ineligible`；超出文件数、单文件或总字节上限时截断并记录 `omitted_files`，截断题不计入主指标分母。快照与提示词在落库/发送前统一脱敏，绝不包含 `expected`、历史结论或归因证据。
-- **目标与评分**：S1a 只支持 `ai_review` 目标，输出 `{verdict: must_fix|clean, findings[]}`；`outcome_escape`（fault）期望 `must_fix`，`outcome`（safe）期望 `clean`，用现有确定性检查器（如 `json_path_equals`）评分。后续切片再接入 `security_scan` 与 `risk_classifier`。
-- **报告与指标**：`GET /api/eval/replay-runs/:id/report` 按 `train/validation/test`（主口径为 `test`）给出 `recall`（fault 命中 `must_fix` ÷ eligible fault）、`false_block_rate`（safe 命中 `must_fix` ÷ eligible safe）及覆盖率、截断率、失败率；usage 汇总 token、费用、耗时 P50/P95、未计价请求数与失败率，全部沿用独立账本，不写入生产 `model_requests`。列表、运行摘要和报告永不返回 `expected` 或 `observed` 原文；`GET /api/eval/replay-results/:id` 是唯一返回单题 `observed` 的入口。
+- **目标（S1a + S1b）**：`POST /api/eval/replay-runs` 的 `target` 支持四个适配器，运行与单题结果都会记录 `target_version`（契约版本）：
+  - `ai_review`：输出 `{verdict: must_fix|clean, findings[]}`；`outcome_escape`（fault）期望 `must_fix`，`outcome`（safe）期望 `clean`。
+  - `security_scan_deterministic`：零模型、确定性扫描脱敏后的快照（受保护的工作流路径 `.github/workflows/`、新增冲突标记、`[REDACTED]` 脱敏标记），不调用模型、不写用量行，也不需要配置模型；输出 `{blocked: boolean, findings[]}`。
+  - `security_scan_ai`：模型安全扫描，输出 `{blocked: boolean, findings[]}`（密钥/凭据泄漏、鉴权绕过、注入、不安全反序列化、路径穿越、依赖/工作流供应链风险等）。
+  - `risk_classifier`：模型风险分类，输出 `{risk_level: low|medium|high, risk_types: []}`；`risk_types` 只能取平台风险类型或本项目审批策略中已配置的风险类型 id，未知 id 会导致该题失败，`high` 至少需要一个风险类型；本切片只做回放评测，不接入生产检视或审批。
+  所有目标都会把目标原生结论映射为归一化 `verdict`（`blocked=true` 或 `risk_level=high` 为 `must_fix`，否则 `clean`），因此既有历史题目的 `$.verdict` 检查可直接给新目标打分。
+- **真值映射与范围**：安全目标的回归集合由显式映射表从题目的 `outcome_kinds`/归因字段匹配安全类别（可用题目私有 `expected.security_classes` 覆盖）；非安全类 fault 不进入安全召回分母，记为 `coverage.out_of_scope`。风险分类的逐风险类型指标 `risk_metrics` 把 `outcome_kinds` 映射到审批策略风险类型（可用 `expected.risk_types` 覆盖），没有可映射标签的题不进入对应风险类型分母，但仍计入整体 fault/safe 指标。
+- **报告与指标**：`GET /api/eval/replay-runs/:id/report` 按 `train/validation/test`（主口径为 `test`）给出 `recall`（fault 命中 `must_fix` ÷ eligible fault）、`false_block_rate`（safe 命中 `must_fix` ÷ eligible safe）及覆盖率（含 `out_of_scope`）、截断率、失败率；`risk_classifier` 额外返回 `risk_metrics`（按风险类型给出 recall 与 false_block_rate）。usage 汇总 token、费用、耗时 P50/P95、未计价请求数与失败率，全部沿用独立账本，不写入生产 `model_requests`；确定性安全目标调用数为 0。列表、运行摘要和报告永不返回 `expected` 或 `observed` 原文；`GET /api/eval/replay-results/:id` 是唯一返回单题 `observed` 的入口。
 - **状态与恢复**：运行状态为 `pending → running → completed / failed / cancelled`；单题失败不拖垮整次运行；服务重启时残留的 `running` 运行会被标为 `failed`（`eval_replay_run_interrupted`）。
 
 ## 注意
