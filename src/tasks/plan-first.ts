@@ -286,6 +286,7 @@ export async function planFirstCommand(store: Store, user: { id: string }, taskI
   fields(input as any, ['action', 'instruction']);
   const action = input.action;
   if (action !== 'confirm' && action !== 'adjust' && action !== 'cancel') fail(400, 'invalid_plan_first_action', 'action');
+  const decisionAction = action as 'confirm' | 'adjust' | 'cancel';
   const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : '';
   if (action === 'adjust' && !instruction) fail(400, 'plan_first_adjustment_required', 'instruction');
   if (instruction.length > 16000) fail(400, 'invalid_plan_first_instruction', 'instruction');
@@ -301,7 +302,7 @@ export async function planFirstCommand(store: Store, user: { id: string }, taskI
     const state = await readPlanFirstState(store, String(task!.id), policy as Row | undefined);
     if (!state.plan || !state.plan.requires_confirmation || state.accepted || state.decision?.action === 'cancel') fail(409, 'task_not_awaiting_plan');
     const now = new Date().toISOString();
-    await records.history(String(task!.id), 'plan_first_decision', { action, instruction: instruction || null, actor: user.id, at: now } satisfies PlanFirstDecisionRecord);
+    await records.history(String(task!.id), 'plan_first_decision', { action: decisionAction, instruction: instruction || null, actor: user.id, at: now } satisfies PlanFirstDecisionRecord);
     await traceEvent(store, String(task!.id), 'intervention', { action: 'plan_first_' + action, ...(instruction ? { instruction } : {}) }, null, 'user:' + user.id);
     if (action === 'cancel') {
       await updateTask(store, String(task!.id), { status: 'cancelled', claim_token: null, error_code: 'plan_first_cancelled', updated_at: now }, sql => sql`status IN ('waiting_coordination','needs_help')`);

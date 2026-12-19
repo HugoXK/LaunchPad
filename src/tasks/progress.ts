@@ -1,6 +1,8 @@
 import type { Store } from '../storage/database.js';
 import { configuredRedactor } from '../core/redaction.js';
 import { maskCommandCredentials } from '../harness/service-progress.js';
+import { readPolicy } from '../projects/repo/configuration.js';
+import { readPlanFirstState, type PlanFirstMode, type PlanFirstPlanRecord } from './plan-first.js';
 
 /**
  * Read-only progress for a task (#49 S1): the console reads what already exists (milestones, tool records, commands,
@@ -59,6 +61,14 @@ export interface TaskProgress {
   current_action: { kind: string; text: string; at: string | null } | null;
   files: { proposed: string[]; changed: string[] };
   verification: { total: number; passed: number; failed: number; running: number; latest: Array<{ command: string; state: 'passed' | 'failed' | 'running'; exit_code: number | null; at: string | null }> };
+  plan_first?: {
+    mode: PlanFirstMode;
+    status: 'awaiting_confirmation' | 'needs_decision' | 'adjustment_requested' | 'accepted' | 'submitted' | 'cancelled';
+    plan: { understanding: string; files: string[]; estimated_changed_lines: number; verification: string[]; assumptions: string[]; uncertainties: string[] };
+    assessment: { high_risk: boolean; changed_files: number; estimated_changed_lines: number; reasons: string[] };
+    timeout_at: string | null;
+    adjustment: string | null;
+  };
 }
 
 type Redactor = { text: (value: string) => string; publicationPattern?: unknown };
@@ -454,5 +464,36 @@ export async function readTaskProgress(store: Store, taskId: string, options: { 
     milestones, logs, history, runs: runs.map(row => ({ role: row.role === null ? null : String(row.role), status: row.status === null ? null : String(row.status) })),
     now: options.now,
   }, redactor);
+  const planState = await readPlanFirstState(store, taskId, await readPolicy(store, String(task.repository_id)));
+  if (planState.plan) {
+    const clean = cleaner(redactor);
+    const record: PlanFirstPlanRecord = planState.plan;
+    const status = String(task.status) === 'cancelled' && planState.decision?.action === 'cancel'
+      ? 'cancelled'
+      : planState.timed_out ? 'needs_decision'
+        : planState.adjustment ? 'adjustment_requested'
+          : planState.needs_confirmation ? 'awaiting_confirmation'
+            : planState.accepted ? 'accepted' : 'submitted';
+    progress.plan_first = {
+      mode: planState.mode,
+      status: status as any,
+      plan: {
+        understanding: clean(record.plan.understanding, 1000),
+        files: record.plan.files.slice(0, 30).map(file => clean(file, 200)),
+        estimated_changed_lines: record.plan.estimated_changed_lines,
+        verification: record.plan.verification.slice(0, 12).map(item => clean(item, 300)),
+        assumptions: record.plan.assumptions.slice(0, 12).map(item => clean(item, 300)),
+        uncertainties: record.plan.uncertainties.slice(0, 12).map(item => clean(item, 300)),
+      },
+      assessment: {
+        high_risk: record.assessment.high_risk,
+        changed_files: record.assessment.changed_files,
+        estimated_changed_lines: record.assessment.estimated_changed_lines,
+        reasons: record.assessment.reasons.slice(0, 20).map(reason => clean(reason, 200)),
+      },
+      timeout_at: planState.timeout_at,
+      adjustment: planState.adjustment ? clean(planState.adjustment, 1000) : null,
+    };
+  }
   return progress;
 }
