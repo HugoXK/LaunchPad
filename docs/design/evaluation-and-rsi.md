@@ -248,6 +248,28 @@
 - 回滚是纯指针操作：版本行保持不可变、候选保持 `promoted` 并追加 `rolled_back` 轨迹事件、控制面 `audit` 记录 `skill_candidate.rolled_back`，全部历史可追溯。
 - API 面（全部仅超管，门禁顺序：`super_admin` → 晋升开关 → 候选开关 → `repository()`）：`POST .../candidates/:c/promote`、`POST .../candidates/:c/reject`、`POST .../candidates/:c/rollback`，挂载在技能候选命名空间下（评测路由之后、候选路由之前匹配）。
 
+## 质量外循环与影子收紧（S2，`src/approval/tightening/`）
+
+`src/approval/tightening/` 在 0057 版本化审批策略之上增加按（仓库 × 风险类型）的单调收紧叠加层与逃逸样本队列，默认影子模式、仅人工晋升后生效、无任何自动放宽路径。
+
+### 存储（`db/migrations/control/0062_approval_policy_shadow_loop.sql`）
+
+- `approval_tightening_state`：主键 `(repository_id, risk_type_id)`；`mode`（`shadow`/`enforced`，默认 `shadow`）、`shadow_since`、`overlay jsonb`（`min_required_approvals`、`required_signals`、`manual_merge`）、`matched_prs`、`false_tightening_events`、`override_events`、`promoted_at/by`、`last_evaluated_at`、`last_trigger`。叠加层独立于 `approval_policy_revisions`，绝不改写基础策略修订。
+- `approval_tightening_observations`：每次巡检每风险类型的窗口/基线样本数、逃逸数、比率、夜间回归连续失败数、触发原因、动作与详情（含 `ai_green_escapes` 诊断）。
+- `approval_tightening_events`：`tightened`/`promoted`/`overridden` 历史（actor、reason、from/to 状态）。
+- `approval_escape_candidates`：唯一 `(repository_id, pr_number)`，状态 `pending/confirmed/dismissed`，保存 PR 元数据与归因快照；确认后关联 `eval_sets.id` / `eval_tasks.id`。
+- `approval_alert_settings`：每项目可选的 `tracked_comment_issue`（默认 NULL，即不发 GitHub 线程评论）。
+
+### 模块职责与契约
+
+- `policy.ts` 是纯函数层：`isLowHumanPath` 定义逃逸分母（低人工路径）；`escapeWithinHorizon` 判定合入后 30 天内确认归因；`evaluateTighteningTrigger` 计算 `max(2×基线率, 5%)` 比率阈值、≥2 逃逸事件与连续 2 次夜间回归红灯（率/计数受最少 10 个低人工 PR 样本门限制）；`nextTighteningStep` 实现单步阶梯（审批 +1 上限 2、加入 `ai_review_clean`/`security_clean`，到顶且已有两个信号则 `manual_merge`，绝不降低）；`applyTighteningOverlay` 以 max/并集/逻辑与方式单调叠加；`evaluatePromotionGate` 校验 ≥14 天影子、≥10 匹配 PR、零误收紧事件、覆盖率 ≤5% 且有实际叠加层；`tighteningAlertBody` 生成告警文案。
+- `storage.ts`：状态/观察/事件/逃逸候选的只读映射与 `readEffectiveApprovalPolicy`；后者只合并 `mode='enforced'` 的叠加层，供审批评估读取。
+- `service.ts`：`runQualityInspection` 在项目配置锁事务内为每个风险类型读取状态、计算指标、前进一阶梯、写观察/事件/审计并向 `schedule_events` 追加 `approval.tightened` 事件（`pg_advisory_xact_lock_shared('schedule_events')`，与现有通知扇出契约一致）；同时把最近 30 天低人工逃逸 PR 以 `ON CONFLICT DO NOTHING` 入待标定队列。`promoteTightening` / `overrideTightening` / `confirmEscapeCandidate` / `dismissEscapeCandidate` / `setTrackedCommentTarget` 各自在锁内写事件与审计；`confirmEscapeCandidate` 复用 `src/eval/outcome-miner.ts` 的题面/上下文/期望构建器与 `evalChecks` 校验，在目标评测集（可指定 `set_id`，缺省创建/复用「逃逸回归评测集」）中幂等生成 `source='outcome_escape'`、`split='test'` 的任务，响应只含 `EvalTaskSummary`（不含 `expected`），零模型调用、零 `model_requests` 写入。
+- `api.ts`：挂载在 `/api/repositories/:id/approval-tightening`；所有路由先经 `repository()` 做跨项目隔离；写操作要求 `config.write`（项目管理员或超管），并逐项写审计（`approval.tightening.inspected`、`tightened`/`manual_merge`、`promoted`、`overridden`、`alert_config_updated`、`approval.escape_candidate.queued`/`confirmed`/`dismissed`）。
+- `worker.ts` + `src/main.ts`：`ApprovalTighteningWorker` 启动 10 分钟后首次巡检、之后每 24 小时遍历仓库执行影子巡检；`src/approval/api.ts` 的 `POST /evaluate` 改为读取 `readEffectiveApprovalPolicy`（基础策略 + 已晋升叠加层）并在响应中给出 `enforced_risk_types`，响应其余字段与 0057 行为兼容。
+- **通知与可选评论**：通知复用既有 `notification_subscriptions` 事件机制（`src/schedules/types.ts` 的 `eventTypes` 增加 `approval.tightened`）；项目管理员/Owner 通过既有订阅配置接收，无需新通道系统。可选 GitHub 评论仅在 `approval_alert_settings.tracked_comment_issue` 配置且项目使用 GitHub App 时，通过控制面 GitHub 客户端向该 Issue/PR 发一条评论；失败只写 `approval.tightening.comment_failed` 审计，不影响收紧记录。
+- **安全边界**：默认影子不改变任何合并/入队结果；晋升是唯一进入 `enforced` 的路径且门禁硬编码不可绕过；人工覆盖是唯一放宽路径且必须带原因；`manual_merge` 只是关闭自动入队，不会绕过平台红线；逃逸队列不自动确认、不暴露 `expected`、不调用模型；通知事件 payload 只含指标与叠加层，不含凭据或私有评测数据。
+
 ## 与 CO-RSI 的对应关系
 
 | CO-RSI 概念 | 本模块 |

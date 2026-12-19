@@ -136,4 +136,4 @@ launchpad 把单个仓库的行为集中收敛在控制台的项目配置里（�
 
 平台确定性安全底线始终优先于项目策略：修改 `.github/workflows/`、仓库可信指令/技能文件（根目录 `AGENTS.md`、`CLAUDE.md`、`.agents/skills/`、`.pi/skills/`）、审批策略配置自身，或语义分类器调用异常/返回未知风险类型时，控制面硬编码强制至少 1 名人类维护者审批（作者自核与 AI 批准均不计入），并禁止自动入队。策略未命中任何风险类型时使用安全兜底，同样要求 1 名人类维护者且不自动入队。
 
-全平台默认 **`shadow` 影子模式**：只给出评估建议，绝不阻断合入也不自动放行；项目策略保存为 `enforced` 后，评估结果才可能阻断未满足审批的合并或允许自动入队。当前切片 1 只提供后端策略存储、版本化回滚、确定性安全底线校验与风险分级计算 API（`/api/repositories/:id/approval-policy`、`/revisions`、`/rollback`、`/evaluate`），尚未接入 GitHub Check Run、两段式审批保活、Break-glass 应急通道、管理助手对话工具或控制台策略/回放视图；这些属于后续切片。风险类型默认值、自核计入规则、Break-glass 授权人与 `shadow → enforced` 门槛仍需 Owner 确认，当前保持安全默认（默认 `shadow`、不自动放行）。
+全平台默认 **`shadow` 影子模式**：只给出评估建议，绝不阻断合入也不自动放行；项目策略保存为 `enforced` 后，评估结果才可能阻断未满足审批的合并或允许自动入队。当前切片 1 只提供后端策略存储、版本化回滚、确定性安全底线校验与风险分级计算 API（`/api/repositories/:id/approval-policy`、`/revisions`、`/rollback`、`/evaluate`），S2 的质量外循环与影子收紧叠加层独立存放在 `approval_tightening_state`，默认影子、仅人工晋升后参与 `/approval-policy/evaluate`（见 `docs/features/evaluation-and-rsi.md`）。尚未接入 GitHub Check Run、两段式审批保活、Break-glass 应急通道、管理助手对话工具或控制台策略/回放视图；这些属于后续切片。风险类型默认值、自核计入规则、Break-glass 授权人与 `shadow → enforced` 门槛仍需 Owner 确认，当前保持安全默认（默认 `shadow`、不自动放行）。

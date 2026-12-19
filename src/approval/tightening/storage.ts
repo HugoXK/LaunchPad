@@ -1,12 +1,13 @@
 import type { Row, Store } from '../../storage/database.js';
 import { readApprovalPolicy, type StoredApprovalPolicy } from '../storage.js';
-import { applyTighteningOverlays, type TighteningOverlay } from './policy.js';
+import { applyTighteningOverlays } from './policy.js';
 import type { ApprovalPolicyDocument, ApprovalSignalId } from '../types.js';
 import type {
   EscapeAttribution,
   EscapeCandidateStatus,
   EscapeCandidateView,
   TighteningMode,
+  TighteningOverlay,
   TighteningObservation,
   TighteningStateRow,
   TighteningTriggerInfo,

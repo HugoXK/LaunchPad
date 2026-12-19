@@ -2,7 +2,6 @@ import type { Store, Row } from '../../storage/database.js';
 import { fail, randomId, type Json } from '../../core/security.js';
 import { lockProjectConfiguration } from '../../projects/repo/configuration.js';
 import { readApprovalPolicy } from '../storage.js';
-import type { ApprovalRiskType } from '../types.js';
 import { createEvalSet } from '../../eval/service.js';
 import { oldSql } from '../../db/old-sql.js';
 import { evalChecks } from '../../eval/scoring.js';
@@ -86,10 +85,6 @@ interface LoadedAttribution {
   evidence_type: string;
   evidence_ref: string;
   detected_at: string;
-}
-
-function riskTypeOverlay(base: ApprovalRiskType, overlay: TighteningOverlay | null | undefined) {
-  return applyTighteningOverlay(base, overlay);
 }
 
 function matchedForRisk(prs: LoadedPr[], riskTypeId: string, sinceMs: number, untilMs: number): LoadedPr[] {

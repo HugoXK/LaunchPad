@@ -114,6 +114,28 @@
 - **报告与指标**：`GET /api/eval/replay-runs/:id/report` 按 `train/validation/test`（主口径为 `test`）给出 `recall`（fault 命中 `must_fix` ÷ eligible fault）、`false_block_rate`（safe 命中 `must_fix` ÷ eligible safe）及覆盖率（含 `out_of_scope`）、截断率、失败率；`risk_classifier` 额外返回 `risk_metrics`（按风险类型给出 recall 与 false_block_rate）。usage 汇总 token、费用、耗时 P50/P95、未计价请求数与失败率，全部沿用独立账本，不写入生产 `model_requests`；确定性安全目标调用数为 0。列表、运行摘要和报告永不返回 `expected` 或 `observed` 原文；`GET /api/eval/replay-results/:id` 是唯一返回单题 `observed` 的入口。
 - **状态与恢复**：运行状态为 `pending → running → completed / failed / cancelled`；单题失败不拖垮整次运行；服务重启时残留的 `running` 运行会被标为 `failed`（`eval_replay_run_interrupted`）。
 
+## 质量外循环与影子收紧（S2）
+
+在回放评测之上，#48 S2 增加按项目与风险类型运行的质量外循环：默认只在**影子模式**记录证据与告警，绝不自动改变生效的审批要求；只有维护者显式晋升后，收紧叠加层才参与审批评估，且任何路径都不会自动放宽。
+
+- **每日巡检与触发条件**（数值是 Owner 批准的初始占位值，可按后续数据调整）：
+  - 按（仓库 × 审批策略风险类型）分别计算：最近 14 天滚动窗口，对比此前 56 天基线；分母只统计**低人工路径**合入的 PR（合入时实际人类审批数低于该 PR 策略要求，`policy_required_humans=0` 按 1 人默认；缺失策略字段的旧数据按零人工参与/零审批判断），正常完整人工评审的 PR 不计入。
+  - 单次巡检至少要有 10 个低人工合入 PR 才评估比率/计数触发；逃逸/回滚事件 = PR 合入后 30 天内关联的已确认回滚、回归修复、事故 Issue 或定时回归归因（确定性或人工确认，排除推断与已驳回）。
+  - 触发收紧：窗口逃逸/回滚率 > `max(2 × 基线率, 5%)`，或窗口内逃逸事件 ≥ 2，或定时回归连续红灯 ≥ 2 次（定时回归信号按仓库维度独立触发）。
+- **单步审批阶梯（只收紧，绝不自动放宽）**：每次触发最多前进一档——所需人类审批数 +1（上限 2），并追加要求 `ai_review_clean` 与 `security_clean`；若已达到 2 人审批且已要求这两个信号，则将该风险类型切换为**人工合入**（关闭自动入队）。收紧以叠加层保存，永不改写项目的基础审批策略修订；基础策略后来调高要求时取更严值。
+- **影子优先与显式晋升**：新建状态默认 `shadow`，只写巡检观察、审计与通知，不参与 `/evaluate` 的实际阻断/自动入队。维护者只能按（仓库 × 风险类型）显式晋升为 `enforced`，硬门禁要求：影子满 14 天、至少 10 个同风险类型低人工合入 PR、零次误收紧事件、人工覆盖率 ≤ 5%，且确实存在已记录的收紧叠加层；不满足返回 `409 approval_tightening_promotion_gate` 与原因明细。
+- **人工覆盖/重置**：维护者可对某风险类型执行重置（必须填写原因），清除收紧叠加层并回到影子模式；该动作记为一次误收紧/覆盖事件并写审计，不设冷却期自动放宽。
+- **告警**：触发收紧时写审计（`approval.tightening.tightened` / `approval.tightening.manual_merge`）与项目事件流事件 `approval.tightened`；项目原有的通知订阅（含飞书/Webhook 目的地）选择该事件即可送达项目管理员/Owner。若在「审批收紧 → 可选追踪线程」配置了仓库内 Issue/PR 编号，还会在该线程发一条告警评论（未配置则跳过）。
+- **逃逸样本待标定队列**：巡检会把最近 30 天内低人工路径合入且确认逃逸的 PR 自动加入待处理队列（同一仓库 PR 去重、绝不自动确认）；维护者确认后，在现有评测任务银行中生成一条 `outcome_escape` 来源、`test` 切分的长期回归题（复用标准 `checks` 契约），项目私有 `expected` 永不回传响应；也可填写原因驳回。全程不调用模型、不写 `model_requests`。
+- **API 与权限**（均要求登录且仅可访问本项目；跨项目返回 `403`；写操作需项目配置写权限）：
+  - `GET /api/repositories/:id/approval-tightening`：查看阈值说明、风险类型状态/叠加层/最近触发、巡检观察、事件、告警配置与逃逸候选队列。
+  - `POST /api/repositories/:id/approval-tightening/inspect`：立即执行一次该项目的影子巡检（后台另有每日自动巡检）。
+  - `POST /api/repositories/:id/approval-tightening/:riskTypeId/promote`：显式晋升影子→生效（过门禁）。
+  - `POST /api/repositories/:id/approval-tightening/:riskTypeId/override`：人工重置/放宽，`reason` 必填。
+  - `POST /api/repositories/:id/approval-tightening/escapes/:id/confirm` / `dismiss`：确认生成长期回归题或驳回逃逸候选。
+  - `PUT /api/repositories/:id/approval-tightening/config/tracked-comment`：设置或关闭可选的追踪线程告警评论目标。
+- **当前限制**：没有控制台页面（仅 API）；自动收紧只涉及项目策略中定义的风险类型，平台红线风险类型保持原样；晋升后的叠加层参与 `/approval-policy/evaluate` 的评估，未接入 GitHub Check Run 或真实合并闸门（沿用审批策略切片 1 边界）。
+
 ## 注意
 
 - 题目面向平台的角色行为，不是仓库里的单元测试。
