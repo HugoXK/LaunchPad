@@ -127,7 +127,7 @@ export async function startProgress(store: Store, task: Row, issue: any, options
       delete milestones.stopped;
       if (nonDefaultBase) milestones.start = { ...(milestones.start ?? {}), base_branch: nonDefaultBase };
       else if (resolvedBaseBranch && resolvedDefaultBranch && resolvedBaseBranch === resolvedDefaultBranch && milestones.start?.base_branch) delete milestones.start.base_branch;
-      await sql`UPDATE issue_development_progress SET milestones=${JSON.stringify(milestones)},final=0,pending=1,next_at=0,settled_status=NULL,updated_at=${now} WHERE task_id=${id}`;
+      await sql`UPDATE issue_development_progress SET milestones=${JSON.stringify(milestones)},final=0,pending=1,next_at=0,card_written_at=0,settled_status=NULL,updated_at=${now} WHERE task_id=${id}`;
       return;
     }
     const manager = parsedInput.manager;
@@ -368,7 +368,7 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
   const makeIssueBody = (redactor: PublicationValues, frozen?: { prNumber: number; url: string } | null) =>
     renderProgress(row, task, redactor, now, deliverySummary, { progress, origin, frozen });
   const makePrSection = (redactor: PublicationValues, prNumber: number) =>
-    renderProgressCard({ language, taskId, task: task as any, milestones, progress, origin, prNumber, redactor });
+    renderProgressCard({ language, taskId, task: task as any, milestones, progress, origin, prNumber, pr: now.pr ? { number: now.pr.number, updated: now.pr.updated } : null, redactor });
   const supersededByNewer = await hasNewerIssueProgress(store, row);
   const wanted = !now.pr && !now.stopped ? developingIssueLabel(String(row.label ?? '')) : null;
   // An older development settling after a newer one started on the same Issue must not remove the newer task's
@@ -431,7 +431,7 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
     const redactor = registeredRedactor(store);
     for (const value of github.redactor?.values ?? []) redactor.add(value);
     const lastWrite = Number(row.card_written_at || 0);
-    const throttled = !now.ended && !!lastWrite && nowMs - lastWrite < PROGRESS_CARD_MIN_INTERVAL_MS;
+    const throttled = !now.ended && !now.stopped && !!lastWrite && nowMs - lastWrite < PROGRESS_CARD_MIN_INTERVAL_MS;
     const deferCard = async () => {
       await update({ pending: 1, next_at: lastWrite + PROGRESS_CARD_MIN_INTERVAL_MS });
     };

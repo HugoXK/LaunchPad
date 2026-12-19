@@ -24,12 +24,12 @@ const stages: Record<string, { zh: string; en: string }> = {
 };
 const words = {
   zh: { title: '开发进度卡', status: '状态', working: '开发中', opened: (n: number) => `已开出 PR #${n}`, updated: (n: number) => `已更新 PR #${n}`,
-    stopped: '已停止', paused: '已暂停', ended: '已结束', stage: '阶段', elapsed: '已耗时', plan: '方案要点', conclusion: '结论',
+    stopped: '已停止', paused: '已暂停', ended: '已结束', done: '完成', stage: '阶段', elapsed: '已耗时', plan: '方案要点', conclusion: '结论',
     decisions: '自动做的决定', changes: '主要改动', acceptance: '验收', scope: '已改范围', changed: '已改', proposed: '拟改', none: '暂无',
     verification: '验证态', passed: '通过', failed: '失败', running: '运行中', tests: '测试', stoppedReason: '停止原因', action: '需要人做的',
     console: '控制台过程', openConsole: '查看任务过程', footer: 'bot 只在这一条卡片里节流更新这次开发的进展。', frozen: (n: number) => `本卡已冻结并交接至 [PR #${n} 进度卡]` },
   en: { title: 'Development progress card', status: 'Status', working: 'In development', opened: (n: number) => `Pull request #${n} opened`, updated: (n: number) => `Pull request #${n} updated`,
-    stopped: 'Stopped', paused: 'Paused', ended: 'Ended', stage: 'Stage', elapsed: 'Elapsed', plan: 'Plan', conclusion: 'Conclusion',
+    stopped: 'Stopped', paused: 'Paused', ended: 'Ended', done: 'Completed', stage: 'Stage', elapsed: 'Elapsed', plan: 'Plan', conclusion: 'Conclusion',
     decisions: 'Decisions made on its own', changes: 'Main changes', acceptance: 'Acceptance', scope: 'Changed scope', changed: 'changed', proposed: 'planned', none: 'None yet',
     verification: 'Verification', passed: 'passed', failed: 'failed', running: 'running', tests: 'Tests', stoppedReason: 'Reason', action: 'What a person needs to do',
     console: 'Console', openConsole: 'Open task progress', footer: 'The bot updates this development only in this single throttled card.', frozen: (n: number) => `This card is frozen and handed off to the [pull request #${n} progress card]` },
@@ -70,8 +70,9 @@ export function extractProgressCardSection(body: string, taskId: string): string
   return begin >= 0 && finish > begin ? body.slice(begin + start.length, finish).trim() : null;
 }
 
-function cardStatus(language: CardLanguage, task: Record<string, any>, milestones: Record<string, any>): string {
+function cardStatus(language: CardLanguage, task: Record<string, any>, milestones: Record<string, any>, pr?: { number: number; updated?: boolean } | null): string {
   const w = words[language], status = String(task.status ?? ''), result = parseObject(task.result);
+  if (pr && Number.isSafeInteger(pr.number) && pr.number > 0) return pr.updated ? w.updated(pr.number) : w.opened(pr.number);
   if (['pr_opened', 'completed'].includes(status) && result.pr_url) {
     const number = Number(result.pr_number);
     if (Number.isSafeInteger(number) && number > 0) return status === 'completed' ? w.updated(number) : w.opened(number);
@@ -90,6 +91,7 @@ export interface ProgressCardInput {
   progress: TaskProgress | null;
   origin?: string | null;
   prNumber?: number | null;
+  pr?: { number: number; updated?: boolean } | null;
   frozen?: { prNumber: number; url: string } | null;
   redactor?: PublicationValues;
 }
@@ -99,7 +101,7 @@ export function renderProgressCard(input: ProgressCardInput): string {
   const language: CardLanguage = input.language === 'zh' ? 'zh' : 'en', w = words[language];
   const redactor = input.redactor ?? { publicationPattern: undefined };
   const parts: string[] = [`### ${w.title}`];
-  const status = cardStatus(language, input.task, input.milestones);
+  const status = cardStatus(language, input.task, input.milestones, input.pr);
   const progress = input.progress;
   const stageLine: string[] = [];
   if (progress?.stage) stageLine.push(stages[progress.stage.key]?.[language] ?? w.working);
@@ -113,10 +115,15 @@ export function renderProgressCard(input: ProgressCardInput): string {
 
   const plan = parseObject(input.milestones.plan), planLines: string[] = [];
   if (plan.conclusion) planLines.push(`**${w.conclusion}**${colon}${clip(plan.conclusion, 600, redactor)}`);
-  if (strings(plan.decisions).length) planLines.push(`**${w.decisions}**${colon}${strings(plan.decisions).map(item => clip(item, 240, redactor)).join(language === 'zh' ? '；' : '; ')}`);
+  const decisions = Array.isArray(plan.decisions) ? plan.decisions.filter((item: any) => typeof item?.decision === 'string' && item.decision.trim()).slice(0, MAX_ITEMS)
+    .map((item: any) => item.reason ? `${clip(item.decision, 240, redactor)}${colon}${clip(item.reason, 240, redactor)}` : clip(item.decision, 240, redactor)) : [];
+  if (decisions.length) planLines.push(`**${w.decisions}**${colon}${decisions.join(language === 'zh' ? '；' : '; ')}`);
   if (strings(plan.changes).length) planLines.push(`**${w.changes}**\n${strings(plan.changes).map(item => `- ${clip(item, 240, redactor)}`).join('\n')}`);
   if (strings(plan.acceptance).length) planLines.push(`**${w.acceptance}**\n${strings(plan.acceptance).map(item => `- ${clip(item, 240, redactor)}`).join('\n')}`);
   if (planLines.length) parts.push([`#### ${w.plan}`, ...planLines].join('\n\n'));
+
+  const completed = parseObject(input.milestones.completed), completedChanges = strings(completed.changes);
+  if (completedChanges.length) parts.push([`#### ${w.done}`, `**${w.changes}**\n${completedChanges.map(item => `- ${clip(item, 240, redactor)}`).join('\n')}`].join('\n\n'));
 
   const changed = Array.isArray(progress?.files.changed) ? progress!.files.changed.slice(0, MAX_FILES).map(path => clip(path, 240, redactor)) : [];
   const proposed = Array.isArray(progress?.files.proposed) ? progress!.files.proposed.filter(path => !progress!.files.changed.includes(path)).slice(0, MAX_FILES).map(path => clip(path, 240, redactor)) : [];
@@ -140,7 +147,7 @@ export function renderProgressCard(input: ProgressCardInput): string {
     const state = item.state === 'passed' ? w.passed : item.state === 'failed' ? w.failed : w.running;
     verifyParts.push(`- \`${command}\` (${state}${item.exit_code !== null && item.exit_code !== undefined ? `, exit ${item.exit_code}` : ''})`);
   }
-  const completed = parseObject(input.milestones.completed), tests = strings(completed.tests);
+  const tests = strings(parseObject(input.milestones.completed).tests);
   if (tests.length) verifyParts.push(`**${w.tests}**\n${tests.map(item => `- ${clip(item, 240, redactor)}`).join('\n')}`);
   parts.push(`#### ${w.verification}\n\n${verifyParts.length ? verifyParts.join('\n') : w.none}`);
 
@@ -177,7 +184,9 @@ export async function readProgressCardSection(store: Store, taskId: string, opti
   const progress = await readTaskProgress(store, taskId, { now: options.now }).catch(() => null);
   const language: CardLanguage = row.language === 'zh' ? 'zh' : 'en';
   const redactor = configuredRedactor(store, String(task.repository_id));
-  return renderProgressCard({ language, taskId, task, milestones, progress, origin: consoleTaskOrigin(store), prNumber: options.prNumber ?? (row.handoff_pr == null ? null : Number(row.handoff_pr)), redactor });
+  const prNumber = options.prNumber ?? (row.handoff_pr == null ? null : Number(row.handoff_pr));
+  const pr = prNumber && Number.isSafeInteger(prNumber) && prNumber > 0 ? { number: prNumber, updated: String(task.status) === 'completed' } : null;
+  return renderProgressCard({ language, taskId, task, milestones, progress, origin: consoleTaskOrigin(store), prNumber, pr, redactor });
 }
 
 /**

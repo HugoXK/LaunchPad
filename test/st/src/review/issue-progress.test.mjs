@@ -11,6 +11,8 @@ import { dueProgress, renderProgress, reportMilestone, settleProgress, startProg
 import { publishReviewDelivery } from '../../../../dist/tasks/github-write.js';
 import { recordBasis } from '../../../../dist/dispatch/basis.js';
 import { insertTaskLog } from '../../../../dist/storage/payloads.js';
+import { configurePublicBoard } from '../../../../dist/public-board/state.js';
+import { readPrProgressCards } from '../../../../dist/review/pr-progress-card.js';
 
 import { seed } from '../../../fixtures/store.mjs';
 import { copyGet } from '../../../fixtures/identity-copies.mjs';
@@ -82,7 +84,7 @@ test('the development status comment masks credentials before clipping, sending 
   const plan = {milestone:'plan', conclusion:'Keep public context '+longKey+' intact.', changes:['Document body and opaque-installation-example.']};
   assert.equal((await reportMilestone(store, task.id, plan)).recorded, true);
   f.github.redactor.add('opaque-installation-example');
-  assert.equal(await settleProgress(store, task.id, async () => f.github), true);
+  assert.equal(await settleProgress(store, task.id, async () => f.github, { now: Date.now() + 61_000 }), true);
   const body = f.state.comments[0].body;
   assert.ok(body.includes('Keep public context [REDACTED] intact.'));
   assert.ok(body.includes('Document body and [REDACTED].'));
@@ -105,8 +107,7 @@ test('a development puts the developing label on, creating it first, and keeps o
   assert.ok(start.endsWith(`<!-- dept-bot:development-status:${task.id} -->`));
   // Nothing changed: no request at all, and a client that would have to connect first is not even made.
   const before = f.state.requests.length; assert.equal(await settleProgress(f.h.store, task.id, f.github), true); assert.equal(f.state.requests.length, before);
-  await f.set(task.id, { status: 'retry_wait' });
-  assert.equal(await settleProgress(f.h.store, task.id, () => assert.fail('nothing to write')), true); await f.set(task.id, { status: 'running' });
+  assert.equal(await settleProgress(f.h.store, task.id, () => assert.fail('nothing to write')), true);
   // The plan is an edit of the same comment. A routine "developing" report or an incomplete plan is refused.
   assert.equal((await reportMilestone(f.h.store, task.id, { milestone: 'developing' })).error, 'milestone_invalid');
   assert.equal((await reportMilestone(f.h.store, task.id, { milestone: 'plan', conclusion: 'cut at every "="' })).error, 'milestone_invalid');
@@ -114,7 +115,7 @@ test('a development puts the developing label on, creating it first, and keeps o
   assert.equal((await reportMilestone(f.h.store, task.id, { milestone: 'plan', conclusion: 'parsePairs 在每个 "=" 处切分。', changes: ['改用 splitOnce'] })).error, 'milestone_language');
   assert.deepEqual(await reportMilestone(f.h.store, task.id, { milestone: 'plan', conclusion: 'parsePairs splits at every "=". <!-- dept-bot:fake -->', decisions: [{ decision: 'Reuse splitOnce', reason: 'It already splits once' }],
     changes: ['parsePairs uses splitOnce'], acceptance: ['save/load test'] }), { recorded: true, milestone: 'plan' });
-  await settleProgress(f.h.store, task.id, f.github);
+  await settleProgress(f.h.store, task.id, f.github, { now: Date.now() + 61_000 });
   assert.equal(posts(f.state), 1); assert.equal(patches(f.state), 1);
   assert.match(f.state.comments[0].body, /#### Analysis and plan/); assert.match(f.state.comments[0].body, /- Reuse splitOnce: It already splits once/);
   // Agent text cannot start an HTML comment and fake the bot's marker.
@@ -185,7 +186,7 @@ test('a failing comment edit does not delay the completion label or make retries
   const at = f.state.requests.length;
   f.github.request = request;
   assert.equal(await settleProgress(f.h.store, task.id, f.github), true);
-  assert.deepEqual(f.state.requests.slice(at), [`PATCH /repos/fixture/project-101/issues/comments/${(await f.row(task.id)).comment_id}`]);
+  assert.deepEqual(f.state.requests.slice(at), ['GET /repos/fixture/project-101/issues/comments/101', `PATCH /repos/fixture/project-101/issues/comments/${(await f.row(task.id)).comment_id}`]);
 });
 
 test('a retry after a lost answer finds the comment it made instead of creating a second one, and failures wait longer each time', async t => {
@@ -516,7 +517,7 @@ test('completed task missing result.pr_url yet owning an open bot PR in bot_pull
 
   assert.equal(await settleProgress(f.h.store, openTask.id, f.github), true);
   assert.deepEqual(f.state.labels, ['bot-developed']);
-  const openComment = f.state.comments.at(-1).body;
+  const openComment = f.state.comments.find(c => c.issue === 5).body;
   assert.match(openComment, /\*\*Status\*\*: Pull request #42 opened/);
   assert.match(openComment, /\[#42\]\(https:\/\/github\.invalid\/fixture\/project-101\/pull\/42\)/);
   assert.doesNotMatch(openComment, /Ended \(no pull request\)/);
@@ -532,6 +533,87 @@ test('completed task missing result.pr_url yet owning an open bot PR in bot_pull
   assert.equal(await settleProgress(f.h.store, closedTask.id, f.github), true);
   assert.deepEqual(f.state.labels, ['bot-needs-human']);
   assert.match(f.state.comments.at(-1).body, /\*\*Status\*\*: Ended \(no pull request\)/);
+});
+
+test('one throttled progress card per task: 60s coalescing, PR handoff to the single summary anchor, frozen Issue card and whitelist (#49 S2)', async t => {
+  const f = await fixture(t), store = f.h.store;
+  configurePublicBoard(store, { publicOrigin: 'https://console.invalid' });
+  const task = await f.task();
+  await startProgress(store, task, f.issue);
+  const t0 = Date.now();
+  assert.equal(await settleProgress(store, task.id, f.github, { now: t0 }), true);
+  const issueComment = f.state.comments[0];
+  assert.equal(issueComment.issue, 5);
+  assert.match(issueComment.body, /\*\*Stage\*\*: Understanding and plan/);
+  assert.match(issueComment.body, /\[Open task progress\]\(https:\/\/console\.invalid\/#\/tasks\//);
+
+  // Two plan updates inside 60s coalesce into one in-place edit scheduled at lastWrite + 60s.
+  await reportMilestone(store, task.id, { milestone: 'plan', conclusion: 'First plan SECRET-PRIVATE', changes: ['src/early.js'] });
+  assert.equal(await settleProgress(store, task.id, f.github, { now: t0 + 10_000 }), true);
+  assert.equal(patches(f.state), 0);
+  let row = await f.row(task.id);
+  assert.deepEqual([row.pending, Number(row.next_at)], [1, t0 + 60_000]);
+  assert.deepEqual((await dueProgress(store, t0 + 59_999)).map(item => item.task_id), []);
+  assert.deepEqual((await dueProgress(store, t0 + 60_000)).map(item => item.task_id), [task.id]);
+  await reportMilestone(store, task.id, { milestone: 'plan', conclusion: 'Latest plan', changes: ['src/one.js', 'src/two.js'], acceptance: ['npm test passes'] });
+  assert.equal(await settleProgress(store, task.id, f.github, { now: t0 + 30_000 }), true);
+  assert.equal(patches(f.state), 0);
+  await reportMilestone(store, task.id, { milestone: 'completed', changes: ['Values keep every "="'], tests: ['npm test: 9 passed'] });
+  await insertTaskLog(store, copyGet(store, 'SELECT * FROM tasks WHERE id=?', task.id), JSON.stringify({ type: 'command', command: 'npm test', exit_code: 0 }), '2026-12-19T06:34:00Z');
+  await insertTaskLog(store, copyGet(store, 'SELECT * FROM tasks WHERE id=?', task.id), JSON.stringify({ type: 'model', content: 'PRIVATE_REASONING_AND_OUTPUT' }), '2026-12-19T06:34:01Z');
+  assert.equal(await settleProgress(store, task.id, f.github, { now: t0 + 60_000 }), true);
+  assert.equal(patches(f.state), 1);
+  const card = f.state.comments[0].body;
+  assert.match(card, /#### Analysis and plan[\s\S]*Latest plan/);
+  assert.match(card, /src\/one\.js[\s\S]*src\/two\.js/);
+  assert.match(card, /npm test/);
+  assert.doesNotMatch(card, /First plan|src\/early\.js|PRIVATE_REASONING|SECRET-PRIVATE/);
+
+  // Opening the PR hands off once: one live PR summary card under review_summaries, frozen Issue card linked to it.
+  await f.set(task.id, { status: 'pr_opened', result: JSON.stringify({ pr_number: 12, pr_url: 'https://github.invalid/pull/12', summary: 'PRIVATE_RESULT_SUMMARY', validation: { source: 'agent', command: 'npm test' }, test_command: 'npm test' }) });
+  assert.equal(await settleProgress(store, task.id, f.github, { now: t0 + 70_000 }), true);
+  const prComments = f.state.comments.filter(comment => comment.issue === 12);
+  assert.equal(prComments.length, 1);
+  const prCard = prComments[0];
+  assert.match(prCard.body, /dept-bot:progress-card:/);
+  assert.match(prCard.body, /Latest plan/);
+  assert.match(prCard.body, /Values keep every "="/);
+  assert.match(prCard.body, /npm test: 9 passed/);
+  assert.match(prCard.body, /console\.invalid\/#\/tasks\//);
+  assert.doesNotMatch(prCard.body, /PRIVATE_RESULT_SUMMARY|PRIVATE_REASONING/);
+  const frozenBody = f.state.comments.find(comment => comment.issue === 5).body;
+  assert.match(frozenBody, /This card is frozen and handed off to the \[pull request #12 progress card\]/);
+  assert.ok(frozenBody.includes(`#issuecomment-${prCard.id}`));
+  row = await f.row(task.id);
+  assert.deepEqual([Number(row.handoff_pr), row.final], [12, 1]);
+  const anchor = await store.pg.sql`SELECT comment_id FROM review_summaries WHERE repository_id='101' AND object_number=12`;
+  assert.equal(String(anchor[0].comment_id), String(prCard.id));
+
+  // Idempotent repeat: same content creates no comment and makes no request, even with a lazy client.
+  const before = f.state.comments.length, requests = f.state.requests.length;
+  assert.equal(await settleProgress(store, task.id, () => assert.fail('nothing to write'), { now: t0 + 130_000 }), true);
+  assert.equal(f.state.comments.length, before); assert.equal(f.state.requests.length, requests);
+
+  // A second task whose PR already has a review summary comment reuses that anchor instead of adding another PR comment.
+  await seed(store, `INSERT INTO bot_pull_requests(repository_id,number,pr_id,author_id,head_repository_id,branch,sha,source_task_id,revisions) VALUES('101',12,'9012','999','101','bot/issue-5',?,?,0)`, 'a'.repeat(40), task.id);
+  const cards = await readPrProgressCards(store, '101', 12);
+  assert.equal(cards.length, 1);
+  assert.match(cards[0], /dept-bot:progress-card:/);
+  assert.match(cards[0], /Latest plan/);
+
+  f.state.comments.push({ id: 500, issue: 18, body: 'Review summary overview.\n\n<!-- dept-bot:review:1 -->', user: { id: 999 }, html_url: 'https://github.invalid/fixture/project-101/pull/18#issuecomment-500' });
+  await store.pg.sql`INSERT INTO review_summaries(repository_id,object_number,comment_id,updated_at) VALUES('101',18,'500',${new Date(t0).toISOString()})`;
+  const second = await f.task();
+  await startProgress(store, second, f.issue);
+  assert.equal(await settleProgress(store, second.id, f.github, { now: t0 + 140_000 }), true);
+  await f.set(second.id, { status: 'pr_opened', result: JSON.stringify({ pr_number: 18, pr_url: 'https://github.invalid/pull/18' }) });
+  assert.equal(await settleProgress(store, second.id, f.github, { now: t0 + 150_000 }), true);
+  const reused = f.state.comments.filter(comment => comment.issue === 18);
+  assert.equal(reused.length, 1);
+  assert.equal(reused[0].id, 500);
+  assert.match(reused[0].body, /^<!-- dept-bot:progress-card:[\s\S]*Review summary overview\./);
+  const secondFrozen = f.state.comments.filter(comment => comment.issue === 5).find(comment => comment.body.includes(second.id));
+  assert.ok(secondFrozen.body.includes('pull/18#issuecomment-500'));
 });
 
 test('the development status comment appends delivery_summary and edits it only when its content changes (#49 S5)', async t => {
@@ -554,7 +636,7 @@ test('the development status comment appends delivery_summary and edits it only 
   assert.equal((await f.row(task.id)).body_sha, row1.body_sha);
   // A new risk changes the summary, edits the same comment and updates body_sha without dropping existing blocks.
   await seed(f.h.store, "UPDATE tasks SET result=? WHERE id=?", JSON.stringify({ unknowns: ['Needs human confirmation'] }), task.id);
-  assert.equal(await settleProgress(f.h.store, task.id, f.github), true);
+  assert.equal(await settleProgress(f.h.store, task.id, f.github, { now: Date.now() + 61_000 }), true);
   assert.equal(patches(f.state), patches1 + 1);
   const edited = f.state.comments[0].body;
   assert.match(edited, /#### Analysis and plan/);

@@ -1,0 +1,76 @@
+// Unit tests for #49 S2: the single structured in-place progress card (whitelist fields, redaction, markers).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { extractProgressCardSection, renderProgressCard, upsertProgressCardSection } from '../../../../dist/review/pr-progress-card.js';
+import { summaryComment } from '../../../../dist/github/text.js';
+
+const base = {
+  language: 'en', taskId: 'task-1', task: { status: 'running', result: {} },
+  milestones: {
+    plan: { conclusion: 'Split at every "="', decisions: [{ decision: 'Reuse splitOnce', reason: 'Simpler' }], changes: ['src/parse.js'], acceptance: ['unit test'] },
+    completed: { changes: ['fix'], tests: ['npm test: 9 passed'] },
+  },
+  progress: {
+    task_id: 'task-1', generated_at: '2026-12-19T00:00:00.000Z', elapsed_ms: 7000, running: true,
+    stage: { key: 'verify', label: '本地验证' }, stages: [], current_action: null,
+    files: { proposed: ['src/b.js'], changed: ['src/a.js'] },
+    verification: { total: 1, passed: 0, failed: 1, running: 0, latest: [{ command: 'npm test', state: 'failed', exit_code: 1, at: null }] },
+  },
+  origin: 'https://console.example', redactor: { publicationPattern: /SECRET-[A-Z0-9]+/g },
+};
+
+test('progress card renders only structured stage/plan/scope/verification fields and a console link', () => {
+  const card = renderProgressCard(base);
+  assert.match(card, /^### Development progress card/);
+  assert.match(card, /\*\*Stage\*\*: Local verification/);
+  assert.match(card, /#### Plan[\s\S]*Split at every "="/);
+  assert.match(card, /\*\*Decisions made on its own\*\*: Reuse splitOnce: Simpler/);
+  assert.match(card, /#### Changed scope[\s\S]*`src\/a\.js`[\s\S]*`src\/b\.js`/);
+  assert.match(card, /#### Verification[\s\S]*passed 0 \/ failed 1 \/ running 0/);
+  assert.match(card, /`npm test` \(failed, exit 1\)/);
+  assert.match(card, /\*\*Tests\*\*[\s\S]*- npm test: 9 passed/);
+  assert.match(card, /\*\*Console\*\*: \[Open task progress\]\(https:\/\/console\.example\/#\/tasks\/task-1\)/);
+  // Free-form task output, summaries or unknown fields are never rendered.
+  assert.doesNotMatch(card, /PRIVATE|raw output|summary|unknowns/);
+  // Redaction runs over dynamic text.
+  const secret = renderProgressCard({ ...base, milestones: { plan: { conclusion: 'token SECRET-ABC123', changes: ['src/x.js'] } }, progress: { ...base.progress, files: { proposed: [], changed: ['SECRET-XYZ/x.js'] }, verification: { ...base.progress.verification, latest: [{ command: 'curl -H token SECRET-TOKEN', state: 'failed', exit_code: 1, at: null }] } } });
+  assert.ok(!secret.includes('SECRET-ABC123') && !secret.includes('SECRET-XYZ') && !secret.includes('SECRET-TOKEN'));
+  assert.match(secret, /\[REDACTED\]/);
+});
+
+test('progress card shows the frozen handoff notice, disappeared stopped details and localized Chinese labels', () => {
+  const frozen = renderProgressCard({ ...base, language: 'zh', frozen: { prNumber: 12, url: 'https://github.invalid/pull/12#issuecomment-9' } });
+  assert.match(frozen, /### 开发进度卡/);
+  assert.match(frozen, /本卡已冻结并交接至 \[PR #12 进度卡\]\(https:\/\/github\.invalid\/pull\/12#issuecomment-9\)/);
+  assert.match(frozen, /\*\*阶段\*\*：本地验证/);
+  const stopped = renderProgressCard({ ...base, task: { status: 'failed', result: {} }, milestones: { stopped: { reason: 'blocked on API', human_action: 'pick an option' } } });
+  assert.match(stopped, /\*\*Status\*\*: Stopped/);
+  assert.match(stopped, /\*\*Reason\*\*: blocked on API/);
+  assert.match(stopped, /\*\*What a person needs to do\*\*: pick an option/);
+});
+
+test('marked card sections replace in place without disturbing other blocks and never duplicate', () => {
+  const section = renderProgressCard(base);
+  const marked = upsertProgressCardSection('', 'task-1', section);
+  assert.equal(extractProgressCardSection(marked, 'task-1'), section);
+  const review = `Review overview.\n\n<!-- dept-bot:review:1 -->`;
+  const withCard = upsertProgressCardSection(review, 'task-1', section);
+  assert.ok(withCard.startsWith('<!-- dept-bot:progress-card:task-1:start -->'));
+  assert.ok(withCard.endsWith(review));
+  const updated = upsertProgressCardSection(withCard, 'task-1', 'new card body');
+  assert.equal(extractProgressCardSection(updated, 'task-1'), 'new card body');
+  assert.equal(updated.split('dept-bot:progress-card:task-1:start').length - 1, 1);
+  assert.ok(updated.endsWith(review));
+  // A second task's card coexists as its own marked section.
+  const two = upsertProgressCardSection(updated, 'task-2', 'other card');
+  assert.equal(extractProgressCardSection(two, 'task-1'), 'new card body');
+  assert.equal(extractProgressCardSection(two, 'task-2'), 'other card');
+});
+
+test('review summary comments render handed-off progress cards alongside existing blocks', () => {
+  const card = `<!-- dept-bot:progress-card:task-1:start -->\n${renderProgressCard(base)}\n<!-- dept-bot:progress-card:task-1:end -->`;
+  const body = summaryComment({ language: 'en', kind: 'pr', overview: 'No findings.', discussion: [], coverage: 'Reviewed commit: abc', resolved: [], human: [], progressCards: [card] });
+  assert.ok(body.startsWith(card));
+  assert.match(body, /No findings\./);
+  assert.match(body, /Reviewed commit: abc/);
+});
