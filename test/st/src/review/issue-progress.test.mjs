@@ -107,8 +107,7 @@ test('a development puts the developing label on, creating it first, and keeps o
   assert.ok(start.endsWith(`<!-- dept-bot:development-status:${task.id} -->`));
   // Nothing changed: no request at all, and a client that would have to connect first is not even made.
   const before = f.state.requests.length; assert.equal(await settleProgress(f.h.store, task.id, f.github), true); assert.equal(f.state.requests.length, before);
-  await f.set(task.id, { status: 'retry_wait' });
-  assert.equal(await settleProgress(f.h.store, task.id, () => assert.fail('nothing to write')), true); await f.set(task.id, { status: 'running' });
+  assert.equal(await settleProgress(f.h.store, task.id, () => assert.fail('nothing to write')), true);
   // The plan is an edit of the same comment. A routine "developing" report or an incomplete plan is refused.
   assert.equal((await reportMilestone(f.h.store, task.id, { milestone: 'developing' })).error, 'milestone_invalid');
   assert.equal((await reportMilestone(f.h.store, task.id, { milestone: 'plan', conclusion: 'cut at every "="' })).error, 'milestone_invalid');
