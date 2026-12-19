@@ -4,6 +4,7 @@ import { roleKind } from './catalog.js';
 import { projectCeiling } from '../projects/ceiling.js';
 import { createHash } from 'node:crypto';
 import { pullRequestQaGate } from '../tasks/grants.js';
+import { planFirstModeFromPolicy } from '../tasks/plan-first.js';
 import type { Store, Row } from '../storage/database.js';
 import { fail, type Json } from '../core/security.js';
 import { liveRoleConfiguration, type RoleConfiguration } from './definition.js';
@@ -77,7 +78,7 @@ export async function policyView(store: Store, policy: Json | undefined, reposit
   // Retired policy columns (#935, #1104, #1122): max_revisions, work_settings, task_models, automation, test_command.
   const { max_revisions: _retired, work_settings: _work, task_models: _models, automation: _auto, test_command: _testCommand, ...kept } = policy as any;
   return { ...kept, ...await projectLabels(store, repositoryId), capability_ceiling: projectCeiling(store, repositoryId, policy), role_concurrency: roleConcurrency(store, repositoryId, policy, config),
-    delivery_gates: { pull_request_qa: pullRequestQaGate(store, repositoryId, policy as any) } };
+    delivery_gates: { pull_request_qa: pullRequestQaGate(store, repositoryId, policy as any), plan_first_mode: planFirstModeFromPolicy(policy as any) } };
 }
 
 function resolveModelNames(store: Store, repositoryId: string, policy: Row | undefined): { byId: Map<string, string>; fallback: string | null } {

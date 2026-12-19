@@ -66,6 +66,11 @@ test('plan-first project mode defaults to transparent, persists confirm with aud
   const audits = await sql`SELECT resource_id FROM audit WHERE action='policy.delivery_gates' AND repository_id='101'`;
   assert.ok(audits.some(item => String(item.resource_id).includes('plan_first_mode: transparent -> confirm')));
   assert.ok(audits.some(item => String(item.resource_id).includes('plan_first_mode: confirm -> transparent')));
+  // The console policy API accepts a delivery_gates patch with only plan_first_mode and echoes the saved value.
+  const patchOnly = await admin('/api/repositories/101/policy', 'PATCH', { delivery_gates: { plan_first_mode: 'confirm' } });
+  assert.equal(patchOnly.status, 200);
+  const policyView = await admin('/api/repositories/101/policy');
+  assert.deepEqual(policyView.value.policy.delivery_gates, { pull_request_qa: false, plan_first_mode: 'confirm' });
 
   const saved = await admin('/api/repositories/101/approval-policy', 'PUT', {
     document: {
