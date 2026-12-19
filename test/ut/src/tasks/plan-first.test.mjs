@@ -4,8 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_PLAN_FIRST_MODE, PLAN_FIRST_CONFIRM_CODE, PLAN_FIRST_TIMEOUT_CODE, PLAN_FIRST_TIMEOUT_MS,
-  isSecuritySensitivePath, planFirstGateRequired, planFirstModeFromGates, planFirstModeFromPolicy,
+  DEFAULT_PLAN_FIRST_MODE, PLAN_FIRST_CONFIRM_CODE, PLAN_FIRST_GATED_TOOLS, PLAN_FIRST_TIMEOUT_CODE, PLAN_FIRST_TIMEOUT_MS,
+  isSecuritySensitivePath, planFirstBlockedTool, planFirstGateRequired, planFirstModeFromGates, planFirstModeFromPolicy,
   planFirstPrompt, planFirstTool, validatePlanFirstPlan,
 } from '../../../../dist/tasks/plan-first.js';
 
@@ -79,6 +79,21 @@ test('confirm-mode gate stays closed before confirm and opens only for an accept
   assert.equal(planFirstGateRequired(true, 'confirm', state({ accepted: true, needs_confirmation: false, decision: { action: 'confirm' } })), false);
   assert.equal(planFirstGateRequired(false, 'confirm', state()), false, 'read-only actors are not gated');
   assert.equal(planFirstGateRequired(true, 'transparent', state({ accepted: false })), false, 'transparent is straight-through');
+});
+
+test('confirm-mode gate blocks github_write and every workspace or external side-effect tool, not read-only tools', () => {
+  for (const name of ['write_file', 'run_command', 'push_bot_branch', 'github_write', 'dispatch_workflow',
+    'create_pull_request', 'download_artifact', 'fetch_github_media', 'post_review', 'rerun_failed_run',
+    'write_board_data', 'report_development_milestone']) {
+    assert.equal(planFirstBlockedTool(name, {}, []), 'plan_first_required', name);
+    assert.ok(PLAN_FIRST_GATED_TOOLS.includes(name), name);
+  }
+  assert.equal(planFirstBlockedTool('delegate_role', { role: 'dev' }, []), 'plan_first_required');
+  assert.equal(planFirstBlockedTool('delegate_role', { role: 'writer-a' }, [{ role_id: 'writer-a', kind: 'writer' }]), 'plan_first_required');
+  for (const [name, args, roles] of [
+    ['read_file', {}, []], ['github_read', {}, []], ['submit_plan', {}, []], ['submit_report', {}, []],
+    ['delegate_role', { role: 'reviewer' }, [{ role_id: 'reviewer', kind: 'observer' }]],
+  ]) assert.equal(planFirstBlockedTool(name, args, roles), null, name);
 });
 
 test('prompt and tool describe both modes and the high-risk pause without broadening permissions', () => {

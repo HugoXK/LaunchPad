@@ -6,6 +6,7 @@ import { fail, fields } from '../core/security.js';
 import { expr, readTask, updateTask } from './repo/tasks.js';
 import { TaskRecords } from './service.js';
 import { auditTask, traceEvent } from './trace.js';
+import { configuredRedactor } from '../core/redaction.js';
 
 /**
  * Plan-first checkpoint before code changes (#49 S4). Thresholds reuse #44 walkthrough limits plus deterministic
@@ -19,6 +20,25 @@ export const DEFAULT_PLAN_FIRST_MODE: PlanFirstMode = 'transparent';
 export const PLAN_FIRST_TIMEOUT_MS = 30 * 60_000;
 export const PLAN_FIRST_CONFIRM_CODE = 'plan_first_confirmation';
 export const PLAN_FIRST_TIMEOUT_CODE = 'plan_first_timeout';
+
+/**
+ * Tools with local workspace or external side effects that stay closed before a plan is accepted in confirm mode.
+ * Read-only inspection, submit_plan and report submission remain available. `create_pull_request` is included
+ * defensively even though the current Manager entry publishes through push_bot_branch + github_write.
+ */
+export const PLAN_FIRST_GATED_TOOLS = [
+  'write_file', 'run_command', 'push_bot_branch',
+  'github_write', 'dispatch_workflow', 'create_pull_request',
+  'download_artifact', 'fetch_github_media',
+  'post_review', 'rerun_failed_run', 'write_board_data', 'report_development_milestone',
+] as const;
+
+/** Deterministic gate check shared by the Manager execute loop and finish validation. */
+export function planFirstBlockedTool(name: string, args: any, roles?: Array<{ role_id: string; kind?: string }>): string | null {
+  if ((PLAN_FIRST_GATED_TOOLS as readonly string[]).includes(name)) return 'plan_first_required';
+  if (name === 'delegate_role' && (args?.role === 'dev' || roles?.find(r => r.role_id === args?.role)?.kind === 'writer')) return 'plan_first_required';
+  return null;
+}
 
 const SENSITIVE_PREFIXES = [
   '.github/workflows',
@@ -258,7 +278,7 @@ export function planFirstPrompt(mode: PlanFirstMode, state: PlanFirstState): str
     return `Before changing code on this task, submit a revised plan with submit_plan that incorporates the human adjustment: ${state.adjustment}`;
   }
   if (mode === 'confirm' && !state.accepted) {
-    return 'Plan-first is in confirm mode for this project: call submit_plan before modifying code (write/edit/run_command/push/github_write) or delegating a writer role. A plan above the high-risk threshold pauses this task for a human confirm/adjust/cancel decision; no code may change before that decision.';
+    return 'Plan-first is in confirm mode for this project: call submit_plan before modifying code or external state (write_file/run_command/push_bot_branch/github_write/dispatch_workflow/create_pull_request/download_artifact/fetch_github_media/post_review) or delegating a writer role. A plan whose declared files, estimated changed lines, paths or risk types are above the high-risk threshold pauses this task for a human confirm/adjust/cancel decision; no code or external state may change before that decision.';
   }
   return 'Plan-first is in transparent mode: for substantial code changes call submit_plan before modifying code or delegating a writer role so people can see and interrupt the plan; after submitting it you may continue.';
 }
@@ -308,8 +328,9 @@ export async function planFirstCommand(store: Store, user: { id: string }, taskI
     const state = await readPlanFirstState(store, String(task!.id), policy as Row | undefined);
     if (!state.plan || !state.plan.requires_confirmation || state.accepted || state.decision?.action === 'cancel') fail(409, 'task_not_awaiting_plan');
     const now = new Date().toISOString();
-    await records.history(String(task!.id), 'plan_first_decision', { action: decisionAction, instruction: instruction || null, actor: user.id, at: now } satisfies PlanFirstDecisionRecord);
-    await traceEvent(store, String(task!.id), 'intervention', { action: 'plan_first_' + action, ...(instruction ? { instruction } : {}) }, null, 'user:' + user.id);
+    const safeInstruction = instruction ? configuredRedactor(store, String(task!.repository_id)).text(instruction) : '';
+    await records.history(String(task!.id), 'plan_first_decision', { action: decisionAction, instruction: safeInstruction || null, actor: user.id, at: now } satisfies PlanFirstDecisionRecord);
+    await traceEvent(store, String(task!.id), 'intervention', { action: 'plan_first_' + action, ...(safeInstruction ? { instruction: safeInstruction } : {}) }, null, 'user:' + user.id);
     if (action === 'cancel') {
       await updateTask(store, String(task!.id), { status: 'cancelled', claim_token: null, error_code: 'plan_first_cancelled', updated_at: now }, sql => sql`status IN ('waiting_coordination','needs_help')`);
     } else {
@@ -337,7 +358,7 @@ export async function sweepPlanFirstTimeouts(store: Store, active: (id: string) 
     const updated = Date.parse(String(row.updated_at ?? ''));
     if (Number.isFinite(updated) && now - updated < PLAN_FIRST_TIMEOUT_MS) continue;
     await store.pg.transaction(async sql => {
-      const [task] = await sql`SELECT status,error_code FROM tasks WHERE id=${id} FOR UPDATE`;
+      const [task] = await sql`SELECT status,error_code,repository_id FROM tasks WHERE id=${id} FOR UPDATE`;
       if (!task || task.status !== 'waiting_coordination' || task.error_code !== PLAN_FIRST_CONFIRM_CODE) return;
       const changed = await updateTask(store, id, { status: 'needs_help', error_code: PLAN_FIRST_TIMEOUT_CODE, next_run_at: 0, updated_at: new Date(now).toISOString() },
         sql => sql`status='waiting_coordination' AND error_code=${PLAN_FIRST_CONFIRM_CODE}`);
@@ -345,7 +366,7 @@ export async function sweepPlanFirstTimeouts(store: Store, active: (id: string) 
       await new TaskRecords(store).history(id, 'plan_first_timeout', { timeout_ms: PLAN_FIRST_TIMEOUT_MS, at: new Date(now).toISOString() });
       await traceEvent(store, id, 'plan_first_timeout', { timeout_ms: PLAN_FIRST_TIMEOUT_MS }, null, 'framework');
       await store.notifications.notify('task', id);
-      store.audit('framework', 'task.plan_first_timeout', id, null);
+      store.audit('framework', 'task.plan_first_timeout', id, task.repository_id === null || task.repository_id === undefined ? null : String(task.repository_id));
     });
   }
 }
