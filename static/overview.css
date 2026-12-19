@@ -1207,3 +1207,12 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+
+/* #50 S2: headline efficiency metric cards and the deep-link focus state. */
+.delivery-headline-metrics { min-width: 0; }
+.delivery-headline-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-4); }
+.delivery-headline-card.is-focused { border-color: var(--color-brand); box-shadow: 0 0 0 2px var(--color-brand-weak); }
+@media (max-width: 767px) {
+  .delivery-headline-grid { grid-template-columns: minmax(0, 1fr); }
+}

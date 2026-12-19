@@ -2,7 +2,7 @@
 const taskKinds = { reviews: 'review', developments: 'development' }, listTabs = ['projects','external'];
 // Console pages are drawn by static/shell.js (renderConsolePage). They are not tabs of the generic list, and no list
 // read may ever build /api/<tab> from them: #/inbox would become GET /api/inbox, an endpoint that does not exist (#365).
-const consoleTabs = ['workbench', 'inbox', 'new-task', 'conversations', 'task', 'not-found'];
+const consoleTabs = ['workbench', 'efficiency', 'inbox', 'new-task', 'conversations', 'task', 'not-found'];
 // #1369: the retired 更多功能 page, with whatever a saved link appended to it; it opens the console home instead.
 const retiredMoreAddress = /^#\/more(?:[/?].*)?$/;
 // #934, #1133: legacy #/onboarding/<id> links redirect to the management assistant and prefill its composer.

@@ -1,0 +1,26 @@
+/* #50 S2: global Cmd/Ctrl+K command palette. Uses the shared shell.css tokens only. */
+.command-palette-overlay { position: fixed; inset: 0; z-index: 160; display: flex; align-items: flex-start; justify-content: center; padding: 10vh var(--space-4) var(--space-6); background: var(--color-overlay); overflow-y: auto; }
+.command-palette-overlay[hidden] { display: none; }
+.command-palette-dialog { width: min(640px, 100%); min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); background: var(--color-surface); color: var(--color-text); border: 1px solid var(--color-border); border-radius: var(--radius-card); box-shadow: var(--shadow-popover); }
+.command-palette-head { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.command-palette-title { font-weight: 600; color: var(--color-text); white-space: nowrap; }
+.command-palette-input { flex: 1 1 auto; min-width: 0; height: var(--control-desktop); padding: 0 var(--space-3); font-size: var(--font-size-2); color: var(--color-text); background: var(--color-surface-alt); border: 1px solid var(--color-border); border-radius: var(--radius-control); }
+.command-palette-input:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: 1px; }
+.command-palette-close { flex: 0 0 auto; }
+.command-palette-results { display: flex; flex-direction: column; gap: var(--space-3); max-height: min(60vh, 520px); overflow-y: auto; min-width: 0; }
+.command-palette-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.command-palette-group-label { margin: 0 0 2px; padding: 0 var(--space-2); color: var(--color-text-muted); font-size: var(--font-size-caption); font-weight: 600; }
+.command-palette-option { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding: var(--space-2) var(--space-3); color: var(--color-text); text-decoration: none; border: 1px solid transparent; border-radius: var(--radius-3); }
+.command-palette-option:hover, .command-palette-option.is-active { background: var(--color-hover); border-color: var(--color-border); text-decoration: none; }
+.command-palette-option-title { font-size: var(--font-size-2); font-weight: 600; overflow-wrap: anywhere; }
+.command-palette-option-subtitle { font-size: var(--font-size-1); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.command-palette-empty { margin: 0; padding: var(--space-4); color: var(--color-text-muted); font-size: var(--font-size-2); }
+.command-palette-hint { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+body.command-palette-open { overflow: hidden; }
+@media (max-width: 767px) {
+  .command-palette-overlay { padding: var(--space-4) var(--space-3); }
+  .command-palette-dialog { padding: var(--space-3); }
+  .command-palette-title { display: none; }
+  .command-palette-input { height: var(--control-min); font-size: var(--font-size-touch); }
+  .command-palette-option { min-height: var(--control-min); justify-content: center; }
+}

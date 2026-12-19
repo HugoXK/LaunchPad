@@ -65,6 +65,91 @@ function formatWorkbenchDuration(ms) {
   return rem ? `${min}m ${rem}s` : `${min}m`;
 }
 
+// #50 S2: the four headline efficiency metrics and their health lamps. Values and threshold statuses come from
+// `/api/pr-metrics/cross-repo-snapshot` (computed from the existing #42/#13 facts); the UI only formats them.
+const EFFICIENCY_METRIC_META = {
+  ready_to_merge: { label: 'Ready→合入耗时', short: 'Ready→合入', hint: 'PR 就绪到合入的中位耗时，越低越好' },
+  review_round_trip: { label: '检视响应与往返', short: '检视往返', hint: '就绪到首次有效反馈的中位耗时，并列出反馈到批准的往返耗时，越低越好' },
+  ai_review_dismissal: { label: 'AI 检视采纳/驳回', short: 'AI 检视', hint: 'AI 检视发现的驳回率，并列出采纳率，越低越好' },
+  ci_first_pass: { label: 'CI 首次通过率', short: 'CI 首过率', hint: 'PR 门禁 CI 首次运行即全绿的比例，越高越好' },
+};
+function efficiencyLampStatusText(status) {
+  return status === 'green' ? '绿灯' : status === 'yellow' ? '黄灯' : status === 'red' ? '红灯' : '数据不足';
+}
+function formatEfficiencyMetricNumber(key, value) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+  const n = Number(value);
+  if (key === 'ready_to_merge' || key === 'review_round_trip') {
+    return n >= 10 ? `${Math.round(n)}h` : `${Math.round(n * 10) / 10}h`;
+  }
+  return `${Math.round(n * 10) / 10}%`;
+}
+function efficiencyMetricSummary(metric) {
+  if (!metric) return '—';
+  const key = metric.key;
+  const d = metric.details || {};
+  if (key === 'ai_review_dismissal') {
+    const adoption = d.adoption_rate_pct;
+    return `采纳 ${formatEfficiencyMetricNumber('pct', adoption)} / 驳回 ${formatEfficiencyMetricNumber('pct', metric.value)}`;
+  }
+  if (key === 'review_round_trip') {
+    const roundTrip = d.round_trip_hours;
+    const suffix = roundTrip !== null && roundTrip !== undefined ? ` · 往返 ${formatEfficiencyMetricNumber(key, roundTrip)}` : '';
+    return `${formatEfficiencyMetricNumber(key, metric.value)}${suffix}`;
+  }
+  return formatEfficiencyMetricNumber(key, metric.value);
+}
+function efficiencyMetricAria(metric) {
+  const meta = EFFICIENCY_METRIC_META[metric.key] || { label: metric.key, hint: '' };
+  const status = efficiencyLampStatusText(metric.status);
+  const baseline = metric.baseline !== null && metric.baseline !== undefined
+    ? `，基线 ${formatEfficiencyMetricNumber(metric.key, metric.baseline)}`
+    : '';
+  const value = metric.value !== null && metric.value !== undefined
+    ? `，当前 ${formatEfficiencyMetricNumber(metric.key, metric.value)}`
+    : '';
+  return `${meta.label}：${status}${value}${baseline}`;
+}
+function efficiencyMetricHref(repositoryId, key, windowName = '30d') {
+  return `#/projects/${encodeURIComponent(String(repositoryId))}/overview/delivery?window=${encodeURIComponent(windowName)}&metric=${encodeURIComponent(key)}`;
+}
+function renderEfficiencyHeadline(row, { compact = false } = {}) {
+  const headline = row && row.headline;
+  const metrics = Array.isArray(headline?.metrics) ? headline.metrics : [];
+  const wrap = element('div', compact ? 'eff-headline eff-headline-compact' : 'eff-headline');
+  wrap.dataset.testid = compact ? 'workbench-headline' : 'efficiency-headline';
+  wrap.dataset.projectId = String(row?.repository_id || '');
+  const windowName = headline?.window?.name || '30d';
+  if (!metrics.length) {
+    wrap.append(element('span', '效率健康灯暂无数据', 'eff-empty'));
+    return wrap;
+  }
+  if (!headline.sufficient) {
+    wrap.append(element('p', `数据不足：30 天已合 PR 需达到 10 个（当前 ${Number(headline.merged_current || 0)}，基线 ${Number(headline.merged_baseline || 0)}）`, 'eff-insufficient'));
+  }
+  if (headline.rollback_escape) {
+    wrap.append(element('p', '检测到回滚或逃逸信号，健康灯按红灯处理。', 'eff-risk-note'));
+  }
+  for (const metric of metrics) {
+    const meta = EFFICIENCY_METRIC_META[metric.key] || { label: metric.key, short: metric.key, hint: '' };
+    const link = element('a', '', `eff-lamp is-${metric.status || 'gray'}`);
+    link.href = efficiencyMetricHref(row.repository_id, metric.key, windowName);
+    link.dataset.metricKey = metric.key;
+    link.dataset.status = metric.status || 'gray';
+    link.setAttribute('aria-label', efficiencyMetricAria(metric));
+    link.title = `${meta.hint}${metric.baseline !== null && metric.baseline !== undefined ? `；30 天基线 ${formatEfficiencyMetricNumber(metric.key, metric.baseline)}` : ''}`;
+    const dot = element('span', '', 'eff-dot'); dot.setAttribute('aria-hidden', 'true');
+    link.append(
+      dot,
+      element('span', compact ? meta.short : meta.label, 'eff-label'),
+      element('span', efficiencyMetricSummary(metric), 'eff-value'),
+      element('span', efficiencyLampStatusText(metric.status), 'eff-status'),
+    );
+    wrap.append(link);
+  }
+  return wrap;
+}
+
 function renderWorkbenchStepBar(steps) {
   const list = element('ol', '', 'wb-stepper');
   list.setAttribute('aria-label', '任务执行步骤');
@@ -564,7 +649,7 @@ function createCollaborationWorkbenchController({
     strip.append(
       makeStripPill('待我决定', String(counts.decisions ?? 0), (counts.decisions ?? 0) > 0 ? 'is-warning' : '', 'workbench-section-decisions'),
       makeStripPill('待我检视 PR', String(counts.human_reviews ?? 0), (counts.human_reviews ?? 0) > 0 ? 'is-info' : '', 'workbench-section-reviews'),
-      makeStripPill('AI 运行中', `${counts.running ?? 0}/${counts.slots ?? '—'} 槽位${(counts.queued ?? 0) > 0 ? ` · 排队 ${counts.queued}` : ''}`, (counts.running ?? 0) > 0 ? 'is-info' : '', 'workbench-section-running'),
+      makeStripPill('AI 运行中', `${counts.running ?? 0}/${counts.slots ?? '—'} 并发名额${(counts.queued ?? 0) > 0 ? ` · 排队 ${counts.queued}` : ''}`, (counts.running ?? 0) > 0 ? 'is-info' : '', 'workbench-section-running'),
       makeStripPill('系统异常', String(counts.blockers ?? 0), (counts.blockers ?? 0) > 0 ? 'is-danger' : '', 'workbench-section-blockers', true),
     );
     root.append(strip);
@@ -678,7 +763,7 @@ function createCollaborationWorkbenchController({
     const runTitleGroup = element('div', '', 'wb-section-title-group');
     runTitleGroup.append(
       element('h2', 'AI 正在干什么', 'wb-section-title'),
-      element('span', `${counts.running ?? 0}/${counts.slots ?? '—'} 槽位`, `wb-section-count${running.length ? ' is-info' : ''}`),
+      element('span', `${counts.running ?? 0}/${counts.slots ?? '—'} 并发名额`, `wb-section-count${running.length ? ' is-info' : ''}`),
     );
     if ((counts.queued ?? 0) > 0) {
       runTitleGroup.append(badge(`排队 ${counts.queued} 项`, 'warning'));
@@ -1049,7 +1134,7 @@ async function renderConsoleWorkbench(request) {
 
   const summary = makeSection('项目与效率速览', { linkHref: '#/projects', linkText: '查看全部项目 →', testid: 'workbench-home-projects' });
   const loadProjects = () => loadSection(summary.body, {
-    url: '/api/pr-metrics/cross-repo-snapshot?window=7d',
+    url: '/api/pr-metrics/cross-repo-snapshot?window=30d',
     loadingTitle: '正在读取项目与效率速览',
     loadingText: '读取跨项目 PR 交付与健康指标。',
     errorTitle: '项目与效率速览未能读取',
@@ -1101,6 +1186,7 @@ async function renderConsoleWorkbench(request) {
         const labels = breaches.map(b => b.label).filter(Boolean).slice(0, 2);
         if (labels.length) card.append(element('p', `当前告警：${labels.join('；')}`, 'wb-card-risk-note'));
         else if (Number(row.attention_count) > 0) card.append(element('p', `有 ${Number(row.attention_count)} 项指标需留意。`, 'wb-card-context'));
+        card.append(renderEfficiencyHeadline(row, { compact: true }));
         list.append(card);
       }
       body.append(list);

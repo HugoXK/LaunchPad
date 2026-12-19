@@ -117,7 +117,7 @@ function renderRoleBoardRow(role, unsupportedQueue, projectConcurrency) {
         chip.append(badge(item.priority, item.priority === 'P0' ? 'danger' : item.priority === 'P1' ? 'warning' : ''));
       }
       if (item.queue_reason === 'role_capacity') {
-        chip.append(badge('等槽位', 'warning'));
+        chip.append(badge('等并发名额', 'warning'));
       } else if (item.queued_at) {
         const waited = typeof waitedFor === 'function' ? waitedFor(item.queued_at) : null;
         const waitSpan = element('span', waited || '', 'role-chip-time');

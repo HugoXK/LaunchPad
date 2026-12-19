@@ -86,7 +86,7 @@ async function renderOnboarding(request,panel,feedback=''){
     // The built-in texts by the Manager section each one is (#935); the keys are the retired .bot/ names.
     const sectionNames={'.bot/guide.md':'行为指南 · guide','.bot/rules/labels.md':'标签规则 · labels','.bot/rules/issue-review.md':'检视 Issue · review.issue','.bot/rules/pr-review.md':'检视 PR · review.pr','.bot/rules/issue-development.md':'开发与跟进 bot PR · development'};
     for(const [path,content]of Object.entries(data.defaults))if(sectionNames[path])panel.append(collapsible(sectionNames[path]+' · 内置文本',content));
-    panel.append(note('仓库还可提供 .agents/skills/**/SKILL.md。项目「模型」页配置项目默认模型、项目专属模型与 CLI 本地配置，「AI 团队 → 角色池」可按角色单独指定模型、职责、权限和预算，并在「Manager 提示词与规则」页签编辑分派提示词、常设规则并查看仓库 skill。项目「基本与自动化」页配置能力上限、事件来源和标签触发。项目电脑的规格、构建、环境密钥、计算节点与 SSH 主机统一在「运行环境」管理。'));next();
+    panel.append(note('仓库还可提供 .agents/skills/**/SKILL.md。项目「模型」页配置项目默认模型、项目专属模型与 CLI 本地配置，「AI 团队 → 角色池」可按角色单独指定模型、职责、权限和预算，并在「Manager 提示词与规则」页签编辑分派提示词、常设规则并查看仓库 skill。项目「基本与自动化」页配置权限上限、事件来源和标签触发。项目电脑的规格、构建、环境密钥、计算节点与 SSH 主机统一在「运行环境」管理。'));next();
   }else{
     const loginSummary = data.github_login?.enabled
       ? (data.github_login.application_type === 'github_app'
@@ -106,7 +106,7 @@ async function renderOnboarding(request,panel,feedback=''){
       }
       projects.append(row);
     }
-    projects.append(note('这里包括已安装但尚未启动的仓库。未看到新仓时点击同步。自动开发默认关闭，在对应项目的「基本与自动化」把能力上限设为「可开 PR」或更高；尚未安装时不开始检视。'));
+    projects.append(note('这里包括已安装但尚未启动的仓库。未看到新仓时点击同步。自动开发默认关闭，在对应项目的「基本与自动化」把权限上限设为「可开 PR」或更高；尚未安装时不开始检视。'));
     const actions=element('div','','actions'),message=element('p','','view-error');message.setAttribute('role','alert');
     message.textContent=feedback;
     const current=()=>request===renderVersion&&location.hash===address&&rootPanel.isConnected;

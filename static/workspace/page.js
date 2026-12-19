@@ -91,7 +91,7 @@ function workspaceOverview() {
   const liveSummary = element('div', '', 'workbench-live-stats');
   const statRunning = element('span', '正在执行：—', 'workbench-stat');
   const statQueued = element('span', '排队中：—', 'workbench-stat');
-  const statSlots = element('span', '项目并发槽位：—', 'workbench-stat');
+  const statSlots = element('span', '项目并发名额：—', 'workbench-stat');
   liveSummary.append(statRunning, statQueued, statSlots);
 
   const refresh = button('刷新总览', () => void update({ manual: true }), 'quiet');
@@ -571,12 +571,12 @@ function workspaceOverview() {
       const maxSlots = projectConcurrency ?? '—';
       statRunning.textContent = `正在执行：${activeRoleCount} 个角色`;
       statQueued.textContent = capacityWaitingCount > 0
-        ? `排队中：${queuedTaskCount} 项（另 ${capacityWaitingCount} 项等槽位）`
+        ? `排队中：${queuedTaskCount} 项（另 ${capacityWaitingCount} 项等并发名额）`
         : `排队中：${queuedTaskCount} 项`;
-      statSlots.textContent = `项目并发槽位：${runningSlots} / ${maxSlots}`;
+      statSlots.textContent = `项目并发名额：${runningSlots} / ${maxSlots}`;
 
       const unsupportedQueue = Array.isArray(board.unsupported) && board.unsupported.includes('role_queue');
-      roleStatus.textContent = `共启用 ${visibleRoles.length} 个项目角色 · 角色并发限额${board.enforced ? '已启用' : '未单独限制（共享项目槽位）'}${unattributedQueued > 0 ? ` · ${unattributedQueued} 项排队任务待调度确定角色` : ''} · 更新于 ${timestamp(lastRoles)}`;
+      roleStatus.textContent = `共启用 ${visibleRoles.length} 个项目角色 · 角色并发限额${board.enforced ? '已启用' : '未单独限制（共享项目并发名额）'}${unattributedQueued > 0 ? ` · ${unattributedQueued} 项排队任务待调度确定角色` : ''} · 更新于 ${timestamp(lastRoles)}`;
 
       if (viewMode === 'roles') {
         const nextSig = JSON.stringify([visibleRoles, board.unsupported, projectConcurrency]);
@@ -903,7 +903,7 @@ function workspaceOverview() {
     const slots = live.slots ?? '—';
     statRunning.textContent = `正在执行：${running} 项任务`;
     statQueued.textContent = `排队中：${queued} 项`;
-    statSlots.textContent = `项目并发槽位：${running} / ${slots}`;
+    statSlots.textContent = `项目并发名额：${running} / ${slots}`;
   };
 
   const applyDeliveryBadge = status => {

@@ -536,7 +536,7 @@ function renderTaskHeader(task, detail = null) {
   }
   if (cancellable) {
     actions.append(button('取消任务', async () => {
-      const ok = await askConfirm({ title: '取消当前任务？', body: ['取消后将立即回收执行租约并停止正在运行的角色进程，已有记录保留供审计。'], action: '确认取消', danger: true });
+      const ok = await askConfirm({ title: '取消当前任务？', body: ['取消后将立即回收运行占用并停止正在运行的角色进程，已有记录保留供审计。'], action: '确认取消', danger: true });
       if (!ok) return;
       try { await api('/api/tasks/' + encodeURIComponent(task.id) + '/cancel', 'POST', {}); if (openTaskId === task.id) { taskPollError = ''; notice('task-error'); } await refreshTask(); }
       catch (err) { if (openTaskId === task.id) { taskPollError = ''; notice('task-error', readErrorText(err)); } }
@@ -826,7 +826,7 @@ const ownershipErrors = { bot_pr_identity_changed: 'PR 身份改变，需要核�
 function liveText(task) {
   if (terminalStates.includes(task.status)) return null;
   if (task.status === 'queued') return task.error_code === 'preempted_by_priority'
-    ? `${preemptedMessage}（原排队序号 ${task.queue_seq ?? '—'}）；执行槽位空出后自动继续。`
+    ? `${preemptedMessage}（原排队序号 ${task.queue_seq ?? '—'}）；并发名额空出后自动继续。`
     : '排队中，等待这个仓库的虚拟电脑空闲…';
   const next = task.error_cause?.attempt_retry && task.next_run_at ? `下次重试：${timestamp(task.next_run_at)}。` : '';
   if (task.status === 'waiting_configuration' && task.error_code === 'repository_has_no_commit') return emptyRepositoryMessage;

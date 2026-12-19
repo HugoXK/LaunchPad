@@ -193,12 +193,82 @@ function renderDeliveryTrendSvg(points) {
   return svg;
 }
 
-function createDeliveryHealthDashboard({ repositoryId, initialData, canConfigure, onRefreshed }) {
+// #50 S2: the four Owner-approved headline efficiency metrics. The same metric keys are used by the Workbench/Efficiency
+// health lamps in deep links (`?window=30d&metric=<key>`); an unknown key falls back to the normal project efficiency page.
+const DELIVERY_HEADLINE_META = {
+  ready_to_merge: { label: 'Ready→合入耗时', hint: 'PR 就绪到合入的中位耗时' },
+  review_round_trip: { label: '检视响应与往返', hint: '首次有效反馈等待中位数，以及反馈到批准的往返耗时' },
+  ai_review_dismissal: { label: 'AI 检视采纳/驳回', hint: 'AI 检视发现的采纳率与驳回率' },
+  ci_first_pass: { label: 'CI 首次通过率', hint: 'PR 门禁 CI 首次运行即全绿的比例' },
+};
+const DELIVERY_WINDOW_KEYS = ['7d', '30d', '90d'];
+function deliveryHashQuery() {
+  const raw = String(location.hash || ''), idx = raw.indexOf('?');
+  return new URLSearchParams(idx >= 0 ? raw.slice(idx + 1) : '');
+}
+function deliveryInitialWindow() {
+  const win = deliveryHashQuery().get('window');
+  return DELIVERY_WINDOW_KEYS.includes(win) ? win : '7d';
+}
+function deliveryFocusMetric() {
+  const metric = deliveryHashQuery().get('metric');
+  return metric && Object.hasOwn(DELIVERY_HEADLINE_META, metric) ? metric : null;
+}
+function deliveryHeadlineSection(snap, focusMetric) {
+  const obs = snap?.observability;
+  if (!obs) return null;
+  const wrap = element('section', '', 'delivery-headline-metrics');
+  wrap.dataset.testid = 'delivery-headline-metrics';
+  const head = element('div', '', 'delivery-section-head');
+  head.append(element('h3', '效率头条', 'delivery-section-title'), element('span', '按当前窗口统计；仅作观测参考，不替代上方质量与交付目标', 'delivery-kv-sub'));
+  wrap.append(head);
+  const grid = element('div', '', 'delivery-headline-grid');
+  const cards = [
+    {
+      key: 'ready_to_merge',
+      value: fmtDeliveryHours(obs.dwell?.ready_to_merge?.p50_hours),
+      detail: `P90 ${fmtDeliveryHours(obs.dwell?.ready_to_merge?.p90_hours)} · 样本 ${obs.dwell?.ready_to_merge?.samples ?? 0}`,
+    },
+    {
+      key: 'review_round_trip',
+      value: fmtDeliveryHours(obs.dwell?.ttfr?.p50_hours),
+      detail: `往返 ${fmtDeliveryHours(obs.dwell?.review_to_approval?.p50_hours)} · 评论轮次 P95 ${obs.dwell?.review_rounds?.p95 ?? '—'} · 样本 ${obs.dwell?.ttfr?.samples ?? 0}`,
+    },
+    {
+      key: 'ai_review_dismissal',
+      value: obs.ai_review?.available
+        ? `采纳 ${fmtDeliveryPct(obs.ai_review.resolution_rate_pct)} / 驳回 ${fmtDeliveryPct(obs.ai_review.dismissed_rate_pct)}`
+        : '暂无记录',
+      detail: `发现 ${obs.ai_review?.findings_total ?? 0} 条 · must-fix 修复率 ${fmtDeliveryPct(obs.ai_review?.must_fix_resolution_rate_pct)}`,
+    },
+    {
+      key: 'ci_first_pass',
+      value: obs.ci_gate?.available ? fmtDeliveryPct(obs.ci_gate.first_pass_rate_pct) : '暂无记录',
+      detail: `重跑浪费率 ${fmtDeliveryPct(obs.ci_gate?.rerun_waste_rate_pct)} · 采集 ${obs.ci_gate?.runs ?? 0} 次`,
+    },
+  ];
+  for (const card of cards) {
+    const meta = DELIVERY_HEADLINE_META[card.key];
+    const item = element('article', '', `delivery-metric-card delivery-headline-card${focusMetric === card.key ? ' is-focused' : ''}`);
+    item.dataset.metricKey = card.key;
+    item.dataset.testid = `delivery-metric-${card.key}`;
+    const itemHead = element('div', '', 'delivery-metric-head');
+    itemHead.append(element('h4', meta.label, 'delivery-metric-title'), ...(focusMetric === card.key ? [badge('已定位', 'info')] : []));
+    item.append(itemHead, element('p', card.value, 'delivery-obs-main'), element('p', `${card.detail} · ${meta.hint}`, 'delivery-kv-sub'));
+    grid.append(item);
+  }
+  wrap.append(grid);
+  return wrap;
+}
+
+function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindow, focusMetric, canConfigure, onRefreshed }) {
   const section = element('section', '', 'overview-card delivery-health-card');
   section.dataset.testid = 'delivery-health-dashboard';
 
   const dState = {
-    window: initialData?.window || '7d',
+    window: initialWindow || initialData?.window || '7d',
+    focusMetric: focusMetric || null,
+    focusScrolled: false,
     snapshot: initialData || null,
     timeseries: Array.isArray(initialData?.weekly_trend)
       ? initialData.weekly_trend
@@ -549,6 +619,9 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, canConfigure
     }
 
     // Section 1: 3 Core Goals
+    const headlineSection = deliveryHeadlineSection(snap, dState.focusMetric);
+    if (headlineSection) nodes.push(headlineSection);
+
     const goalsHead = element('div', '', 'delivery-section-head');
     goalsHead.append(element('h3', '核心交付目标（默认分支）', 'delivery-section-title'), element('span', '质量稳定、交付速度与定时回归/发版三类联合目标', 'delivery-kv-sub'));
     nodes.push(goalsHead);
@@ -763,6 +836,11 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, canConfigure
     nodes.push(trendWrap);
 
     section.replaceChildren(...nodes);
+    if (dState.focusMetric && !dState.focusScrolled) {
+      dState.focusScrolled = true;
+      const target = section.querySelector(`[data-metric-key="${dState.focusMetric}"]`);
+      target?.scrollIntoView({ block: 'center' });
+    }
   }
 
   render();
@@ -795,6 +873,8 @@ function createDeliveryMetricsTabController({
     error: null,
     reqSeq: 0,
     dashboard: null,
+    window: deliveryInitialWindow(),
+    focusMetric: deliveryFocusMetric(),
   };
 
   function render() {
@@ -817,6 +897,8 @@ function createDeliveryMetricsTabController({
       tState.dashboard = createDeliveryHealthDashboard({
         repositoryId,
         initialData: tState.data,
+        initialWindow: tState.window,
+        focusMetric: tState.focusMetric,
         canConfigure: Boolean(tState.data.permissions?.can_configure),
         onRefreshed: () => void loadFull(),
       });
@@ -834,7 +916,7 @@ function createDeliveryMetricsTabController({
     tState.error = null;
     if (!tState.data) render();
     try {
-      const win = tState.dashboard?.getWindow?.() || '7d';
+      const win = tState.dashboard?.getWindow?.() || tState.window || '7d';
       const data = await api(`/api/repositories/${encodeURIComponent(repositoryId)}/pr-metrics/overview?window=${encodeURIComponent(win)}&include_timeseries=1`);
       if (!alive() || seq !== tState.reqSeq) return;
       tState.data = data;

@@ -16,7 +16,7 @@ const auditActionNames = {
   'repository.activated': '启用项目', 'repository.enabled': '启用项目', 'repository.disabled': '停用项目', 'repository.restored': '恢复项目',
   'repository.hidden': '隐藏项目', 'repository.removed': '移出项目', 'repository.deleting': '开始删除项目', 'repository.deleted': '删除项目',
   'repository.board.updated': '修改看板设置', 'board.value.updated': '修改看板字段', 'policy.updated': '修改项目设置', 'settings.updated': '修改设置',
-  'rules.updated': '修改规则文件', 'rules.computer_applied': '把规则应用到项目电脑', 'roles.configure': '修改角色配置', 'roles.github_write': '修改角色的 GitHub 写入档位', 'policy.capability_ceiling': '修改能力上限', 'policy.auto_merge': '修改自动合并策略', 'policy.direct_branch_writes': '修改是否允许直接写分支', 'roles.follow_default': '恢复默认角色配置', 'roles.apply': '按角色配置执行',
+  'rules.updated': '修改规则文件', 'rules.computer_applied': '把规则应用到项目电脑', 'roles.configure': '修改角色配置', 'roles.github_write': '修改角色的 GitHub 写入档位', 'policy.capability_ceiling': '修改权限上限', 'policy.auto_merge': '修改自动合并策略', 'policy.direct_branch_writes': '修改是否允许直接写分支', 'roles.follow_default': '恢复默认角色配置', 'roles.apply': '按角色配置执行',
   'assignments.updated': '修改任务分工', 'dispatch.retry': '重新分派事件', 'delegation.created': '新增委派授权', 'delegation.changed': '修改委派授权',
   'delegation.revoked': '收回委派授权', 'task.create': '创建任务', 'task.retry': '重试任务', 'task.cancel': '取消任务', 'task.pause': '暂停任务',
   'task.priority': '调整任务优先级', 'task.contract': '修改任务约定', 'task.instructions': '补充任务说明', 'task.relate': '关联任务', 'task.request': '提交任务请求',
@@ -55,7 +55,7 @@ function auditTech(row) {
   tech.append(list); return tech;
 }
 function auditObject(row) {
-  if (row.action.startsWith('management.')) { const link = element('a', '打开回执', 'linkish'); link.href = '#/management/commands/' + encodeURIComponent(row.resource_id); return link; }
+  if (row.action.startsWith('management.')) { const link = element('a', '打开确认记录', 'linkish'); link.href = '#/management/commands/' + encodeURIComponent(row.resource_id); return link; }
   if (auditTaskObjects.includes(row.action)) return button('打开任务', () => openTask(row.resource_id), 'quiet linkish');
   return null;
 }
@@ -71,7 +71,7 @@ async function auditNames() {
 const AUDIT_PAGE = 20;
 function auditSection() {
   const section = card('操作记录（审计）'), id = current.id, body = element('div', ''); section.id = 'project-audit';
-  section.append(note('这张表记录谁在什么时候、对哪个对象做了什么：账号、项目、动作、对象、时间；它不记录结果——成功与否要看对应的任务、配置差异或管理回执。最多显示最近 100 条。'), body);
+  section.append(note('这张表记录谁在什么时候、对哪个对象做了什么：账号、项目、动作、对象、时间；它不记录结果——成功与否要看对应的任务、配置差异或管理确认记录。最多显示最近 100 条。'), body);
   // #357 acceptance 5: one answer, two read-only controls. The filter chips and the "load more" step both work on the
   // rows this card already read — no cursor, no second request — so a long audit list stops being one undifferentiated
   // wall, and the count printed under the chips always describes exactly the rows on screen.

@@ -38,7 +38,7 @@ function projectPermissionsPolicyForm(save, editable) {
 
   const ceilingGroup = automationLadder({
     name: 'capability_ceiling',
-    legend: '能力上限（bot 在本项目最高写入档位）',
+    legend: '权限上限（bot 在本项目最高写入档位）',
     options: githubWriteLadderItems(projectCeilingOptions),
     value: savedCeiling,
     className: 'project-ceiling-choices',
@@ -70,7 +70,7 @@ function projectPermissionsPolicyForm(save, editable) {
     const covered = projectCeilingCovers(level, 'merge');
     mergeCapHint.hidden = covered;
     if (!covered) {
-      mergeCapHint.textContent = `当前能力上限是「${projectCeilingTitle(level)}」，低于「可合并」，自动合并与直接写分支不会生效；调高上限后按此处策略执行。`;
+      mergeCapHint.textContent = `当前权限上限是「${projectCeilingTitle(level)}」，低于「可合并」，自动合并与直接写分支不会生效；调高上限后按此处策略执行。`;
     }
   };
   syncMergeHint(savedCeiling);
@@ -78,7 +78,7 @@ function projectPermissionsPolicyForm(save, editable) {
   const formCard = settingsForm('能力与交付权限', [
     ceilingGroup,
     qaGate,
-    note('角色、飞书群与私聊的 GitHub 写入档位均以能力上限为顶；关闭独立 QA 后，普通任务通过安全与冲突预检即可开 PR。'),
+    note('角色、飞书群与私聊的 GitHub 写入档位均以权限上限为顶；关闭独立 QA 后，普通任务通过安全与冲突预检即可开 PR。'),
     autoMergeGroup,
     directWrites,
     note('允许直接写分支仅对「可合并」档项目角色生效（飞书群和助手始终只通过任务改代码）；写默认分支仍受自动合并策略约束。'),

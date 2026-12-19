@@ -52,14 +52,14 @@ function managementReceiptLink(href, caption) {
 function managementReceiptPage() {
   let page = document.getElementById('management-receipt-page'); if (page) return page;
   page = element('section', '', 'project-page'); page.id = 'management-receipt-page'; page.hidden = true;
-  page.setAttribute('aria-label', '命令回执详情');
+  page.setAttribute('aria-label', '命令确认记录详情');
   const body = element('div', '', 'project-body settings-body'), nav = element('nav', '', 'project-nav'), content = element('div', '', 'project-content');
-  nav.setAttribute('aria-label', '命令回执导航');
+  nav.setAttribute('aria-label', '命令确认记录导航');
   body.append(nav, content); page.append(body); document.getElementById('workspace').append(page);
   return page;
 }
 function receiptSourceLine(receipt) {
-  if (!receipt.source_conversation) return element('span', '这条回执没有记录来源会话（更早的命令不写这一列）。', 'muted');
+  if (!receipt.source_conversation) return element('span', '这条确认记录没有记录来源会话（更早的命令不写这一列）。', 'muted');
   const line = element('span', ''); line.dataset.receiptSource = '';
   line.append(element('code', receipt.source_conversation), document.createTextNode(' · 消息 '),
     element('code', receipt.source_message || '未记录'), document.createTextNode(' '),
@@ -78,7 +78,7 @@ async function renderManagementReceiptPage(id) {
   }
   page.hidden = false;
   const back = element('a', '返回管理助手'); back.href = consolePageAddress('management'); nav.replaceChildren(back);
-  content.replaceChildren(element('p', '正在加载命令回执…', 'muted'));
+  content.replaceChildren(element('p', '正在加载命令确认记录…', 'muted'));
   let receipt;
   try {
     // A read for this id that is still in flight is shared instead of started again.
@@ -96,7 +96,7 @@ async function renderManagementReceiptPage(id) {
   catch (err) {
     if (page.hidden || nav.firstChild !== back) return;
     receiptShownId = id;
-    content.replaceChildren(element('p', '读不到这条回执：' + readErrorText(err), 'view-error'));
+    content.replaceChildren(element('p', '读不到这条确认记录：' + readErrorText(err), 'view-error'));
     return;
   }
   // Only the render that still owns the loading navigation paints the shared response.
@@ -151,7 +151,7 @@ function managementReceiptBody(receipt) {
   const [caption, explanation] = managementCommandState(shown);
   const head = element('div', '', 'management-receipt-head'), state = badge(caption, managementStateTone[shown] ?? 'warning');
   state.dataset.receiptState = '';
-  head.append(element('h1', '命令回执'), state); nodes.push(head);
+  head.append(element('h1', '命令确认记录'), state); nodes.push(head);
   nodes.push(element('p', explanation, 'management-receipt-page-note'));
   // The project is named from the list the console already loaded; the initiator is only called "you" when it is you.
   const projectLine = element('span', '');
@@ -165,7 +165,7 @@ function managementReceiptBody(receipt) {
   overview.append(facts([['操作', `${operation}（${receipt.operation}）`], ['项目', projectLine], ['发起人', initiator],
     ['渠道', managementChannels[receipt.channel] ?? receipt.channel], ['配置版本', version],
     ['提交时间', timestamp(receipt.created_at)], ['更新时间', timestamp(receipt.updated_at)],
-    ['参数校验', receipt.parameter_hash ? '已记录提交参数指纹，用于核对同一幂等键对应的参数；完整值见原始回执' : null],
+    ['参数校验', receipt.parameter_hash ? '已记录提交参数指纹，用于核对同一幂等键对应的参数；完整值见原始确认记录' : null],
     // #355: a receipt names the conversation and the message it came from, so a reader can walk back to the request
     // that produced it instead of matching timestamps by eye. Older receipts without those columns say so.
     ['来源', receiptSourceLine(receipt)]]));
@@ -175,8 +175,8 @@ function managementReceiptBody(receipt) {
   const idempotency = element('div', ''); idempotency.dataset.receiptIdempotency = '';
   idempotency.append(facts([['幂等键', receipt.idempotency_key]]));
   idempotency.append(element('p', receipt.idempotency_key
-    ? '同一个幂等键重放不会重复执行：同一发起人用同一个键和同一份参数再提交，服务端直接返回这份回执，不再执行一次。'
-    : '这条回执没有幂等键：服务端无法用它识别重放，重复提交会再执行一次。', 'muted'));
+    ? '同一个幂等键重放不会重复执行：同一发起人用同一个键和同一份参数再提交，服务端直接返回这份确认记录，不再执行一次。'
+    : '这条确认记录没有幂等键：服务端无法用它识别重放，重复提交会再执行一次。', 'muted'));
   overview.append(idempotency);
   // What the command is expected to affect. The server records it as the notice it writes together with an effect
   // (workflow.update, manager.update); a notice without an effect is the outcome or a caveat, so it stays in the record
@@ -209,7 +209,7 @@ function managementReceiptBody(receipt) {
       const row = element('tr', ''); row.append(element('td', key), element('td', text(before?.[key])), element('td', text(after?.[key]))); tbody.append(row);
     }
     table.append(thead, tbody); const wrap = element('div', '', 'rule-table-wrap'); wrap.append(table); differenceBox.append(wrap);
-  } else differenceBox.append(element('p', '这个操作不回执字段级差异；执行结果写在下面的回执里。', 'muted'));
+  } else differenceBox.append(element('p', '这个操作不记录字段级差异；执行结果写在下面的确认记录里。', 'muted'));
   difference.append(differenceBox); nodes.push(difference);
   // The outcome gets the section its state deserves (#355): a success, a refusal and an unconfirmed result read
   // differently, so they never share one block. What is not the outcome — links, notices, the receipt id — stays in its
@@ -224,7 +224,7 @@ function managementReceiptBody(receipt) {
     resultBox.append(element('p', '结果待确认：外部调用可能已经生效，对账回读之前不要重复提交这条命令。'));
     resultBox.append(facts([['错误代码', String(outcome.error ?? '未提供')]]));
   } else if (receipt.state === 'pending' || receipt.state === 'executing') {
-    resultBox.append(element('p', '结果还没出来：执行结束后回执会更新，刷新这一页即可看到最新状态。'));
+    resultBox.append(element('p', '结果还没出来：执行结束后确认记录会更新，刷新这一页即可看到最新状态。'));
   } else if (shown === 'rejected') {
     resultBox.append(element('p', '这条命令在审批流程取消前被拒绝，没有执行，也没有修改任何东西。'));
   } else if (shown === 'succeeded') {
@@ -235,17 +235,18 @@ function managementReceiptBody(receipt) {
   // Everything that is a record of the command rather than its outcome: server notes, the links it produced and the
   // receipt id with the raw JSON behind it. A notice the impact row already shows is not repeated here (#1081): the
   // same sentence twice reads as two records.
-  const recordCard = card('回执记录'), recordBox = element('div', ''); recordBox.dataset.receiptRecord = '';
+  const recordCard = card('确认记录'), recordBox = element('div', ''); recordBox.dataset.receiptRecord = '';
   if (outcome.notice && String(outcome.notice) !== impactValue) recordBox.append(element('p', String(outcome.notice)));
   if (outcome.pr_url) recordBox.append(managementReceiptLink(String(outcome.pr_url), '查看配置 PR（待合入）'));
   if (outcome.configuration_url) recordBox.append(managementReceiptLink(String(outcome.configuration_url), '查看当前配置'));
   const taskId = receipt.target?.task_id ?? (receipt.operation === 'task.create' ? outcome.id : null);
   if (taskId) recordBox.append(managementReceiptLink('#/projects/' + receipt.project_id + '/activity', '查看任务 ' + taskId));
-  if (outcome.rollback) recordBox.append(element('p', '这条回执带有原值回滚；需要回滚时在管理助手里发起，会重新校验权限与版本。', 'muted'));
-  const record = element('p', ''); record.append('回执 ID ' + receipt.id + ' · ', managementReceiptLink('/api/management/commands/' + receipt.id, '原始回执（JSON）'));
+  if (outcome.rollback) recordBox.append(element('p', '这条确认记录带有原值回滚；需要回滚时在管理助手里发起，会重新校验权限与版本。', 'muted'));
+  const record = element('p', ''); record.append('确认记录 ID ' + receipt.id + ' · ', managementReceiptLink('/api/management/commands/' + receipt.id, '原始确认记录（JSON）'));
   recordBox.append(record);
   recordCard.append(recordBox); nodes.push(recordCard);
   // Read-only by design: retry and reconcile are executions, and they belong to the conversation that can show them.
   nodes.push(element('p', '这一页只读：不提供批准、重试或对账。需要重试或对账时回管理助手，那里的操作会重新校验权限与版本。', 'management-receipt-page-note'));
+  nodes.push(technicalDetails('确认记录数据字段与接口错误码保持原有名称，便于对照服务端日志与文档。'));
   return nodes;
 }

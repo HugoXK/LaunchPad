@@ -382,10 +382,10 @@ function renderEventTriggerEditor(panel, ctx) {
         wdGroup.hidden = !writeChecks.get('workflow_dispatch').checked;
         bdGroup.hidden = !writeChecks.get('board_data').checked;
         if (ev === 'workflow_job' && preflight?.workflow_job_webhook_ok === false) {
-          eventPreflightWarn.textContent = 'Webhook 订阅提示：当前 GitHub App 未订阅 workflow_job（Workflow job）事件，保存后将无法收到 GitHub 回调；请先在 GitHub App 设置中勾选「Workflow job」并同步安装档案，或改选 workflow_run。';
+          eventPreflightWarn.textContent = 'Webhook 订阅提示：当前 GitHub App 未订阅 workflow_job（Workflow job）事件，保存后将无法收到 GitHub 回调；请先在 GitHub App 设置中勾选「Workflow job」并同步项目接入，或改选 workflow_run。';
           eventPreflightWarn.hidden = false;
         } else if (ev === 'workflow_run' && preflight?.workflow_run_webhook_ok === false) {
-          eventPreflightWarn.textContent = 'Webhook 订阅提示：当前 GitHub App 未订阅 workflow_run（Workflow run）事件，保存后将无法收到 GitHub 回调；请先在 GitHub App 设置中勾选「Workflow run」并同步安装档案。';
+          eventPreflightWarn.textContent = 'Webhook 订阅提示：当前 GitHub App 未订阅 workflow_run（Workflow run）事件，保存后将无法收到 GitHub 回调；请先在 GitHub App 设置中勾选「Workflow run」并同步项目接入。';
           eventPreflightWarn.hidden = false;
         } else {
           eventPreflightWarn.textContent = '';

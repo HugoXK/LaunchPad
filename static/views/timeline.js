@@ -18,7 +18,7 @@ const stepToolLabels = {
   search_project_memory: '检索项目知识库',
   read_project_memory: '读取项目知识条目',
   download_artifact: '下载构建产物',
-  subscribe_event: '注册事件订阅并让出槽位',
+  subscribe_event: '注册事件订阅并让出并发名额',
   list_event_subscriptions: '查询事件订阅',
   cancel_event_subscription: '取消事件订阅',
   acceptance: '提交独立验收结论',
@@ -618,7 +618,7 @@ function renderRoleRunTimeline(task, logs, roleRuns, container) {
         }
         body.append(stepToolbar, stepList);
       } else {
-        body.append(element('p', block.state === 'running' ? '该角色已启动，正在等待首个步骤回执…' : '该角色本棒未产生额外步骤明细。', 'muted role-empty-steps'));
+        body.append(element('p', block.state === 'running' ? '该角色已启动，正在等待首个步骤确认记录…' : '该角色本棒未产生额外步骤明细。', 'muted role-empty-steps'));
       }
 
       outer.replaceChildren(summary, body);

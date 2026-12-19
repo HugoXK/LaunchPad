@@ -285,7 +285,7 @@ function taskSubscriptionsCard(task, subscriptions, canManage) {
   section.append(
     mutedLine(
       activeCount
-        ? `当前有 ${activeCount} 条待触发订阅；等待期间不占用项目电脑执行槽位，事件命中或到达超时时间后自动唤醒。`
+        ? `当前有 ${activeCount} 条待触发订阅；等待期间不占用项目电脑并发名额，事件命中或到达超时时间后自动唤醒。`
         : '所有已登记订阅均已结束，保留最近触发或超时记录供核对。',
     ),
   );

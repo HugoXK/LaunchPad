@@ -66,17 +66,17 @@ function managementPreview(command, context = {}) {
   const actions = element('div', '', 'actions'), confirm = button('确认执行', () => {}, ''), cancel = button('取消', () => {});
   actions.append(confirm, cancel);
   box.append(element('h3', '执行前确认'), facts(rows),
-    note('确认后立即提交并执行：控制台没有审批步骤，执行结果写在回执里。版本不一致或权限已变更时，服务端会拒绝这次操作。'), actions);
+    note('确认后立即提交并执行：控制台没有审批步骤，执行结果写在确认记录里。版本不一致或权限已变更时，服务端会拒绝这次操作。'), actions);
   return { box, confirm, cancel };
 }
 // Commands execute directly (#312): a receipt is the execution result, never a pending decision. "rejected" only appears on
 // receipts recorded before the approval flow was retired.
 const managementCommandStates = {
-  pending: ['等待执行', '已提交，等待执行。结果出来后会更新这条回执。'],
-  executing: ['执行中', '执行中，结果出来后会更新这条回执。'],
-  succeeded: ['已执行', '已执行。下方是这次操作的执行回执。'],
+  pending: ['等待执行', '已提交，等待执行。结果出来后会更新这条确认记录。'],
+  executing: ['执行中', '执行中，结果出来后会更新这条确认记录。'],
+  succeeded: ['已执行', '已执行。下方是这次操作的执行确认记录。'],
   rejected: ['已拒绝', '这条命令在审批流程取消前被拒绝，没有执行。'],
-  failed: ['执行失败', '执行失败，命令未完成。原因见下方回执。'],
+  failed: ['执行失败', '执行失败，命令未完成。原因见下方确认记录。'],
   unknown: ['结果待确认', '结果待确认。对账回读之前不会再次执行。'],
   not_operator: ['未执行：只有发起人可以执行', '只有这条命令的发起人可以执行它；命令保持原状态，没有执行。']
 };

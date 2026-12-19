@@ -235,7 +235,7 @@ function accountDetailBody(account, projects, migrationTargets, redraw) {
       if (installation.access_gaps === null)
         installSection.append(element('p', `安装 ${installation.installation_id} 的授权是 ${read} 读到的，但那一次没有读到事件表，缺什么要等事件表回来才能判断；同步一次安装列表再读。`, 'endpoint-warning'));
       else if (installation.permissions_stale)
-        installSection.append(element('p', `安装 ${installation.installation_id} 的授权是 ${read} 读到的，之后可能在 GitHub 上改过；到「安装档案」重新同步再读一次。`, 'endpoint-warning'));
+        installSection.append(element('p', `安装 ${installation.installation_id} 的授权是 ${read} 读到的，之后可能在 GitHub 上改过；到「项目接入」重新同步再读一次。`, 'endpoint-warning'));
     }
     const unread = installs.filter(installation => !installation.permissions_checked_at);
     if (unread.length) installSection.append(element('p', `安装 ${unread.map(installation => installation.installation_id).join('、')} 还没有读到授权，因此上面的「缺什么」不能当成「没有缺口」；同步一次安装列表再读。`, 'endpoint-warning'));

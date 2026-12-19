@@ -657,7 +657,7 @@ async function openActivation(row, after) {
   const ceilingSlot = $('activation-ceiling-slot');
   const ceilingLadder = automationLadder({
     name: 'capability_ceiling',
-    legend: '能力上限：bot 在这个项目里最多能写到哪一步',
+    legend: '权限上限：bot 在这个项目里最多能写到哪一步',
     options: githubWriteLadderItems(projectCeilingOptions),
     value: 'issue',
     compact: true,
@@ -668,7 +668,7 @@ async function openActivation(row, after) {
   // #848: the organization's first start can also trust it; this start's shared model and capability ceiling become its defaults.
   const owner = row.owner_login || String(row.full_name || '').split('/')[0], trust = $('activation-trust');
   trust.hidden = !!row.organization_trusted;
-  trust.replaceChildren(trust.querySelector('input'), ` 信任 ${owner}：以后由它的仓库管理员自行启动仓库，默认使用这里选的共享模型和能力上限（可在「系统设置 → 组织与用户」修改或撤销）`);
+  trust.replaceChildren(trust.querySelector('input'), ` 信任 ${owner}：以后由它的仓库管理员自行启动仓库，默认使用这里选的共享模型和权限上限（可在「系统设置 → 组织与用户」修改或撤销）`);
   activationView.showModal();
 }
 $('activation-cancel').addEventListener('click', () => activationView.close());
@@ -698,7 +698,7 @@ selfStartForm.id = 'self-start-form';
 selfStartForm.method = 'dialog';
 const selfStartTitle = element('h2', '');
 selfStartTitle.id = 'self-start-title';
-const selfStartIntro = element('p', '该仓库所属组织已受信任，启动后将自动应用组织默认共享模型与能力上限；启动后可在项目「项目设置 → 接入与对外 → GitHub 处理账号」随时无损切换账号。', 'muted');
+const selfStartIntro = element('p', '该仓库所属组织已受信任，启动后将自动应用组织默认共享模型与权限上限；启动后可在项目「项目设置 → 接入与对外 → GitHub 处理账号」随时无损切换账号。', 'muted');
 const selfStartSelect = document.createElement('select');
 selfStartSelect.name = 'account_id';
 selfStartSelect.dataset.testid = 'self-start-account-select';

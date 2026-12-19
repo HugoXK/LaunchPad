@@ -69,7 +69,7 @@ const asgCancelDecisionLabels = {
   preserved_run_a_failed: '已放行兜底（补触发 runA 未成功）',
   preserved_run_a_unconfirmed: '已放行防误杀（补触发 runA 状态不可确认）',
   preserved_cancel_disabled: '已放行（迟到自动取消未开启）',
-  preserved_permission_missing: '已放行（缺少权限或能力上限不足）',
+  preserved_permission_missing: '已放行（缺少权限或权限上限不足）',
   already_completed: '迟到 run 已完成，无需取消',
   cancel_failed: '取消请求失败',
 };
@@ -186,7 +186,7 @@ function renderActionsScheduleGuard(panel, ctx) {
     host.replaceChildren();
     host.append(
       element('h3', '定时 Actions 延迟兜底触发'),
-      note('自动从可信默认分支扫描 .github/workflows/*.yml 中声明了 on.schedule（UTC Cron）的工作流。超过宽限期未见该周期 schedule 运行且实时确认无进行中或已成功运行时，由控制面确定性调用无参 workflow_dispatch 补触发（零 AI 成本，仅需项目能力上限至少「可提 Issue」及 App 具备 actions: write）；对必填 inputs 缺默认值或 schedule 与无参 workflow_dispatch 触发的 job 条件不一致的工作流会自动跳过防误触发，在 GitHub 上已停用的工作流不补触发、重新启用后下次扫描自动恢复；补触发运行可正常衔接下游事件触发 AI 分析与看板更新，迟到的重复 schedule 运行会先实时核验补触发 run 状态再安全取消，绝不双杀或误杀。'),
+      note('自动从可信默认分支扫描 .github/workflows/*.yml 中声明了 on.schedule（UTC Cron）的工作流。超过宽限期未见该周期 schedule 运行且实时确认无进行中或已成功运行时，由控制面确定性调用无参 workflow_dispatch 补触发（零 AI 成本，仅需项目权限上限至少「可提 Issue」及 App 具备 actions: write）；对必填 inputs 缺默认值或 schedule 与无参 workflow_dispatch 触发的 job 条件不一致的工作流会自动跳过防误触发，在 GitHub 上已停用的工作流不补触发、重新启用后下次扫描自动恢复；补触发运行可正常衔接下游事件触发 AI 分析与看板更新，迟到的重复 schedule 运行会先实时核验补触发 run 状态再安全取消，绝不双杀或误杀。'),
     );
 
     if (loadErr) {
@@ -220,7 +220,7 @@ function renderActionsScheduleGuard(panel, ctx) {
       preflightHead,
       facts([
         ['项目状态', preflight.project_enabled ? '已启用' : '已停用'],
-        ['能力上限', `${asgCeilingLabels[preflight.capability_ceiling] || preflight.capability_ceiling || '未知'}（最低要求：可提 Issue，无需可开 PR）`],
+        ['权限上限', `${asgCeilingLabels[preflight.capability_ceiling] || preflight.capability_ceiling || '未知'}（最低要求：可提 Issue，无需可开 PR）`],
         ['App actions: write', asgFormatPermission(preflight.actions_write_ok, preflight.actions_permission)],
         ['App contents: read', asgFormatPermission(preflight.contents_read_ok, preflight.contents_permission)],
         ['Webhook 订阅', `workflow_run：${asgFormatWebhook(preflight.workflow_run_webhook_ok)} · push：${asgFormatWebhook(preflight.push_webhook_ok)}`],

@@ -233,7 +233,7 @@ function automationLadder({
   showSummary = true,
   summaryNode = null,
   summaryFormatter = null,
-  disabledTipText = '当前选项受项目能力上限或前置权限限制，暂不可选。',
+  disabledTipText = '当前选项受项目权限上限或前置权限限制，暂不可选。',
   onChange = null,
 } = {}) {
   const uid = ++automationLadderSeq;

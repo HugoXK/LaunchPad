@@ -15,7 +15,7 @@ const githubLevelName = level => githubWriteOptions.find(([id]) => id === level)
 const groupTaskOptions = [
   ['none', '不可访问', '无法查看、创建或管理项目任务。'],
   ['read', '只读', '查看范围内任务的列表、进展与详情。'],
-  ['create', '只读 + 可新增', '查看范围内任务，经 Manager 派活，只能给本群创建的任务补充说明或取消；开发任务按安全预检与独立 QA 流程开 bot PR（本群 GitHub 写入和项目能力上限都要到「可开 PR」或更高）。'],
+  ['create', '只读 + 可新增', '查看范围内任务，经 Manager 派活，只能给本群创建的任务补充说明或取消；开发任务按安全预检与独立 QA 流程开 bot PR（本群 GitHub 写入和项目权限上限都要到「可开 PR」或更高）。'],
   ['write', '完全可读写', '查看和创建任务，还可暂停、重试、取消、补充说明或修改范围内任何任务的约定。'],
 ];
 const groupQuickPresets = [
@@ -222,7 +222,7 @@ function buildGroupBindingEditor(data, { targetChatId = null, onClose = () => { 
     options: githubWriteLadderItems(githubWriteOptions),
     value: 'comment',
     className: 'feishu-level-choices',
-    disabledTipText: '当前档位超出所选仓库能力上限，或「可开 PR」需要先开启「只读 + 可新增」以上项目任务权限。',
+    disabledTipText: '当前档位超出所选仓库权限上限，或「可开 PR」需要先开启「只读 + 可新增」以上项目任务权限。',
   });
   const githubControls = githubFieldset.controls, githubReadsFold = element('details', '', 'fold feishu-level-items'), githubEffective = note('');
   const githubReadsSummary = element('summary', '逐项设置 GitHub 读取'); githubReadsFold.append(githubReadsSummary);
@@ -264,8 +264,8 @@ function buildGroupBindingEditor(data, { targetChatId = null, onClose = () => { 
     for (const [preset, control] of presetButtons) control.disabled = tierRank(preset.github) > tierRank(highest);
     const capped = chosen.filter(p => p.capability_ceiling && tierRank(p.capability_ceiling) < tierRank(tier))
       .map(p => `${p.full_name} 按「${githubLevelName(p.capability_ceiling)}」`);
-    const lines = [highest !== 'merge' ? `所选仓库的能力上限最高是「${githubLevelName(highest)}」，更高的档位不能选。` : '',
-      capped.length ? `项目能力上限更低的仓库按上限生效：${capped.join('；')}。` : ''];
+    const lines = [highest !== 'merge' ? `所选仓库的权限上限最高是「${githubLevelName(highest)}」，更高的档位不能选。` : '',
+      capped.length ? `项目权限上限更低的仓库按上限生效：${capped.join('；')}。` : ''];
     const current = data.bindings.find(b => b.chat_id === chat.value);
     if (current?.github_write_tasks_only && tier !== 'read')
       lines.push(`这个群是升级前保存的「GitHub 只读、能派任务」：「${githubLevelName(current.github_write)}」是按它派出的任务推算的，群自己现在不写 GitHub。保存后群自己也会按所选档位写 GitHub；只想派任务就改选「只读」，但那样派出的任务不能开 PR。`);
@@ -354,7 +354,7 @@ function buildGroupBindingEditor(data, { targetChatId = null, onClose = () => { 
   );
 
   form.append(presetBar, githubFieldset, taskModes, platformFieldset, webSearchFieldset, sshFieldset,
-    element('p', '保存后，群内所有成员（包括没有平台账号的人和其他企业的外部成员）都按以上权限与 SSH 主机配置使用助手，不核对发言人。实际能做的还不超过你本人在这些仓库的当前权限、各项目的能力上限和 GitHub App 的安装权限。', 'endpoint-warning'));
+    element('p', '保存后，群内所有成员（包括没有平台账号的人和其他企业的外部成员）都按以上权限与 SSH 主机配置使用助手，不核对发言人。实际能做的还不超过你本人在这些仓库的当前权限、各项目的权限上限和 GitHub App 的安装权限。', 'endpoint-warning'));
 
   // Inline group assistant configuration (#1249): model (filtered to the selected scope) and prompt/responsibility. The
   // assistant runs only on Pi (#1337), so there is no backend to choose.

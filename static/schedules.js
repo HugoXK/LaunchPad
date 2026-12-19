@@ -34,7 +34,7 @@ async function renderSchedules(panel, project) {
   }
   if (!live()) return;
   let revision = plans.revision, activePreview = 0;
-  const receiptBox = element('section', '', 'schedule-receipt'); receiptBox.setAttribute('aria-label', '计划操作回执'); receiptBox.setAttribute('aria-live', 'polite');
+  const receiptBox = element('section', '', 'schedule-receipt'); receiptBox.setAttribute('aria-label', '计划操作确认记录'); receiptBox.setAttribute('aria-live', 'polite');
   const lock = () => {
     const blocked=state.sending || !!state.envelope;
     for (const control of panel.querySelectorAll('input,textarea,select,button')) if (!receiptBox.contains(control) && !control.closest('.schedule-records')) control.disabled=blocked || !!state.conflict && control.dataset.scheduleWrite==='1';
@@ -47,19 +47,19 @@ async function renderSchedules(panel, project) {
   };
   function showReceipt() {
     if (!live()) return; receiptBox.replaceChildren(); lock();
-    receiptBox.setAttribute('aria-label', isSubscription(state.envelope?.operation) ? '订阅操作回执' : '计划操作回执');
+    receiptBox.setAttribute('aria-label', isSubscription(state.envelope?.operation) ? '订阅操作确认记录' : '计划操作确认记录');
     if (!state.envelope) return;
     const subscriptionOperation=isSubscription(state.envelope.operation);
     const receipt = state.receipt;
-    receiptBox.append(element('h4', receipt ? '管理回执：' + receipt.state : '操作结果待核对'), note('操作绑定项目 ' + project + (state.envelope.arguments.id ? '、对象 ' + state.envelope.arguments.id : '') + '，核对仍使用同一次操作的幂等键。'));
-    if (receipt) receiptBox.append(note('回执编号：' + receipt.id));
+    receiptBox.append(element('h4', receipt ? '管理确认记录：' + receipt.state : '操作结果待核对'), note('操作绑定项目 ' + project + (state.envelope.arguments.id ? '、对象 ' + state.envelope.arguments.id : '') + '，核对仍使用同一次操作的幂等键。'));
+    if (receipt) receiptBox.append(note('确认记录编号：' + receipt.id));
     if (receipt && ['failed','rejected'].includes(receipt.state)) {
       receiptBox.append(note(receipt.result?.error || receipt.state), button(subscriptionOperation?'返回订阅草稿':'返回计划草稿', async () => {
         markConflict(state.envelope.operation,state.receipt.result?.error || ''); state.envelope = null; state.receipt = null; await renderSchedules(container,project);
       }, 'quiet'));
     } else {
-      receiptBox.append(note('尚未确认操作完成，先核对回执。'));
-      const check = button(receipt ? (subscriptionOperation?'刷新订阅操作回执':'刷新计划操作回执') : (subscriptionOperation?'核对同一次订阅操作':'核对同一次计划操作'), async () => {
+      receiptBox.append(note('尚未确认操作完成，先核对确认记录。'));
+      const check = button(receipt ? (subscriptionOperation?'刷新订阅操作确认记录':'刷新计划操作确认记录') : (subscriptionOperation?'核对同一次订阅操作':'核对同一次计划操作'), async () => {
         if (state.sending) return;
         if (!receipt) { await send(); return; }
         state.sending = true; showReceipt();
@@ -90,7 +90,7 @@ async function renderSchedules(panel, project) {
       if (revoked(error)) return;
       if (!replay && error.status >= 400 && error.status < 500 && !error.message.includes('idempotency_conflict')) { markConflict(state.envelope.operation,error.message); state.envelope = null; state.receipt = null; }
       else state.uncertain = true;
-      status.textContent = (error.code === 'schedule_occurrence_in_progress' ? '上次检查还在进行，完成后才能再运行' : readErrorText(error)) + '。草稿已保留；先核对当前版本或原回执。';
+      status.textContent = (error.code === 'schedule_occurrence_in_progress' ? '上次检查还在进行，完成后才能再运行' : readErrorText(error)) + '。草稿已保留；先核对当前版本或原确认记录。';
     } finally { state.sending = false; state.update?.(); }
   }
   state.update = () => { if (!live()) return; if (state.receipt?.state === 'succeeded') void finish(); else showReceipt(); };
@@ -144,7 +144,7 @@ async function renderSchedules(panel, project) {
   const instructionField=field('要做什么',instruction);
   const fileIssues=select('创建 Issue 的权限',[['inherit','跟随角色（未设置）'],['allow','允许创建或回复 Issue'],['deny','拒绝创建或回复 Issue']]);
   const fileIssuesField=field('创建 Issue 的权限',fileIssues);
-  fileIssuesField.append(note('这项计划开关会覆盖执行角色的 GitHub 写权限：允许时即使角色没有写权限也可以在本项目仓库创建或回复 Issue；拒绝时即使角色有写权限也不允许；跟随角色（未设置）时不写入该标志，沿用角色策略。无论哪种选择，写入仍受项目能力上限约束，也不会改代码或发布。新建计划默认跟随角色。'));
+  fileIssuesField.append(note('这项计划开关会覆盖执行角色的 GitHub 写权限：允许时即使角色没有写权限也可以在本项目仓库创建或回复 Issue；拒绝时即使角色有写权限也不允许；跟随角色（未设置）时不写入该标志，沿用角色策略。无论哪种选择，写入仍受项目权限上限约束，也不会改代码或发布。新建计划默认跟随角色。'));
   const misfire = select('遗漏策略', [['skip', '跳过遗漏'], ['once', '宽限期内只补一次']]), grace = input('宽限期分钟', '1', 'number');
   timeRules.append(field('计划时区（IANA）',zone),field('有效期开始（ISO 时间）',start),field('有效期结束（可留空）',end),field('遗漏策略',misfire),field('宽限期分钟',grace));
   const limits = {};

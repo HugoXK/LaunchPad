@@ -12,7 +12,7 @@ function renderScheduleRecords(host, { project, read, invalidate }) {
   const title = element('h4', '运行与通知记录'), tabs = element('div', '', 'schedule-record-tabs');
   const status = element('p', '选择记录类型，读取服务端保存的事实。', 'muted'); status.setAttribute('role', 'status');
   const receipt = element('section', '', 'schedule-record-receipt'), list = element('div'), paging = element('div', '', 'schedule-record-paging');
-  receipt.setAttribute('aria-label', '通知补发回执'); receipt.setAttribute('aria-live', 'polite');
+  receipt.setAttribute('aria-label', '通知补发确认记录'); receipt.setAttribute('aria-live', 'polite');
   root.append(title, tabs, status, receipt, list, paging);
   const labels = { list_occurrences: '查看运行与跳过原因', list_notification_deliveries: '查看通知及失败队列', list_schedule_audit: '查看触发审计' };
   const captions = { pending:'待发送', sending:'发送中', sent:'已送达', retry:'等待重试', unknown:'结果未知', dead:'死信', blocked:'已阻止', skipped:'已跳过', succeeded:'执行成功', failed:'执行失败', dispatched:'已交给业务执行', running:'执行中', queued:'待执行', cancelled:'已取消' };
@@ -46,11 +46,11 @@ function renderScheduleRecords(host, { project, read, invalidate }) {
       void load(false); return;
     }
     receipt.append(element('h5', current ? '补发操作：' + current.state : '补发结果待核对'), note('项目 ' + project + ' · 通知 ' + pending.envelope.arguments.id + '。核对沿用原操作编号，不另建补发请求。'));
-    if (current) receipt.append(note('回执编号：' + current.id));
-    if (current && ['failed','rejected'].includes(current.state)) receipt.append(note(current.result?.error || current.state), button('关闭失败回执并刷新记录', () => {
+    if (current) receipt.append(note('确认记录编号：' + current.id));
+    if (current && ['failed','rejected'].includes(current.state)) receipt.append(note(current.result?.error || current.state), button('关闭失败确认记录并刷新记录', () => {
       if (!live()) return; delete pending.envelope; delete pending.receipt; showReceipt(); void load(false);
     }, 'quiet'));
-    else receipt.append(note('尚未确认执行结果；请核对原回执。'), button(current ? '刷新通知补发回执' : '核对同一次通知补发', () => send(true), 'quiet'));
+    else receipt.append(note('尚未确认执行结果；请核对原确认记录。'), button(current ? '刷新通知补发确认记录' : '核对同一次通知补发', () => send(true), 'quiet'));
     for (const control of receipt.querySelectorAll('button')) control.disabled = !!pending.sending;
   }
   async function send(check = false) {
@@ -63,7 +63,7 @@ function renderScheduleRecords(host, { project, read, invalidate }) {
       if (!live()) return;
       if (result.state === 'succeeded') {
         delete pending.envelope; delete pending.receipt;
-        status.textContent = '补发已排队；当前回执不代表通知已经送达。';
+        status.textContent = '补发已排队；当前确认记录不代表通知已经送达。';
         await load(false);
       }
     } catch (error) {

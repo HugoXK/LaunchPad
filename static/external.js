@@ -26,7 +26,7 @@ function externalTokenPermissions(permissions=externalDefaultPermissions){
 // Why an exchange with this client's permissions would be refused now: the ceiling (Contents write) or the installation.
 function externalPermissionWarnings(client){
   const warnings=[];
-  if(client.ceiling_blocked)warnings.push('Contents 读写需要项目能力上限至少为「可开 PR」(develop)，当前兑换会被拒绝；请调高能力上限，或把 Contents 改为只读。');
+  if(client.ceiling_blocked)warnings.push('Contents 读写需要项目权限上限至少为「可开 PR」(develop)，当前兑换会被拒绝；请调高权限上限，或把 Contents 改为只读。');
   if(client.installation_missing?.length)warnings.push('GitHub App 安装缺少 '+client.installation_missing.map(row=>row.permission+': '+row.required+'（当前'+(row.current||'无')+'）').join('、')+'，兑换会被拒绝；请先在 GitHub 更新安装授权。');
   return warnings;
 }
@@ -34,7 +34,7 @@ const externalIssuedTokens='已签发的令牌在撤销或到期（最长 1 小�
 function externalPermissionFields(permissions=externalDefaultPermissions){
   const group=element('fieldset','','external-permissions');group.append(element('legend','GitHub 令牌权限'));
   for(const [key,caption] of externalPermissionResources)group.append(externalField('permission_'+key,caption,['read','write'].includes(permissions?.[key])?permissions[key]:'none',externalPermissionLevels));
-  group.append(element('p','上限为 GitHub App 安装授予的权限：安装缺少的权限会在客户端上标出，兑换时被拒绝。Contents 读写可以推送代码，需要项目能力上限至少为「可开 PR」。metadata: read 总会附带。','muted'));
+  group.append(element('p','上限为 GitHub App 安装授予的权限：安装缺少的权限会在客户端上标出，兑换时被拒绝。Contents 读写可以推送代码，需要项目权限上限至少为「可开 PR」。metadata: read 总会附带。','muted'));
   return group;
 }
 const externalPermissionValue=data=>Object.fromEntries(externalPermissionResources.map(([key])=>[key,data['permission_'+key]||'none']));
@@ -192,7 +192,7 @@ $('external-form').onsubmit=async event=>{
       externalDialog.close();clearExternalCredential();if(project&&current?.id===project)current.external=null;
       $(project?'project-page':'external-panel').replaceChildren(consoleState('外部执行端暂不可访问','权限已变化，原记录和输入已清除。请重新读取这一页。',{tone:'error'}));
     }else if(live())$('external-error').textContent=({invalid_client_public_key:'请填写 2048–4096 位 RSA 公钥（BEGIN PUBLIC KEY），不要提交私钥。',invalid_token_audience:'请填写以 /external/token 结尾的 HTTPS 地址，不能带查询参数、用户名或密码。',
-      invalid_client_permissions:'令牌权限只能为无、只读或读写。',capability_ceiling:err.detail?.message||'Contents 读写需要项目能力上限至少为「可开 PR」。'})[err.code]|| readErrorText(err);
+      invalid_client_permissions:'令牌权限只能为无、只读或读写。',capability_ceiling:err.detail?.message||'Contents 读写需要项目权限上限至少为「可开 PR」。'})[err.code]|| readErrorText(err);
   }
   finally{if(externalEditorVersion===version)submit.disabled=false;}
 };

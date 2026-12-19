@@ -4,7 +4,7 @@ function repositoryOnboardingPrompt(repo) {
   if (repo.started) {
     return `请帮我核对并优化仓库 ${label} 的接入配置：先读取当前已生效配置与仓库现状（文档、构建与测试命令、CI 工作流、现有标签和近期 Issue/PR），给出简要仓库画像和能力档说明，只针对与当前配置有差异的关键选择向我提问并给出推荐项；等我确认后再应用配置（若需要修改 .github/workflows/，请创建通过 bot PR 交付的开发任务）。`;
   }
-  return `请帮我接入已安装仓库 ${label}：先只读分析仓库（README、目录结构、构建与测试命令、CI 工作流、现有标签与近期 Issue/PR），给出仓库画像、各能力上限（read / comment / issue / develop / merge）说明以及最多 5 个关键配置问题和推荐项；等我确认后再启动仓库（或提交启动申请）并按确认项完成配置。`;
+  return `请帮我接入已安装仓库 ${label}：先只读分析仓库（README、目录结构、构建与测试命令、CI 工作流、现有标签与近期 Issue/PR），给出仓库画像、各权限上限（read / comment / issue / develop / merge）说明以及最多 5 个关键配置问题和推荐项；等我确认后再启动仓库（或提交启动申请）并按确认项完成配置。`;
 }
 function managementRecommendations({ scope = 'platform', project = null, projects = [], pendingRepositories = [] } = {}) {
   const scopedProject = scope !== 'platform' ? project : null;
@@ -21,7 +21,7 @@ function managementRecommendations({ scope = 'platform', project = null, project
       prompt: repositoryOnboardingPrompt({ id: projects[0].id, full_name: projects[0].full_name, started: true }) }
     : pendingRepositories.length > 0
     ? { description: '选择待接入或已启动仓库做只读分析，确认后启动并配置',
-      prompt: `请先列出我当前待接入的已安装仓库（${pendingRepositories.slice(0, 3).map(repo => repo.full_name).join('、')}${pendingRepositories.length > 3 ? ' 等' : ''}）与已启动项目，帮我选择要接入或核对接入配置的仓库：先只读分析仓库（README、目录结构、构建与测试命令、CI 工作流、现有标签与近期 Issue/PR），给出仓库画像、各能力上限（read / comment / issue / develop / merge）说明以及最多 5 个关键配置问题和推荐项；等我确认后再启动仓库（或提交启动申请）并按确认项完成配置。` }
+      prompt: `请先列出我当前待接入的已安装仓库（${pendingRepositories.slice(0, 3).map(repo => repo.full_name).join('、')}${pendingRepositories.length > 3 ? ' 等' : ''}）与已启动项目，帮我选择要接入或核对接入配置的仓库：先只读分析仓库（README、目录结构、构建与测试命令、CI 工作流、现有标签与近期 Issue/PR），给出仓库画像、各权限上限（read / comment / issue / develop / merge）说明以及最多 5 个关键配置问题和推荐项；等我确认后再启动仓库（或提交启动申请）并按确认项完成配置。` }
     : { description: '只读分析仓库现状与当前配置，确认后再启动或调整设置',
       prompt: '请先列出我当前可管理的仓库与待接入仓库，帮我选择要接入或核对接入配置的仓库：选定后先读取当前配置并只读分析仓库（文档、构建与测试命令、CI 工作流、现有标签和近期 Issue/PR），给出仓库画像、能力档说明与关键配置推荐项；等我确认后再启动或应用配置。' };
   return [

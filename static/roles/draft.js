@@ -272,7 +272,7 @@ const githubWriteTierOptions = [['read', '只读'], ['comment', '可评论'], ['
 // equals the default.
 function permissionEditor(permissions, items, change, prefix = '', fixed = false, defaults = null, { tier = null, options = null, defaultTier = null } = {}) {
   const box = element('div', '', 'role-permissions');
-  box.append(note('任务执行、虚拟电脑、已绑定技能与会话读写默认可用；项目能力上限与外部授权仍会校验。'));
+  box.append(note('任务执行、虚拟电脑、已绑定技能与会话读写默认可用；项目权限上限与外部授权仍会校验。'));
   if (fixed) box.append(note('全部能力已允许；实际执行仍受当前用户授权与项目范围约束。'));
   const same = item => !!defaults && Object.hasOwn(defaults, item.id) && permissions[item.id] === defaults[item.id];
   const tierSame = !!defaults && (permissions.github_write ?? tier ?? 'read') === (defaultTier ?? 'read');
@@ -303,7 +303,7 @@ function githubWriteRow(permissions, change, prefix, fixed, tier, options) {
     ? options.map(option => [option.id, option.title, option.scope || fallbackDetail(option.id)])
     : githubWriteTierOptions.map(([id, title]) => [id, title, fallbackDetail(id)]));
   const currentTier = permissions.github_write ?? tier ?? (fixed ? 'merge' : 'read');
-  const suffix = '每条写入还要项目能力上限够到这一档；直接写分支另需项目打开「允许直接写分支」，合并按自动合并策略。';
+  const suffix = '每条写入还要项目权限上限够到这一档；直接写分支另需项目打开「允许直接写分支」，合并按自动合并策略。';
   const ladder = automationLadder({
     name: `${(prefix || 'role').trim().replace(/[^a-zA-Z0-9_-]/g, '_')}_github_write`,
     legend: 'GitHub 写入',

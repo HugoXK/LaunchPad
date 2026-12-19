@@ -264,7 +264,7 @@ async function computeNodesSettingsPage(request) {
     overviewActions.append(refreshBtn);
 
     overviewHost.replaceChildren(
-      note('单机部署默认内置 local 节点，开箱即用；接入多个 Linux Docker 节点后，可在各项目「项目设置 → 运行环境」切换项目绑定的计算节点，助手电脑将由控制面按租约自动调度且保证单写者。'),
+      note('单机部署默认内置 local 节点，开箱即用；接入多个 Linux Docker 节点后，可在各项目「项目设置 → 运行环境」切换项目绑定的计算节点，助手电脑将由控制面按运行占用自动调度且保证单写者。'),
       facts([
         ['已注册节点', `${nodes.length} 台`],
         ['在线 / 排水中 / 离线或待配对', `${onlineCount} / ${drainingCount} / ${offlineCount}`],

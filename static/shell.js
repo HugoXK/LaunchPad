@@ -11,7 +11,7 @@ function syncConsoleInboxBadge(total) {
     if (consoleInboxCount > 0) sideLink.dataset.inboxCount = consoleInboxCount > 99 ? '99+' : String(consoleInboxCount);
     else delete sideLink.dataset.inboxCount;
   }
-  const mobileLink = $('console-mobile-nav')?.querySelector('a[data-page="inbox"]');
+  const mobileLink = $('console-mobile-nav')?.querySelector('a[data-page="workbench"]');
   if (mobileLink) {
     if (consoleInboxCount > 0) mobileLink.dataset.unread = '1';
     else delete mobileLink.dataset.unread;
@@ -131,7 +131,7 @@ const personalPage = () => personalTabs.includes(tab);
 // The desktop project rail keeps personal credentials in personal settings.
 function syncConsoleNavigation(repo) {
   const project = projectRoute(), id = repo ? String(repo.id) : null;
-  const entries = id ? projectWorkSections() : [['projects', t('nav.projects')], ['inbox', t('nav.inbox')], ['management', t('nav.management')], ['costs', t('nav.costs')]];
+  const entries = id ? projectWorkSections() : [['workbench', t('nav.workbench')], ['projects', t('nav.projects')], ['management', t('nav.assistant')], ['efficiency', t('nav.efficiency')]];
   const isAgentTokensPage = !project && tab === 'identity' && /^#\/identity\/agent-tokens(?:$|\?|\/)/.test(location.hash);
   const desktopProject = id && !consoleMedia.matches;
   const aiView = desktopProject && (
@@ -371,12 +371,13 @@ function syncConsoleShell() {
 }
 // #481: 助手 is the assistant itself: while the chat is open the bar reports it as the current destination instead of
 // naming a page underneath it. A page the bar does not carry (settings, a task) marks no destination (#1369).
-const consoleMobilePages = ['projects', 'inbox', 'costs'];
+const consoleMobilePages = ['workbench', 'projects', 'assistant', 'efficiency'];
 function syncConsoleMobileCurrent() {
   const chat = typeof managementChatState === 'function' ? managementChatState() : null;
-  const chosen = chat?.open ? 'assistant' : consoleMobilePages.includes(tab) ? tab : '';
+  const chosen = chat?.open ? 'assistant' : tab === 'management' ? 'assistant' : tab === 'inbox' ? '' : consoleMobilePages.includes(tab) ? tab : '';
   for (const a of $('console-mobile-nav').querySelectorAll('a')) {
-    if (consoleMobilePages.includes(a.dataset.page)) a.href = consolePageAddress(a.dataset.page);
+    if (a.dataset.page === 'assistant') a.href = '#/management';
+    else if (consoleMobilePages.includes(a.dataset.page)) a.href = consolePageAddress(a.dataset.page);
     if (a.dataset.page === chosen) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
 }
@@ -412,7 +413,7 @@ async function renderConsoleInbox(request) {
   title.append(
     eyebrow,
     element('h1', '待处理'),
-    element('p', '聚合需要你拍板决定、检视合入 PR 与处理的系统异常；自动排队和正常执行不计入。具体操作以当前权限和任务回执为准。', 'muted'),
+    element('p', '聚合需要你拍板决定、检视合入 PR 与处理的系统异常；自动排队和正常执行不计入。具体操作以当前权限和任务确认记录为准。', 'muted'),
   );
   const filters = element('div', '', 'console-inbox-filters');
   let projectSelect = null;
@@ -542,6 +543,7 @@ async function renderConsolePage(request) {
   else if (tab === 'new-task') await renderNewTask(request);
   else if (tab === 'conversations') await renderChannelConsole(request);
   else if (tab === 'workbench') await renderConsoleWorkbench(request);
+  else if (tab === 'efficiency') await renderEfficiencyPage(request);
   else {
     await renderConsoleInbox(request);
     const origin = consoleInboxReturn;
@@ -636,7 +638,7 @@ function consoleIconName(href) {
   if (/\/inbox(?:\/|$)/.test(path)) return 'inbox';
   if (/\/management(\/|$)/.test(path) || path === '/management') return 'chat';
   if (/^\/conversations/.test(path)) return 'messages';
-  if (/\/costs(?:\/|$)/.test(path)) return 'chart';
+  if (/\/costs(?:\/|$)/.test(path) || /^\/efficiency(?:\/|$)/.test(path)) return 'chart';
   if (/feishu/.test(path)) return 'message';
   if (/github-apps/.test(path)) return 'bot';
   if (/\/agent-tokens(?:\/|$)/.test(path)) return 'bot';
@@ -706,8 +708,8 @@ function initConsoleShell() {
   // Settings live in the account menu below, and a project's other pages in the page picker.
   const mobile = element('nav', '', 'console-mobile-nav'); mobile.id = 'console-mobile-nav'; mobile.hidden = true; mobile.setAttribute('aria-label', t('nav.mobile')); mobile.setAttribute('data-i18n', 'nav.mobile'); mobile.setAttribute('data-i18n-attr', 'aria-label');
   for (const [key, href, captionKey, iconName] of [
-    ['projects', '#/projects', 'nav.projects', 'home'], ['inbox', '#/inbox', 'nav.inbox', 'inbox'],
-    ['assistant', '#/management', 'nav.assistant', 'chat'], ['costs', '#/costs', 'nav.costs', 'chart']]) {
+    ['workbench', '#/workbench', 'nav.workbench', 'home'], ['projects', '#/projects', 'nav.projects', 'folder'],
+    ['assistant', '#/management', 'nav.assistant', 'chat'], ['efficiency', '#/efficiency', 'nav.efficiency', 'chart']]) {
     const caption = t(captionKey);
     const a = consoleLink(href, caption);
     a.dataset.page = key; a.setAttribute('aria-label', caption);

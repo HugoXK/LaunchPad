@@ -555,7 +555,7 @@ function renderSnapshotPanel(entry, env) {
     const projRows = [
       ['仓库', `${project.full_name || entry.repository_full_name || '—'}（ID: ${project.repository_id || entry.repository_id || '—'}${entry.repository_deleted ? '，项目已删除' : ''}）`],
       ['项目启用', project.enabled == null ? '—' : project.enabled ? '已启用' : '已停用'],
-      ['能力上限', project.capability_ceiling || '—'],
+      ['权限上限', project.capability_ceiling || '—'],
       ['基准分支', project.base_branch || '默认分支'],
       ['自动合并策略', project.auto_merge_policy || '—'],
     ];

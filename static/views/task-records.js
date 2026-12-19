@@ -70,7 +70,7 @@ function taskNextStep(task, record, roles, purposes = {}) {
   if (task.status === 'queued' && task.error_code === 'maintenance_paused') return '因维护暂停：系统更新前已停在安全点并保存，新版本启动后自动从暂停处继续。';
   // Giving a slot to higher priority work is not the plain wait: the task keeps the place and the retries it already has.
   if (task.status === 'queued') return task.error_code === 'preempted_by_priority'
-    ? `已让出执行槽位给更高优先级任务，保留原排队序号 ${task.queue_seq ?? '—'}、不消耗重试；槽位空出后自动继续。`
+    ? `已让出并发名额给更高优先级任务，保留原排队序号 ${task.queue_seq ?? '—'}、不消耗重试；并发名额空出后自动继续。`
     : '排队中：等这个仓库的项目电脑空闲后开始。';
   if (task.status.startsWith('waiting_') || ['retry_wait', 'needs_replan', 'needs_help', 'paused'].includes(task.status))
     return `已暂停（${caption}）` + (cause ? `：${cause.label}。${cause.action}` : task.error_code ? `：${task.error_code}。` : '。');

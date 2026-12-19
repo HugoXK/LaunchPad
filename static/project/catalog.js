@@ -22,7 +22,7 @@ const projectSections = [
 ];
 // Six role-uniform project settings categories organized purely by business domain (role configuration is entered from AI 团队 → 角色池).
 const projectSettingsSections = [
-  ['basic', '基本与自动化', '项目概况、能力上限、自动合并、分支标签、事件来源与危险操作'],
+  ['basic', '基本与自动化', '项目概况、权限上限、自动合并、分支标签、事件来源与危险操作'],
   ['model', '模型', '项目默认模型、项目专属模型、共享模型与 CLI 本地配置'],
   ['machine', '运行环境', '虚拟电脑、资源与节点、预编译构建、工具卷、环境密钥与 SSH 主机'],
   ['schedules', '定时与通知', '项目定时任务与事件通知'],

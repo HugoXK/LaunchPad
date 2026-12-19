@@ -74,7 +74,7 @@ function hiddenRepositoriesFold(request, autoOpen = false) {
 // #848: GitHub owners (organizations or personal accounts) whose repository administrators start their own repositories.
 async function trustedOrganizations(request) {
   const box = settingsCard('受信任的组织');
-  box.append(note('受信任组织的仓库管理员可以在项目列表里自助启动仓库，并可创建本组织专属 GitHub App：模型和能力上限使用下方默认值，容器资源与节点覆写仍由超级管理员在「项目设置 → 运行环境」维护。撤销信任只影响后续启动，已启动的项目照常运行。'));
+  box.append(note('受信任组织的仓库管理员可以在项目列表里自助启动仓库，并可创建本组织专属 GitHub App：模型和权限上限使用下方默认值，容器资源与节点覆写仍由超级管理员在「项目设置 → 运行环境」维护。撤销信任只影响后续启动，已启动的项目照常运行。'));
   let organizations, candidates, models;
   try { [{ organizations, candidates }, { models }] = await Promise.all([api('/api/trusted-organizations'), api('/api/models')]); }
   catch (err) { box.append(consoleState('受信任的组织读取失败', readErrorText(err), { tone: 'error', retry: () => route() })); return box; }
@@ -86,8 +86,8 @@ async function trustedOrganizations(request) {
     model.add(new Option('不设默认模型（项目会等待模型配置）', '')); shared.forEach(m => model.add(new Option(modelChoiceName(m), m.id))); model.value = value?.model?.id || '';
     const ceiling = automationLadder({
       name: `trusted_ceiling_${String(value?.owner_id || owner).replace(/[^a-zA-Z0-9_-]/g, '_')}`,
-      legend: '默认能力上限',
-      ariaLabel: `${owner} 的默认能力上限`,
+      legend: '默认权限上限',
+      ariaLabel: `${owner} 的默认权限上限`,
       options: githubWriteLadderItems(projectCeilingOptions),
       value: value?.capability_ceiling || 'issue',
       compact: true,

@@ -434,7 +434,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
       if (value.result?.pr_url) body.append(link(value.result.pr_url, '查看配置 PR（待合入）'));
       // The card stays a summary; the structured, bookmarked view of the same receipt is the page behind this link.
       const links = element('p', '');
-      if (value.id) links.append(managementReceiptLink('#/management/commands/' + value.id, '回执详情'), ' · ', managementReceiptLink('/api/management/commands/' + value.id, '原始回执（JSON）'));
+      if (value.id) links.append(managementReceiptLink('#/management/commands/' + value.id, '确认记录详情'), ' · ', managementReceiptLink('/api/management/commands/' + value.id, '原始确认记录（JSON）'));
       if (value.project_id) {
         if (links.childElementCount) links.append(' · ');
         links.append(link('#/projects/' + value.project_id + '/roles', '配置'), ' · ', link('#/projects/' + value.project_id + '/activity', '任务'));
@@ -449,7 +449,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
         body.append(button('按原值回滚', () => previewCommand(slot, value.result.rollback, { project: value.project_id }), 'quiet'), slot);
       }
       if (['unknown', 'executing'].includes(value.state)) body.append(button('对账并回读', reconcile, 'quiet'));
-      const details = element('details', ''); details.append(element('summary', '原始事实与回执'), element('pre', safeJson(value))); body.append(details);
+      const details = element('details', ''); details.append(element('summary', '原始事实与确认记录'), element('pre', safeJson(value))); body.append(details);
       onState(value);
     };
     view.paint = repaint;
@@ -514,7 +514,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
       return false;
     }
     if (isPlainRecord(value.repository) && value.repository.full_name && ['started', 'start_requested', 'withdrawn', 'already_started'].includes(value.state)) {
-      const startText = { started: '已启动（能力上限 ' + (value.capability_ceiling || 'issue') + '）', already_started: '已处于启动状态', start_requested: '已提交启动申请，等待超级管理员处理', withdrawn: '已撤回启动申请' }[value.state];
+      const startText = { started: '已启动（权限上限 ' + (value.capability_ceiling || 'issue') + '）', already_started: '已处于启动状态', start_requested: '已提交启动申请，等待超级管理员处理', withdrawn: '已撤回启动申请' }[value.state];
       nodes.push(element('p', value.repository.full_name + ' · ' + startText));
       return false;
     }
@@ -580,7 +580,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
           // Fall back to raw JSON below so an unexpected result shape never breaks the conversation.
         }
       }
-      const details = element('details', ''); details.append(element('summary', '原始事实与回执'), element('pre', safeJson(value))); box.append(details);
+      const details = element('details', ''); details.append(element('summary', '原始事实与确认记录'), element('pre', safeJson(value))); box.append(details);
     }
     parent.append(box); return box;
   };
@@ -628,8 +628,8 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
         else output(step.detail, ownStep ? '独立任务结果' : '查询事实', receipt, true);
       } catch {
         const fallback = element('details', '', 'management-observation management-receipt');
-        fallback.append(element('summary', isCommandReceipt ? '操作回执' : ownStep ? '独立任务结果' : '查询事实'));
-        const details = element('details', ''); details.append(element('summary', '原始事实与回执'), element('pre', safeJson(receipt)));
+        fallback.append(element('summary', isCommandReceipt ? '操作确认记录' : ownStep ? '独立任务结果' : '查询事实'));
+        const details = element('details', ''); details.append(element('summary', '原始事实与确认记录'), element('pre', safeJson(receipt)));
         fallback.append(details);
         step.detail.append(fallback);
       }
@@ -887,7 +887,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
         title: '删除这个会话？',
         body: [
           '删除后无法恢复。这个会话的消息与执行过程、模型请求与回复内容、工具结果文件，以及由它发起的独立任务都会被清除。',
-          ['保留：用量与成本统计、操作回执（不含请求内容）', '不受影响：飞书聊天记录、个人记忆、项目任务与 PR'],
+          ['保留：用量与成本统计、操作确认记录（不含请求内容）', '不受影响：飞书聊天记录、个人记忆、项目任务与 PR'],
           '正在执行的回合会立即中止。'
         ],
         action: '删除会话',
