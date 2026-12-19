@@ -30,4 +30,5 @@
  * project/schedules-section.js
  * project/eval-admin.js
  * project/skill-candidates.js
+ * project/rsi-console.js
  */

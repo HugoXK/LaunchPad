@@ -34,7 +34,8 @@ async function rsiFixture(t) {
   await fx.store.settings.set('eval.skill_promotion', true, 'admin');
   const projectAdmin = await contextActor(fx, 'pm-admin', '101', ['tasks.read', 'config.write']);
   const member = await contextActor(fx, 'plain-member', '101', ['tasks.read', 'tasks.write']);
-  const crossProject = await contextActor(fx, 'cross-member', '102', ['tasks.read', 'config.write']);
+  const crossGrant = await contextActor(fx, 'cross-member', '101', ['tasks.read', 'config.write']);
+  const crossProject = { ...crossGrant, repositories: ['102'] };
   fx.rsi = async (method, path, input = {}, actor = superUser) =>
     rsiConsoleApi(fx.store, actor, method, new URL('http://control-plane.test' + path), input);
   fx.callPromotion = async (method, path, input = {}, actor = superUser) =>
@@ -52,7 +53,7 @@ async function rsiError(fx, method, path, input, actor) {
 }
 
 async function seedPassingPromotion(fx) {
-  const set = await seedBank(fx);
+  const { set } = await seedBank(fx);
   // One additional validation task the baseline fails and the candidate passes: the validation
   // split then carries a strictly greater candidate score, so the hardcoded gate promotes.
   await fx.callEvalApi('POST', `/api/eval/sets/${set.id}/tasks`, {

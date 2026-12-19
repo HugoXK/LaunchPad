@@ -126,24 +126,57 @@ function adminEvalBankFlagCard() {
 }
 
 function adminEvalBankTab(repositoryId) {
+  const target = current, token = renderToken;
+  const live = () => current === target && renderToken === token && current.section === 'roles';
   const host = element('div', '', 'project-admin-layout');
   host.dataset.testid = 'admin-eval-bank';
   host.append(
     element('p', '实验性 · 未正式发布', 'muted'),
     note('这里的题目是平台自评测（RSI）的固定题库。期望答案（expected）只保存在服务端：列表与汇总视图不显示它，编辑请进入题目详情。切分一旦选定不可更改；同一题面在一个题集中只能出现一次。'),
   );
-  const state = { set: null };
-  const work = element('div', '', 'project-admin-layout');
-  work.dataset.testid = 'admin-eval-bank-work';
+  const state = { set: null, view: 'bank' };
+  const nav = element('nav', '', 'project-subtabs');
+  nav.dataset.testid = 'admin-eval-subtabs';
+  nav.setAttribute('aria-label', '评测控制台子页签');
+  const content = element('div', '', 'project-admin-layout');
+  content.dataset.testid = 'admin-eval-bank-content';
+  let work = null;
   const drawWork = () => {
+    if (!work) return;
     if (!state.set) work.replaceChildren(note('先在上方选择一个题集，再管理它的题目。'));
     else work.replaceChildren(evalBankTasksCard(state.set), evalBankImportCard(repositoryId, state.set));
   };
-  host.append(evalBankSetsCard(repositoryId, {
-    selectedId: () => state.set?.id || null,
-    onSelected: set => { state.set = set; drawWork(); },
-  }), work);
-  drawWork();
+  const draw = () => {
+    const replayOn = isSuperAdminUser() && me?.eval_pr_replay === true;
+    const views = [
+      { key: 'bank', label: '题库', testId: 'admin-eval-subtab-bank' },
+      ...(replayOn ? [{ key: 'replay', label: '回放运行', testId: 'admin-eval-subtab-replay' }] : []),
+      { key: 'pairwise', label: '配对对比', testId: 'admin-eval-subtab-pairwise' },
+      { key: 'gate', label: '晋升门禁', testId: 'admin-eval-subtab-gate' },
+      { key: 'rollback', label: '回滚', testId: 'admin-eval-subtab-rollback' },
+    ];
+    if (!views.some(view => view.key === state.view)) state.view = 'bank';
+    nav.replaceChildren(...views.map(view => {
+      const tab = button(view.label, () => { state.view = view.key; draw(); }, 'project-subtab');
+      tab.dataset.testid = view.testId;
+      if (view.key === state.view) tab.setAttribute('aria-current', 'page');
+      return tab;
+    }));
+    work = null;
+    if (state.view === 'bank') {
+      work = element('div', '', 'project-admin-layout');
+      work.dataset.testid = 'admin-eval-bank-work';
+      content.replaceChildren(evalBankSetsCard(repositoryId, {
+        selectedId: () => state.set?.id || null,
+        onSelected: set => { state.set = set; drawWork(); },
+      }), work);
+      drawWork();
+    } else {
+      content.replaceChildren(...evalRsiSubtab(state.view, repositoryId));
+    }
+  };
+  host.append(nav, content);
+  draw();
   return [host];
 }
 

@@ -2,7 +2,8 @@ function activitySection() {
   const box = element('div', '', 'status-grid');
   box.id = 'activity-status';
   box.append(...activityCards());
-  return [box, ...(typeof dispatchCard === 'function' ? [dispatchCard()] : []), runsCard(), auditSection()];
+  const rsi = typeof rsiConsoleHistoryCard === 'function' ? [rsiConsoleHistoryCard(current.id, { hideWhenForbidden: true })] : [];
+  return [box, ...(typeof dispatchCard === 'function' ? [dispatchCard()] : []), runsCard(), ...rsi, auditSection()];
 }
 // #357: the audit table is the platform's own record of who did what, when, to which object. It has no outcome column, so
 // the card states that boundary once instead of implying a result, and a row links out only where the row itself proves the
@@ -27,12 +28,16 @@ const auditActionNames = {
   'knowledge.file.restored': '恢复项目知识文件', 'knowledge.directory.created': '新建项目知识目录', 'knowledge.directory.deleted': '删除项目知识目录',
   'memory.updated': '修改项目记忆', 'memory.document': '整理项目记忆', 'memory.review': '检视项目记忆', 'memory.read': '读取项目记忆',
   'model.created': '新增模型', 'model.updated': '修改模型', 'model.deleted': '删除模型', 'model.key_revoked': '吊销模型密钥', 'model.sharing_updated': '修改模型共享',
-  'manager.migrated': '迁移管理者配置', 'project.context': '修改项目背景', 'action.authorized': '允许一次受控操作', 'action.blocked': '拦下一次受控操作'
+  'manager.migrated': '迁移管理者配置', 'project.context': '修改项目背景', 'action.authorized': '允许一次受控操作', 'action.blocked': '拦下一次受控操作',
+  'rsi_console.opt_in': '开启 RSI 控制台试点', 'rsi_console.opt_out': '关闭 RSI 控制台试点',
+  'skill_candidate.promoted': '晋升技能候选', 'skill_candidate.rolled_back': '回滚已晋升技能',
+  'skill_candidate.rejected': '拒绝技能候选', 'skill_candidate.withdrawn': '撤回技能候选'
 };
 const auditActionGroups = { repository: '项目', policy: '项目设置', settings: '设置', rules: '规则文件', roles: '角色配置', assignments: '任务分工',
   dispatch: '事件分派', delegation: '委派授权', task: '任务', release: '发版本', management: '管理助手', knowledge: '项目知识', memory: '项目记忆',
   model: '模型', manager: '管理者配置', project: '项目', action: '受控操作', environment: '项目电脑', github: 'GitHub', board: '看板',
-  channel: '飞书', external: '外部执行', service_role: '服务角色', business: '计划任务', occurrence: '计划任务' };
+  channel: '飞书', external: '外部执行', service_role: '服务角色', business: '计划任务', occurrence: '计划任务',
+  rsi_console: 'RSI 控制台', skill_candidate: '技能候选' };
 function auditActionName(action) {
   if (Object.hasOwn(auditActionNames, action)) return auditActionNames[action];
   const group = String(action).split('.')[0];
