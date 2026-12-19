@@ -57,6 +57,9 @@ import {
 /** Hardcoded ceiling for the candidate arm's evidence cost relative to the baseline arm's. */
 export const SKILL_PROMOTION_MAX_COST_RATIO = 2;
 
+/** Short, required reason a promotion is rolled back; longer input is refused (400). */
+export const SKILL_ROLLBACK_REASON_MAX = 200;
+
 /** One arm's promotion evidence, recomputed from the stored per-task rows of the validation split. */
 export interface SkillPromotionArmEvidence {
   scored: number;
@@ -222,13 +225,21 @@ function libraryValidatedFiles(slug: string, revalidated: ReturnType<typeof vali
 
 const nowIso = () => new Date().toISOString();
 
+/** The latest promotion's identity and evidence from the candidate's own trail. */
+interface PromotionTrailRecord {
+  version: number;
+  eval_id: string | null;
+  decision: Json | null;
+}
+
 /**
  * The promoted version's identity comes from the candidate's own trail, not from arithmetic on
  * `base_version`: after a rollback the library allocates the next version above the retained
  * history, so a later candidate's promoted version is not necessarily `base_version + 1`. A trail
- * without a well-formed promoted version fails the rollback closed.
+ * without a well-formed promoted version fails the rollback closed. The trail event also carries
+ * the pairing eval id and the gate verdict the promotion was grounded in.
  */
-async function promotedVersionFromTrail(store: Store, candidateId: string): Promise<number> {
+async function latestPromotionFromTrail(store: Store, candidateId: string): Promise<PromotionTrailRecord> {
   const row = await oldSql(store.pg).get(
     "SELECT detail FROM skill_candidate_events WHERE candidate_id=? AND event='promoted' AND to_status='promoted' ORDER BY created_at DESC, seq DESC LIMIT 1",
     candidateId,
@@ -236,9 +247,12 @@ async function promotedVersionFromTrail(store: Store, candidateId: string): Prom
   if (!row) fail(409, 'skill_rollback_conflict', 'latest_version');
   let detail: Json = {};
   try { const parsed = JSON.parse(String(row!.detail)); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) detail = parsed; } catch { detail = {}; }
-  const version = Number((detail as Record<string, unknown>).version);
+  const record = detail as Record<string, unknown>;
+  const version = Number(record.version);
   if (!Number.isSafeInteger(version) || version < 1) fail(409, 'skill_rollback_conflict', 'latest_version');
-  return version;
+  const evalId = typeof record.eval_id === 'string' && EVAL_ID_PATTERN.test(record.eval_id) ? record.eval_id : null;
+  const gate = record.gate && typeof record.gate === 'object' && !Array.isArray(record.gate) ? record.gate as Json : null;
+  return { version, eval_id: evalId, decision: gate };
 }
 
 /** Refuses any still-evaluating sibling: the baseline freeze lifts only when no pairing is in flight. */
@@ -248,6 +262,33 @@ async function refuseFrozenBaseline(store: Store, skillId: string, exemptCandida
     ...(exemptCandidateId ? [skillId, exemptCandidateId] as const : [skillId] as const),
   );
   if (frozenBy) fail(409, 'skill_baseline_frozen', 'id', { candidate_id: String(frozenBy.id) });
+}
+
+/**
+ * Read-only preview of the promotion gate for one candidate pairing: recomputes the evidence from
+ * the stored per-task rows on the validation split and returns the hardcoded verdict without
+ * writing anything. The preview never widens the gate; promote re-runs the same pure functions.
+ */
+export async function promotionGatePreview(
+  store: Store,
+  repositoryId: string,
+  skillId: string,
+  candidateId: string,
+  evalId: string,
+): Promise<Json> {
+  if (typeof skillId !== 'string' || !SKILL_ID_PATTERN.test(skillId)) fail(400, 'invalid_skill_id', 'skill_id');
+  if (!EVAL_ID_PATTERN.test(evalId)) fail(400, 'invalid_skill_candidate_eval_id', 'eval_id');
+  const candidate = await getSkillCandidate(store, repositoryId, skillId, candidateId, { includeContent: false });
+  await requireCandidateEval(store, candidateId, evalId);
+  const evidence = await readPromotionEvidence(store, evalId);
+  return {
+    candidate_id: candidate.id,
+    skill_id: skillId,
+    candidate_status: candidate.status,
+    eval_id: evalId,
+    evidence,
+    gate: skillPromotionGate(evidence),
+  } as unknown as Json;
 }
 
 /**
@@ -362,7 +403,9 @@ export async function rejectEvaluatingSkillCandidate(
 /**
  * Rolls a promotion back: moves `latest_version` back to the candidate's snapshotted baseline.
  * Nothing is deleted — versions stay immutable, the candidate stays `promoted` and gains a
- * `rolled_back` trail event, the audit log records the move. Strictly an undo of the last step:
+ * `rolled_back` trail event, the audit log records the move. A short reason is mandatory: the
+ * rollback event carries the actor, time, target, from→to pointers, reason and the promotion's
+ * eval_id/gate decision so the trail stays self-describing. Strictly an undo of the last step:
  * the current `latest_version` must still be exactly the promoted version carrying the promoted
  * content, so a library that moved after the promotion can only be rewound deliberately, never
  * silently over later work.
@@ -372,9 +415,15 @@ export async function rollbackPromotedSkillCandidate(
   repositoryId: string,
   skillId: string,
   candidateId: string,
+  input: { reason?: unknown },
   actor: string,
 ): Promise<Json> {
   if (typeof skillId !== 'string' || !SKILL_ID_PATTERN.test(skillId)) fail(400, 'invalid_skill_id', 'skill_id');
+  const reason = input?.reason;
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > SKILL_ROLLBACK_REASON_MAX || reason.length > SKILL_ROLLBACK_REASON_MAX || reason.includes('\0')) {
+    fail(400, 'invalid_skill_rollback_reason', 'reason');
+  }
+  const rollbackReason = (reason as string).trim();
   const candidate = await getSkillCandidate(store, repositoryId, skillId, candidateId);
   if (candidate.status !== 'promoted') fail(409, 'skill_candidate_not_promoted', 'status');
   const revalidated = revalidateStoredProposal(store, repositoryId, candidate, actor);
@@ -383,7 +432,8 @@ export async function rollbackPromotedSkillCandidate(
     fail(409, 'skill_promotion_origin_readonly', 'origin', { origin: skill.origin });
   }
   const latest = Number(skill.latest_version);
-  const promotedVersion = await promotedVersionFromTrail(store, candidateId);
+  const promotion = await latestPromotionFromTrail(store, candidateId);
+  const promotedVersion = promotion.version;
   const latestHash = (await oldSql(store.pg).get('SELECT content_hash FROM skill_versions WHERE skill_id=? AND version=?', skillId, latest))?.content_hash;
   if (latest !== promotedVersion || typeof latestHash !== 'string' || latestHash !== libraryValidatedFiles(candidate.slug, revalidated).content_hash) {
     fail(409, 'skill_rollback_conflict', 'latest_version', { latest_version: latest, base_version: candidate.base_version });
@@ -397,18 +447,37 @@ export async function rollbackPromotedSkillCandidate(
       candidate.base_version, nowIso(), actor, skillId, latest,
     );
     if (!moved.changes) fail(409, 'skill_rollback_conflict', 'latest_version');
-    await recordSkillCandidateEvent(store, candidateId, 'rolled_back', 'promoted', {
+    const rolledBackAt = nowIso();
+    const detail = {
+      target: { skill_id: skillId, candidate_id: candidateId, base_version: candidate.base_version },
       from_version: latest,
       to_version: candidate.base_version,
-    }, actor);
+      reason: rollbackReason,
+      eval_id: promotion.eval_id,
+      decision: promotion.decision,
+      actor,
+      rolled_back_at: rolledBackAt,
+    };
+    await recordSkillCandidateEvent(store, candidateId, 'rolled_back', 'promoted', detail, actor);
     store.audit(actor, 'skill_candidate.rolled_back', candidateId, repositoryId);
     return {
       candidate: await getSkillCandidate(store, repositoryId, skillId, candidateId),
-      rollback: { version: candidate.base_version, previous_version: latest },
+      rollback: {
+        version: candidate.base_version,
+        previous_version: latest,
+        from_version: latest,
+        to_version: candidate.base_version,
+        reason: rollbackReason,
+        eval_id: promotion.eval_id,
+        decision: promotion.decision,
+        actor,
+        rolled_back_at: rolledBackAt,
+      },
     } as unknown as Json;
   });
 }
 
+const promotionGateRoute = /^\/api\/repositories\/([^/]+)\/skills\/([^/]+)\/candidates\/([^/]+)\/promotion-gate$/;
 const promotionRoute = /^\/api\/repositories\/([^/]+)\/skills\/([^/]+)\/candidates\/([^/]+)\/(promote|reject|rollback)$/;
 
 /**
@@ -416,13 +485,34 @@ const promotionRoute = /^\/api\/repositories\/([^/]+)\/skills\/([^/]+)\/candidat
  *
  *  - `POST /api/repositories/:id/skills/:skillId/candidates/:candidate/promote`  gate -> promoted + version bump
  *  - `POST /api/repositories/:id/skills/:skillId/candidates/:candidate/reject`   evaluating -> rejected
- *  - `POST /api/repositories/:id/skills/:skillId/candidates/:candidate/rollback` undo a promotion by pointer
+ *  - `POST /api/repositories/:id/skills/:skillId/candidates/:candidate/rollback` undo a promotion by pointer (reason required)
+ *  - `GET  /api/repositories/:id/skills/:skillId/candidates/:candidate/promotion-gate?eval_id=` read-only gate preview
  *
  * Every route is gated twice: `super_admin` first (non-admins get 403 and learn nothing about the
  * feature), then the `eval.skill_promotion` switch, then the candidate switch — while either is
  * off every endpoint fails closed with 409, so an upgraded deployment behaves exactly as before.
  */
 export async function skillPromotionApi(store: Store, user: Actor, method: string, url: URL, input: Json): Promise<Json | undefined> {
+  const gateMatch = promotionGateRoute.exec(url.pathname);
+  if (gateMatch) {
+    superAdmin(user);
+    if (!evalSkillPromotionEnabled(store)) fail(409, 'skill_promotion_disabled');
+    if (!evalSkillCandidatesUiEnabled(store)) fail(409, 'skill_candidates_disabled');
+    const repo = gateMatch[1]!;
+    repository(store, user, repo);
+    let skillId: string;
+    try {
+      skillId = decodeURIComponent(gateMatch[2]!);
+    } catch {
+      return fail(400, 'invalid_skill_id', 'skill_id');
+    }
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    const requestedEvalId = url.searchParams.get('eval_id');
+    const evalId = typeof requestedEvalId === 'string' && EVAL_ID_PATTERN.test(requestedEvalId)
+      ? requestedEvalId
+      : fail(400, 'invalid_skill_candidate_eval_id', 'eval_id');
+    return await promotionGatePreview(store, repo, skillId, gateMatch[3]!, evalId);
+  }
   const match = promotionRoute.exec(url.pathname);
   if (!match) return undefined;
   superAdmin(user);
@@ -447,5 +537,6 @@ export async function skillPromotionApi(store: Store, user: Actor, method: strin
     if (Object.keys(input).some(key => key !== 'reason')) fail(400, 'unknown_field');
     return await rejectEvaluatingSkillCandidate(store, repo, skillId, candidateId, { reason: input.reason }, user.id) as unknown as Json;
   }
-  return await rollbackPromotedSkillCandidate(store, repo, skillId, candidateId, user.id);
+  if (Object.keys(input).some(key => key !== 'reason')) fail(400, 'unknown_field');
+  return await rollbackPromotedSkillCandidate(store, repo, skillId, candidateId, { reason: input.reason }, user.id);
 }

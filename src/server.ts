@@ -101,6 +101,7 @@ import { MemoryConsolidationService, type ConsolidationRunContext, type Consolid
 import { MemoryConsolidationApi } from './memory/consolidation-api.js';
 import { feedbackApi } from './feedback/api.js';
 import { evalApi } from './eval/api.js';
+import { rsiConsoleApi } from './eval/rsi-console.js';
 import { skillLibraryApi } from './roles/skill-library-api.js';
 import { skillCandidateEvalsApi } from './roles/skill-candidate-evals.js';
 import { skillPromotionApi } from './roles/skill-promotion.js';
@@ -834,6 +835,7 @@ export function createControlPlane(options: Options, security: { trustedProxies?
       ?? await managementApi.task(context, method, url, input)
       ?? await managerApi(store, rules, user, method, url, input)
       ?? await rules.api(user, method, url, input)
+      ?? await rsiConsoleApi(store, current, method, url, input)
       ?? await skillCandidateEvalsApi(store, current, method, url, input)
       ?? await skillPromotionApi(store, current, method, url, input)
       ?? await skillCandidatesApi(store, current, method, url, input)
@@ -861,7 +863,7 @@ export function createControlPlane(options: Options, security: { trustedProxies?
     context.principal_id, sessionHash);
     if (!result) return fail(404, 'not_found');
     // List visibility, board publication/configuration, account switching, skill library metadata and notes never change the desired state of a project computer.
-    const consoleOnly = /^\/api\/installations\/[1-9]\d*(?:\/(?:restore|board))?$/.test(path) || /^\/api\/repositories\/[^/]+\/(?:account|board|overview|overview-dashboards|pr-metrics|approval-policy|approval-tightening|review-pruning|ssh-targets|secrets|notes|knowledge-files|knowledge-directories|memory-consolidation|review-learnings|releases|skills|node|responsibilities|roles\/(?:resolve|probe-model))(?:\/.*)?$/.test(path);
+    const consoleOnly = /^\/api\/installations\/[1-9]\d*(?:\/(?:restore|board))?$/.test(path) || /^\/api\/repositories\/[^/]+\/(?:account|board|overview|overview-dashboards|pr-metrics|approval-policy|approval-tightening|review-pruning|rsi-console|ssh-targets|secrets|notes|knowledge-files|knowledge-directories|memory-consolidation|review-learnings|releases|skills|node|responsibilities|roles\/(?:resolve|probe-model))(?:\/.*)?$/.test(path);
     if (mutation && !consoleOnly && (path.startsWith('/api/repositories') || path.startsWith('/api/installations') || path === '/api/settings')) void options.projects?.reconcile().catch(() => {});
     const activatedRepo = method === 'POST' ? /^\/api\/installations\/([1-9]\d*)\/activate$/.exec(path)?.[1] : undefined;
     if (activatedRepo) githubLogin.identity?.scheduleRepositoryMemberSync(activatedRepo);

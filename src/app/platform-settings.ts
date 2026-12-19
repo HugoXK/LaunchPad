@@ -39,7 +39,7 @@ export const platformSettingKeys = ['tasks.concurrency', 'project_tools.quota_gb
  * Keys with an id after the prefix: the last probe of each model, the revision of each project's board scripts and board
  * data, and the settings page of each GitHub App account.
  */
-export const platformSettingPrefixes = ['model_probe:', 'board_scripts_rev:', 'board_data_rev:', 'github_app.settings:'] as const;
+export const platformSettingPrefixes = ['model_probe:', 'board_scripts_rev:', 'board_data_rev:', 'github_app.settings:', 'rsi_console.opt_in:'] as const;
 export type PlatformSettingKey = typeof platformSettingKeys[number] | `${typeof platformSettingPrefixes[number]}${string}`;
 export const isPlatformSettingKey = (key: string): key is PlatformSettingKey =>
   (platformSettingKeys as readonly string[]).includes(key) || platformSettingPrefixes.some(prefix => key.startsWith(prefix) && key.length > prefix.length);

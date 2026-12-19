@@ -48,7 +48,8 @@ function promotionRoutes(skillId, candidateId) {
   return [
     ['POST', actionPath(skillId, candidateId, 'promote'), { eval_id: 'eval-1' }],
     ['POST', actionPath(skillId, candidateId, 'reject'), { reason: 'not good enough' }],
-    ['POST', actionPath(skillId, candidateId, 'rollback'), {}],
+    ['POST', actionPath(skillId, candidateId, 'rollback'), { reason: 'rolled back' }],
+    ['GET', actionPath(skillId, candidateId, 'promotion-gate') + '?eval_id=eval-1', {}],
   ];
 }
 
@@ -394,9 +395,16 @@ test('rollback rewinds the pointer, keeps every trace and refuses anything that 
   await fx.callPromotionApi('POST', actionPath(fx.skillId, candidate.id, 'promote'), { eval_id: pairing.id });
   assert.equal((await getSkill(fx.store, '101', fx.skillId, { include_content: false })).skill.latest_version, 2);
 
-  const rolledBack = await fx.callPromotionApi('POST', actionPath(fx.skillId, candidate.id, 'rollback'), {});
+  const rolledBack = await fx.callPromotionApi('POST', actionPath(fx.skillId, candidate.id, 'rollback'), { reason: 'known regression after rollout' });
   assert.equal(rolledBack.rollback.version, 1);
   assert.equal(rolledBack.rollback.previous_version, 2);
+  assert.equal(rolledBack.rollback.from_version, 2);
+  assert.equal(rolledBack.rollback.to_version, 1);
+  assert.equal(rolledBack.rollback.reason, 'known regression after rollout');
+  assert.equal(rolledBack.rollback.eval_id, pairing.id);
+  assert.equal(rolledBack.rollback.decision.verdict, 'promote');
+  assert.equal(rolledBack.rollback.actor, 'admin-1');
+  assert.match(rolledBack.rollback.rolled_back_at, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(rolledBack.candidate.status, 'promoted', 'the candidate keeps its promoted status');
   assert.equal((await getSkill(fx.store, '101', fx.skillId, { include_content: false })).skill.latest_version, 1);
   assert.equal((await oldSql(fx.store.pg).get('SELECT count(*) n FROM skill_versions WHERE skill_id=?', fx.skillId)).n, 2, 'no version row is deleted');
@@ -404,7 +412,14 @@ test('rollback rewinds the pointer, keeps every trace and refuses anything that 
   assert.ok(retained[0].content.includes('Proposed v2.'), 'the promoted version stays in the history intact');
   const events = (await fx.callCandidateApi('GET', `${pairingPath(fx.skillId, candidate.id)}/events`)).events;
   const trail = events.find(event => event.event === 'rolled_back');
-  assert.deepEqual(trail.detail, { from_version: 2, to_version: 1 });
+  assert.equal(trail.detail.from_version, 2);
+  assert.equal(trail.detail.to_version, 1);
+  assert.equal(trail.detail.reason, 'known regression after rollout');
+  assert.equal(trail.detail.eval_id, pairing.id);
+  assert.equal(trail.detail.decision.verdict, 'promote');
+  assert.equal(trail.detail.actor, 'admin-1');
+  assert.deepEqual(trail.detail.target, { skill_id: fx.skillId, candidate_id: candidate.id, base_version: 1 });
+  assert.match(trail.detail.rolled_back_at, /^\d{4}-\d{2}-\d{2}T/);
   await fx.store.auditWritten();
   assert.deepEqual(
     await (await oldSql(fx.store.pg).all("SELECT action FROM audit WHERE action LIKE 'skill_candidate%' ORDER BY seq")).map(row => row.action),
@@ -412,7 +427,7 @@ test('rollback rewinds the pointer, keeps every trace and refuses anything that 
   );
 
   // A second rollback has nothing left to undo.
-  const twice = await promotionError(fx, 'POST', actionPath(fx.skillId, candidate.id, 'rollback'), {});
+  const twice = await promotionError(fx, 'POST', actionPath(fx.skillId, candidate.id, 'rollback'), { reason: 'again' });
   assert.equal(twice.code, 'skill_rollback_conflict');
 
   // Version numbers are never reused: the next console write allocates above the retained history.
@@ -421,8 +436,50 @@ test('rollback rewinds the pointer, keeps every trace and refuses anything that 
   assert.equal((await getSkill(fx.store, '101', fx.skillId, { include_content: false })).skill.latest_version, 3);
 
   // With the pointer moved forward the rollback refuses: it never rewinds over later work.
-  const moved = await promotionError(fx, 'POST', actionPath(fx.skillId, candidate.id, 'rollback'), {});
+  const moved = await promotionError(fx, 'POST', actionPath(fx.skillId, candidate.id, 'rollback'), { reason: 'too late' });
   assert.equal(moved.code, 'skill_rollback_conflict');
+});
+
+test('rollback input discipline: reason is mandatory, short and the only accepted field', async t => {
+  const fx = await promotionFixture(t);
+  const set = await seedPromotionBank(fx);
+  routePromotion(fx);
+  const { candidate, pairing } = await evaluatedCandidate(fx, { set });
+  await fx.callPromotionApi('POST', actionPath(fx.skillId, candidate.id, 'promote'), { eval_id: pairing.id });
+  for (const input of [{}, { reason: '' }, { reason: '   ' }, { reason: 'x'.repeat(201) }, { reason: 'bad\0reason' }]) {
+    const error = await promotionError(fx, 'POST', actionPath(fx.skillId, candidate.id, 'rollback'), input);
+    assert.equal(error.status, 400, JSON.stringify(input));
+    assert.equal(error.code, 'invalid_skill_rollback_reason');
+  }
+  const unknown = await promotionError(fx, 'POST', actionPath(fx.skillId, candidate.id, 'rollback'), { reason: 'rollback', force: true });
+  assert.equal(unknown.code, 'unknown_field');
+  assert.equal((await getSkill(fx.store, '101', fx.skillId, { include_content: false })).skill.latest_version, 2, 'refused rollbacks never move the library');
+});
+
+test('promotion-gate preview is read-only and returns the recomputed hardcoded verdict', async t => {
+  const fx = await promotionFixture(t);
+  const set = await seedPromotionBank(fx);
+  routePromotion(fx);
+  const { candidate, pairing } = await evaluatedCandidate(fx, { set });
+  await fx.store.auditWritten();
+  const auditBefore = (await oldSql(fx.store.pg).get('SELECT count(*) n FROM audit')).n;
+  const preview = await fx.callPromotionApi('GET', `${actionPath(fx.skillId, candidate.id, 'promotion-gate')}?eval_id=${pairing.id}`);
+  assert.equal(preview.candidate_status, 'evaluating');
+  assert.equal(preview.eval_id, pairing.id);
+  assert.equal(preview.gate.verdict, 'promote');
+  assert.ok(preview.evidence.candidate.valid > preview.evidence.baseline.valid);
+  // Read-only: the candidate stays evaluating, the library does not move and no audit row appears.
+  assert.equal((await oldSql(fx.store.pg).get('SELECT status FROM skill_candidates WHERE id=?', candidate.id)).status, 'evaluating');
+  assert.equal((await getSkill(fx.store, '101', fx.skillId, { include_content: false })).skill.latest_version, 1);
+  await fx.store.auditWritten();
+  assert.equal((await oldSql(fx.store.pg).get('SELECT count(*) n FROM audit')).n, auditBefore);
+  // Query and method discipline.
+  const missing = await promotionError(fx, 'GET', actionPath(fx.skillId, candidate.id, 'promotion-gate'));
+  assert.equal(missing.code, 'invalid_skill_candidate_eval_id');
+  const unknown = await promotionError(fx, 'GET', `${actionPath(fx.skillId, candidate.id, 'promotion-gate')}?eval_id=eval-nope`);
+  assert.equal(unknown.code, 'eval_pairing_not_found');
+  const post = await promotionError(fx, 'POST', `${actionPath(fx.skillId, candidate.id, 'promotion-gate')}?eval_id=${pairing.id}`, {});
+  assert.equal(post.code, 'method_not_allowed');
 });
 
 test('route and input discipline: wrong verbs, unknown pairings and cross-scope reads fail loudly', async t => {

@@ -445,9 +445,16 @@ test('rollback is a strict undo: the pointer returns, history stays and version 
   await seedGatePassingEvidence(store, candidate.id, skillId);
   await promoteSkillCandidate(store, '101', skillId, candidate.id, { eval_id: 'eval-1' }, 'admin');
 
-  const rolledBack = await rollbackPromotedSkillCandidate(store, '101', skillId, candidate.id, 'admin');
+  const rolledBack = await rollbackPromotedSkillCandidate(store, '101', skillId, candidate.id, { reason: 'regression after rollout' }, 'admin');
   assert.equal(rolledBack.rollback.version, 1);
   assert.equal(rolledBack.rollback.previous_version, 2);
+  assert.equal(rolledBack.rollback.from_version, 2);
+  assert.equal(rolledBack.rollback.to_version, 1);
+  assert.equal(rolledBack.rollback.reason, 'regression after rollout');
+  assert.equal(rolledBack.rollback.eval_id, 'eval-1');
+  assert.equal(rolledBack.rollback.decision.verdict, 'promote');
+  assert.equal(rolledBack.rollback.actor, 'admin');
+  assert.match(rolledBack.rollback.rolled_back_at, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(rolledBack.candidate.status, 'promoted', 'the candidate keeps its promoted status');
   assert.equal((await getSkill(store, '101', skillId, { include_content: false })).skill.latest_version, 1);
   assert.equal((await oldSql(store.pg).get('SELECT count(*) n FROM skill_versions WHERE skill_id=?', skillId)).n, 2, 'no version row is deleted');
@@ -456,13 +463,21 @@ test('rollback is a strict undo: the pointer returns, history stays and version 
   const trail = await oldSql(store.pg).get("SELECT from_status, to_status, detail FROM skill_candidate_events WHERE candidate_id=? AND event='rolled_back'", candidate.id);
   assert.equal(trail.from_status, null);
   assert.equal(trail.to_status, 'promoted');
-  assert.deepEqual(JSON.parse(trail.detail), { from_version: 2, to_version: 1 });
+  const detail = JSON.parse(trail.detail);
+  assert.equal(detail.from_version, 2);
+  assert.equal(detail.to_version, 1);
+  assert.equal(detail.reason, 'regression after rollout');
+  assert.equal(detail.eval_id, 'eval-1');
+  assert.equal(detail.decision.verdict, 'promote');
+  assert.equal(detail.actor, 'admin');
+  assert.deepEqual(detail.target, { skill_id: skillId, candidate_id: candidate.id, base_version: 1 });
+  assert.match(detail.rolled_back_at, /^\d{4}-\d{2}-\d{2}T/);
   await store.auditWritten();
   assert.equal((await oldSql(store.pg).get("SELECT count(*) n FROM audit WHERE action='skill_candidate.rolled_back'")).n, 1);
 
   // A second rollback has nothing left to undo.
   await assert.rejects(
-    () => rollbackPromotedSkillCandidate(store, '101', skillId, candidate.id, 'admin'),
+    () => rollbackPromotedSkillCandidate(store, '101', skillId, candidate.id, { reason: 'again' }, 'admin'),
     error => error instanceof HttpError && error.code === 'skill_rollback_conflict',
   );
 
@@ -474,9 +489,24 @@ test('rollback is a strict undo: the pointer returns, history stays and version 
 
   // With the pointer moved forward the rollback refuses: it never rewinds over later work.
   await assert.rejects(
-    () => rollbackPromotedSkillCandidate(store, '101', skillId, candidate.id, 'admin'),
+    () => rollbackPromotedSkillCandidate(store, '101', skillId, candidate.id, { reason: 'too late' }, 'admin'),
     error => error instanceof HttpError && error.code === 'skill_rollback_conflict',
   );
+});
+
+test('rollback requires a short non-empty reason before touching the skill pointer', async t => {
+  const { store, skillId, candidate } = await evaluatingCandidate(t);
+  await seedGatePassingEvidence(store, candidate.id, skillId);
+  await promoteSkillCandidate(store, '101', skillId, candidate.id, { eval_id: 'eval-1' }, 'admin');
+  for (const input of [{}, { reason: '' }, { reason: '   ' }, { reason: 'x'.repeat(201) }, { reason: 'bad\0reason' }]) {
+    await assert.rejects(
+      () => rollbackPromotedSkillCandidate(store, '101', skillId, candidate.id, input, 'admin'),
+      error => error instanceof HttpError && error.status === 400 && error.code === 'invalid_skill_rollback_reason',
+    );
+  }
+  assert.equal((await getSkill(store, '101', skillId, { include_content: false })).skill.latest_version, 2, 'no refusal moves the pointer');
+  await store.auditWritten();
+  assert.equal((await oldSql(store.pg).get("SELECT count(*) n FROM audit WHERE action='skill_candidate.rolled_back'")).n, 0);
 });
 
 test('a candidate promoted after a rollback can itself be rolled back through its own trail', async t => {
@@ -485,7 +515,7 @@ test('a candidate promoted after a rollback can itself be rolled back through it
   await beginSkillCandidateEvaluation(store, '101', skillId, first.id, { eval_id: 'eval-first' }, 'admin');
   await seedGatePassingEvidence(store, first.id, skillId, { evalId: 'eval-first' });
   await promoteSkillCandidate(store, '101', skillId, first.id, { eval_id: 'eval-first' }, 'admin');
-  await rollbackPromotedSkillCandidate(store, '101', skillId, first.id, 'admin');
+  await rollbackPromotedSkillCandidate(store, '101', skillId, first.id, { reason: 'first rollback' }, 'admin');
 
   const second = await createSkillCandidate(store, '101', skillId, { files: proposalFiles('Proposed v3.') }, 'admin');
   await beginSkillCandidateEvaluation(store, '101', skillId, second.id, { eval_id: 'eval-second' }, 'admin');
@@ -494,8 +524,13 @@ test('a candidate promoted after a rollback can itself be rolled back through it
   assert.equal(promoted.promotion.version, 3, 'the allocation continues above the retained history');
   assert.equal((await getSkill(store, '101', skillId, { include_content: false })).skill.latest_version, 3);
 
-  const rolledBack = await rollbackPromotedSkillCandidate(store, '101', skillId, second.id, 'admin');
-  assert.deepEqual(rolledBack.rollback, { version: 1, previous_version: 3 });
+  const rolledBack = await rollbackPromotedSkillCandidate(store, '101', skillId, second.id, { reason: 'second rollback' }, 'admin');
+  assert.equal(rolledBack.rollback.version, 1);
+  assert.equal(rolledBack.rollback.previous_version, 3);
+  assert.equal(rolledBack.rollback.from_version, 3);
+  assert.equal(rolledBack.rollback.to_version, 1);
+  assert.equal(rolledBack.rollback.reason, 'second rollback');
+  assert.equal(rolledBack.rollback.eval_id, 'eval-second');
   assert.equal((await getSkill(store, '101', skillId, { include_content: false })).skill.latest_version, 1);
 });
 
@@ -505,7 +540,7 @@ test('rollback refuses a latest version that no longer carries the promoted cont
   await promoteSkillCandidate(store, '101', skillId, candidate.id, { eval_id: 'eval-1' }, 'admin');
   await oldSql(store.pg).run('UPDATE skill_versions SET content_hash=? WHERE skill_id=? AND version=2', '0'.repeat(64), skillId);
   await assert.rejects(
-    () => rollbackPromotedSkillCandidate(store, '101', skillId, candidate.id, 'admin'),
+    () => rollbackPromotedSkillCandidate(store, '101', skillId, candidate.id, { reason: 'content mismatch' }, 'admin'),
     error => error instanceof HttpError && error.code === 'skill_rollback_conflict',
   );
 });
