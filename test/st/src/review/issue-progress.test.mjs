@@ -35,13 +35,17 @@ async function fixture(t) {
     if (path === repo + '/issues/5/labels' && req.method === 'POST') { for (const name of body.labels) if (!state.labels.includes(name)) state.labels.push(name); return send(state.labels.map(name => ({ name }))); }
     const label = /^\/repos\/fixture\/project-101\/issues\/5\/labels\/(.+)$/.exec(path);
     if (label && req.method === 'DELETE') { if (!state.labels.includes(label[1])) return send({ message: 'Label does not exist' }, 404); state.labels = state.labels.filter(name => name !== label[1]); return send(state.labels.map(name => ({ name }))); }
-    if (path === repo + '/issues/5/comments') {
-      if (req.method === 'GET') return send(state.comments);
-      const value = { id: state.next++, body: body.body, user: { id: 999 } }; state.comments.push(value);
+    const issueCommentsPath = /^\/repos\/fixture\/project-101\/issues\/(\d+)\/comments$/.exec(path);
+    if (issueCommentsPath) {
+      const issueNumber = Number(issueCommentsPath[1]);
+      if (req.method === 'GET') return send(state.comments.filter(c => c.issue === issueNumber));
+      const value = { id: state.next++, body: body.body, user: { id: 999 }, issue: issueNumber, html_url: `https://github.invalid/fixture/project-101/pull/${issueNumber}#issuecomment-${state.next - 1}` };
+      state.comments.push(value);
       if (state.lose) { state.lose = false; res.destroy(); return; }
       return send(value, 201);
     }
     const comment = /^\/repos\/fixture\/project-101\/issues\/comments\/(\d+)$/.exec(path);
+    if (comment && req.method === 'GET') { const found = state.comments.find(c => String(c.id) === comment[1]); return found ? send(found) : send({ message: 'Not Found' }, 404); }
     if (comment && req.method === 'PATCH') { const found = state.comments.find(c => String(c.id) === comment[1]); if (!found) return send({ message: 'Not Found' }, 404); found.body = body.body; return send(found); }
     send({ message: 'Not Found' }, 404);
   });

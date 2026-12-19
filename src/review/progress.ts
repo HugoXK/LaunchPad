@@ -12,6 +12,9 @@ import { developedLabel, developingIssueLabel, hasLabelName, needsHumanIssueLabe
 import { developingLabel, needsHumanLabel } from '../rules/service.js';
 import { reviewLanguage, testEvidence } from '../github/text.js';
 import { readTaskDeliverySummary, renderDeliverySummaryMarkdown, type TaskDeliverySummary } from '../tasks/delivery-summary.js';
+import { PROGRESS_CARD_MIN_INTERVAL_MS, consoleTaskOrigin, markedProgressCard, progressCardBounds, renderProgressCard, renderProgressSnapshot, upsertProgressCardSection, type CardLanguage } from './pr-progress-card.js';
+import { indexedReviewSummary, saveReviewSummary } from './repo.js';
+import { readTaskProgress } from '../tasks/progress.js';
 
 /**
  * What an Issue development shows on the Issue while it runs (#1047): the project's developing label (default
@@ -228,7 +231,7 @@ function controlStop(language: Language, status: string, code: string): { reason
 }
 
 /** The status comment of a development, as it reads for the task's current state. */
-export function renderProgress(row: Row, task: Row, redactor: PublicationValues = new Redactor(), now = state(task), deliverySummary?: TaskDeliverySummary | null): string {
+export function renderProgress(row: Row, task: Row, redactor: PublicationValues = new Redactor(), now = state(task), deliverySummary?: TaskDeliverySummary | null, options: { progress?: import('../tasks/progress.js').TaskProgress | null; origin?: string | null; frozen?: { prNumber: number; url: string } | null } = {}): string {
   const language: Language = row.language === 'zh' ? 'zh' : 'en', w = words[language], m = JSON.parse(row.milestones || '{}');
   // Only the branch names are read: small values stay in the row (#1403).
   const taskInput = (() => { try { return JSON.parse(task.input || '{}'); } catch { return {}; } })();
@@ -250,6 +253,8 @@ export function renderProgress(row: Row, task: Row, redactor: PublicationValues 
   if (lines.length) parts.push(lines.join('\n\n'));
   if (m.plan) parts.push([`#### ${w.plan}`, field(w.conclusion, m.plan.conclusion), ...(m.plan.decisions?.length ? [`**${w.decisions}**\n${bullets(m.plan.decisions.map((d: any) => d.reason ? `${d.decision}${colon}${d.reason}` : d.decision))}`] : []),
     `**${w.changes}**\n${bullets(m.plan.changes)}`, ...(m.plan.acceptance?.length ? [`**${w.acceptance}**\n${bullets(m.plan.acceptance)}`] : [])].join('\n\n'));
+  if (options.frozen) parts.push(`> ${language === 'zh' ? `本卡已冻结并交接至 [PR #${options.frozen.prNumber} 进度卡]` : `This card is frozen and handed off to the [pull request #${options.frozen.prNumber} progress card]`}(${options.frozen.url})`);
+  if (options.progress) parts.push(renderProgressSnapshot({ language: language as CardLanguage, taskId: String(row.task_id), progress: options.progress, origin: options.origin, redactor }).join('\n\n'));
   if (now.pr) {
     // The agent's own account of the change, or else what it said when it published (the pull request summary and tests).
     const highlights = m.completed?.changes ?? [safe(publicText(String(now.pr.result.summary ?? ''), redactor).split(/\n\s*\n/)[0]!, 600)].filter(Boolean);
@@ -308,7 +313,7 @@ function holdsProgressClaim(sql: Queryable, claim: ProgressClaim) {
 }
 
 /** Settles the comment and labels while this worker owns the project/Issue pair. */
-export async function settleProgress(store: Store, taskId: string, github: GitHub | (() => Promise<GitHub>)): Promise<boolean> {
+export async function settleProgress(store: Store, taskId: string, github: GitHub | (() => Promise<GitHub>), options: { now?: number } = {}): Promise<boolean> {
   const sql = store.pg.sql, token = randomId(), now = progressClock(sql);
   const [target] = await sql`SELECT repository_id,number FROM issue_development_progress WHERE task_id=${taskId}`;
   if (!target) return true;
@@ -324,7 +329,7 @@ export async function settleProgress(store: Store, taskId: string, github: GitHu
     if (!rows.length) throw new Error('issue_progress_claim_lost');
   };
   try {
-    return await settle(store, taskId, github, { repository, number, token }, renew);
+    return await settle(store, taskId, github, { repository, number, token }, renew, options);
   } catch (error) {
     // The final renewal while deferring a failed write can also lose the claim.
     if (error instanceof Error && error.message === 'issue_progress_claim_lost') return false;
@@ -340,20 +345,30 @@ async function hasNewerIssueProgress(store: Store, row: Row): Promise<boolean> {
   return !!newer;
 }
 
-async function settle(store: Store, taskId: string, client: GitHub | (() => Promise<GitHub>), claim: ProgressClaim, renew: () => Promise<void>): Promise<boolean> {
-  const sql = store.pg.sql;
+async function settle(store: Store, taskId: string, client: GitHub | (() => Promise<GitHub>), claim: ProgressClaim, renew: () => Promise<void>, options: { now?: number } = {}): Promise<boolean> {
+  const sql = store.pg.sql, nowMs = options.now ?? Date.now();
   const [row] = await sql<Row[]>`SELECT * FROM issue_development_progress WHERE task_id=${taskId}`;
   const [saved] = await sql`SELECT * FROM tasks WHERE id=${taskId}`;
   if (!row || !saved) return true;
   const task = oldRow(saved);
   const owned = ['pr_opened', 'completed', 'succeeded'].includes(String(task.status)) ? await ownedOpenPrForTask(store, task) : null;
   const now = state(task, owned), number = Number(row.number);
+  const handedOff = row.handoff_pr != null, handoffPr = handedOff ? Number(row.handoff_pr) : null;
+  const handoffNeeded = !handedOff && !!now.pr;
   // The task-only trust fields appended to the same status comment (#49 S5); a read failure leaves the existing body.
-  const deliverySummary = await readTaskDeliverySummary(store, taskId, { now: Date.now() }).catch(() => null);
+  const deliverySummary = await readTaskDeliverySummary(store, taskId, { now: nowMs }).catch(() => null);
   // Once a continuous multi-round task enters Round 2+ PR revisions, never mutate or regress the
   // original Issue's labels or status comment once PR opening has been settled (or while non-PR states run).
   const inputRound = (() => { try { return Number(inputOf(store, task.input).round || 1); } catch { return 1; } })();
   if (inputRound > 1 && (row.settled_status === 'pr_opened' || !now.pr)) return true;
+  const progress = await readTaskProgress(store, taskId, { now: nowMs }).catch(() => null);
+  const origin = consoleTaskOrigin(store);
+  const milestones = (() => { try { const parsed = JSON.parse(String(row.milestones || '{}')); return parsed && typeof parsed === 'object' ? parsed : {}; } catch { return {}; } })();
+  const language: CardLanguage = row.language === 'zh' ? 'zh' : 'en';
+  const makeIssueBody = (redactor: PublicationValues, frozen?: { prNumber: number; url: string } | null) =>
+    renderProgress(row, task, redactor, now, deliverySummary, { progress, origin, frozen });
+  const makePrSection = (redactor: PublicationValues, prNumber: number) =>
+    renderProgressCard({ language, taskId, task: task as any, milestones, progress, origin, prNumber, redactor });
   const supersededByNewer = await hasNewerIssueProgress(store, row);
   const wanted = !now.pr && !now.stopped ? developingIssueLabel(String(row.label ?? '')) : null;
   // An older development settling after a newer one started on the same Issue must not remove the newer task's
@@ -379,9 +394,11 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
         AND EXISTS (SELECT 1 FROM tasks WHERE id=${taskId} AND status=${now.status})`;
   };
   try {
-    if (typeof client === 'function' && !changeDeveloping && !changeNeedsHuman && !markDeveloped && sha(renderProgress(row, task, configuredRedactor(store), now, deliverySummary)) === row.body_sha) {
-      await settled();
-      return true;
+    if (typeof client === 'function' && !changeDeveloping && !changeNeedsHuman && !markDeveloped && !handoffNeeded) {
+      const redactor = registeredRedactor(store);
+      if (handedOff) {
+        if (sha(makePrSection(redactor, handoffPr!)) === row.pr_card_sha) { await settled(); return true; }
+      } else if (sha(makeIssueBody(redactor)) === row.body_sha) { await settled(); return true; }
     }
     const github = typeof client === 'function' ? await client() : client;
     const write: GitHub['request'] = async (...args) => {
@@ -399,7 +416,7 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
       await update({ needs_human_on: wantNeedsHuman ? 1 : 0 });
       if (!wantNeedsHuman) {
         await renew();
-        const others = await sql`UPDATE issue_development_progress SET needs_human_on=0 WHERE repository_id=${String(row.repository_id)}
+        await sql`UPDATE issue_development_progress SET needs_human_on=0 WHERE repository_id=${String(row.repository_id)}
           AND number=${number} AND task_id<>${taskId} AND needs_human_on=1 AND ${holdsProgressClaim(sql, claim)} RETURNING task_id`;
       }
     }
@@ -413,14 +430,18 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
     }
     const redactor = registeredRedactor(store);
     for (const value of github.redactor?.values ?? []) redactor.add(value);
-    const body = renderProgress(row, task, redactor, now, deliverySummary), digest = sha(body);
-    if (digest !== row.body_sha) {
+    const lastWrite = Number(row.card_written_at || 0);
+    const throttled = !now.ended && !!lastWrite && nowMs - lastWrite < PROGRESS_CARD_MIN_INTERVAL_MS;
+    const deferCard = async () => {
+      await update({ pending: 1, next_at: lastWrite + PROGRESS_CARD_MIN_INTERVAL_MS });
+    };
+    const saveIssueComment = async (body: string, digest: string) => {
       const marker = `<!-- dept-bot:development-status:${taskId} -->`;
       let id: string | null = row.comment_id ? String(row.comment_id) : null;
       if (id) {
         try {
           if (!await write('PATCH', github.path('/issues/comments/' + id), { body }, true)) id = null;
-          else await update({ body_sha: digest });
+          else await update({ body_sha: digest, card_written_at: nowMs });
         } catch (error) {
           // Editing a comment created by an earlier GitHub App returns non-rate-limit 403; fall back to posting a new
           // comment and updating comment_id. A subsequent 403 on POST still surfaces as github_permission_403.
@@ -434,8 +455,67 @@ async function settle(store: Store, taskId: string, client: GitHub | (() => Prom
         if (made && String(made.body) !== body) await write('PATCH', github.path('/issues/comments/' + made.id), { body });
         await update({ posting: 1 });
         const created = made ?? await write('POST', github.path(`/issues/${number}/comments`), { body });
-        await update({ comment_id: String(created.id), posting: 0, body_sha: digest });
+        await update({ comment_id: String(created.id), posting: 0, body_sha: digest, card_written_at: nowMs });
       }
+    };
+    // Writes this task's section into the single PR summary comment anchored by review_summaries, creating that comment
+    // once when the PR has none yet. Returns the comment id and URL; never replaces other blocks or creates a second card.
+    const writePrCard = async (prNumber: number, section: string, prUrl: string): Promise<{ id: string; url: string; digest: string }> => {
+      const digest = sha(section), indexedAnchor = await indexedReviewSummary(store, row.repository_id as string, prNumber);
+      let anchor = indexedAnchor, currentBody: string | null = null, url: string | null = null;
+      if (anchor) {
+        const current = await write('GET', github.path('/issues/comments/' + anchor), undefined, true);
+        if (current && typeof current.body === 'string') { currentBody = current.body; url = typeof current.html_url === 'string' ? current.html_url : null; }
+        else anchor = null;
+      }
+      const body = upsertProgressCardSection(currentBody ?? '', taskId, section);
+      let id = anchor;
+      if (anchor) {
+        if (body !== currentBody) {
+          const updated = await write('PATCH', github.path('/issues/comments/' + anchor), { body });
+          if (updated && typeof updated.html_url === 'string') url = updated.html_url;
+        }
+      } else {
+        const startMarker = progressCardBounds(taskId).start;
+        const made = (await github.pages(github.path(`/issues/${prNumber}/comments`))).find(c => String(c.user?.id) === github.actorId && String(c.body ?? '').includes(startMarker));
+        let created = made;
+        if (made) {
+          if (String(made.body) !== body) { const updated = await write('PATCH', github.path('/issues/comments/' + made.id), { body }); created = updated ?? made; }
+        } else created = await write('POST', github.path(`/issues/${prNumber}/comments`), { body });
+        id = String(created.id);
+        if (typeof created.html_url === 'string') url = created.html_url;
+        await saveReviewSummary(store, String(row.repository_id), prNumber, id, indexedAnchor, new Date(nowMs).toISOString());
+      }
+      const finalId = String(id);
+      if (!url) url = `${prUrl}#issuecomment-${finalId}`;
+      await update({ pr_card_sha: digest, card_written_at: nowMs });
+      return { id: finalId, url, digest };
+    };
+    if (handoffNeeded && now.pr) {
+      // Hand off once: write the live PR summary card first, then freeze the Issue card with a link to it.
+      const section = makePrSection(redactor, now.pr.number);
+      const card = await writePrCard(now.pr.number, section, now.pr.url);
+      const frozenBody = makeIssueBody(redactor, { prNumber: now.pr.number, url: card.url }), frozenDigest = sha(frozenBody);
+      if (frozenDigest !== row.body_sha || !row.comment_id) await saveIssueComment(frozenBody, frozenDigest);
+      await update({ handoff_pr: now.pr.number, handoff_at: new Date(nowMs).toISOString(), pr_card_sha: card.digest, card_written_at: nowMs });
+      if (labelError) throw labelError;
+      await settled();
+      return true;
+    }
+    if (handedOff && handoffPr) {
+      const section = makePrSection(redactor, handoffPr), digest = sha(section);
+      if (digest !== row.pr_card_sha) {
+        if (throttled) { await deferCard(); return true; }
+        await writePrCard(handoffPr, section, now.pr?.url ?? '');
+      }
+      if (labelError) throw labelError;
+      await settled();
+      return true;
+    }
+    const body = makeIssueBody(redactor), digest = sha(body);
+    if (digest !== row.body_sha) {
+      if (throttled) { await deferCard(); return true; }
+      await saveIssueComment(body, digest);
     }
     if (labelError) throw labelError;
     await settled();

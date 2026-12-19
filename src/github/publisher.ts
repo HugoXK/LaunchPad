@@ -11,6 +11,7 @@ import { assertTaskExternalEffect } from '../tasks/management.js';
 import { objectReviewPublishHistory, recordReviewPublishState, reviewPacingConfig } from '../review/pacing.js';
 import { tracePublication } from '../tasks/trace.js';
 import type { DeliverySummary } from '../tasks/delivery-summary.js';
+import { readPrProgressCards } from '../review/pr-progress-card.js';
 
 /**
  * A bot pull request now at `sha`. Only a confirmed head and its refreshed description count, once across retries. `revisions`
@@ -207,11 +208,13 @@ export class Publisher {
     // Issue or PR edit it. Skip a no-op PATCH when nothing semantically changed (same commit, same summary/findings, no
     // new inline comments, no newly resolved threads, and no explicit person trigger to acknowledge).
     const count=await this.earlierReviews(objectNumber),conclusion=!pr&&typeof result.conclusion==='string'?result.conclusion:null;
-    const semanticSha=sha(JSON.stringify({language,kind:pr?'pr':'issue',conclusion,recommendation,humanDecision,overview:text.overview,discussion:text.discussion,coverage,human,resolved,pending,skipped,walkthrough,compliance,deliverySummary,sha:result.reviewed_sha}));
+    const progressCards=pr?await readPrProgressCards(this.store,String(this.task.repository_id),objectNumber).catch(()=>[]):[];
+    const semanticSha=sha(JSON.stringify({language,kind:pr?'pr':'issue',conclusion,recommendation,humanDecision,overview:text.overview,discussion:text.discussion,coverage,human,resolved,pending,skipped,walkthrough,compliance,deliverySummary,progressCards,sha:result.reviewed_sha}));
     const skipUnchanged=!inline.length&&!resolved.length&&!options.trigger?.actor;
     const body=summaryComment({language,kind:pr?'pr':'issue',conclusion,
       overview:text.overview,discussion:text.discussion,coverage,human,resolved,pending,skipped,humanDecision,recommendation,
       ...(walkthrough?{walkthrough}:{}), ...(compliance.length?{compliance}:{}), ...(deliverySummary?{deliverySummary}:{}),
+      ...(progressCards.length?{progressCards}:{}),
       review:{count:count+1,at:new Date().toISOString().replace('T',' ').slice(0,16)+' UTC',sha:result.reviewed_sha,actor:options.trigger?.actor,url:options.trigger?.url,what:options.trigger?.what}});
     outputs.push({...await this.summary(body,objectNumber,{semanticSha,skipUnchanged}),...(resolved.length?{resolved_threads:resolved.map(r=>r.id),resolved_comments:resolved.map(r=>Number(r.id))}:{})});
     await this.validate();return outputs;

@@ -179,11 +179,12 @@ export function summaryComment(o: {
   conclusion?: string | null, recommendation?: string | null, overview: string, discussion: string[], coverage: string, human: HumanItem[],
   resolved: Place[], open?: Place[], pending?: PendingItem[], skipped?: SkippedItem[], humanDecision?: SummaryHumanDecision | null,
   walkthrough?: ReviewWalkthrough | null, compliance?: IssueCompliance[] | null,
-  deliverySummary?: DeliverySummary | null,
+  deliverySummary?: DeliverySummary | null, progressCards?: string[],
 }): string {
   const w = words[o.language], parts: string[] = [];
   const issue = o.kind === 'issue' || (o.kind === undefined && (o.conclusion !== undefined || o.humanDecision !== undefined));
   const decision = o.humanDecision ?? null;
+  if (o.progressCards?.length) parts.push(...o.progressCards);
   if (o.review && o.review.count > 1) parts.push(`*${w.review(o.review.count, o.review.at, o.review.sha.slice(0, 7))}${o.review.actor ? w.reply(o.review.actor, o.review.url || '', o.review.what || 'comment') : ''}*`);
   const conclusionLine = o.conclusion && Object.hasOwn(w.conclusions, o.conclusion) ? w.conclusions[o.conclusion] : '';
   if (conclusionLine) parts.push(conclusionLine);
