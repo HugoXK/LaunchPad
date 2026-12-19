@@ -34,7 +34,7 @@ import { controllerWorkspaceInstructions,workspaceContext,workspaceTool,workspac
 import { humanDecisionSchema, validateHumanDecision } from '../board/decision.js';
 import { taskPermissions } from '../tasks/configuration.js';
 import { readPolicy } from '../projects/repo/configuration.js';
-import { PLAN_FIRST_CONFIRM_CODE, PLAN_FIRST_TIMEOUT_MS, assessPlanFirstPlan, planFirstModeFromPolicy, planFirstPrompt, planFirstTool, readPlanFirstState, validatePlanFirstPlan, type PlanFirstPlan, type PlanFirstPlanRecord, type PlanFirstState } from '../tasks/plan-first.js';
+import { PLAN_FIRST_CONFIRM_CODE, PLAN_FIRST_TIMEOUT_MS, assessPlanFirstPlan, planFirstGateRequired, planFirstModeFromPolicy, planFirstPrompt, planFirstTool, readPlanFirstState, validatePlanFirstPlan, type PlanFirstPlan, type PlanFirstPlanRecord, type PlanFirstState } from '../tasks/plan-first.js';
 const tool=(name:string,description:string,properties:any,required:string[]=[])=>({type:'function',function:{name,description,parameters:{type:'object',properties,required,additionalProperties:false}}});
 const readRecord=tool('read_task_record','Read a durable record from THIS task by offered reference; use offset to page its JSON.',{ref:{type:'string'},offset:{type:'integer'}},['ref']);
 const reviewPayloadKeys=new Set(['target','pull_number','issue_number','body','summary','comments','findings','resolved_comments','labels','media','recommendation','conclusion','human_decision','overlapping_work','skipped_files','key']);
@@ -84,7 +84,7 @@ export async function runTeam<T>(spec:AgentSpec<T>,environment:TeamEnvironment):
  const planPolicy=await readPolicy(s,String(task.repository_id));
  const planMode=planFirstModeFromPolicy(planPolicy);
  let planState:PlanFirstState=await readPlanFirstState(s,taskId,planPolicy);
- let planGate=planCapable&&planMode==='confirm'&&!planState.accepted;
+ let planGate=planFirstGateRequired(planCapable,planMode,planState);
  const planToolSpec=planCapable?planFirstTool():null;
  const planBlocked=(name:string,args:any):string|null=>{
   if(!planGate)return null;

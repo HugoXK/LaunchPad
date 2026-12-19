@@ -158,8 +158,14 @@ export function planFirstModeFromPolicy(policy: Row | undefined): PlanFirstMode 
   return planFirstModeFromGates(policy?.delivery_gates);
 }
 
+/** Code-changing tools stay behind the checkpoint in confirm mode until a human confirm (or an auto-accepted plan). */
+export function planFirstGateRequired(capable: boolean, mode: PlanFirstMode, state: PlanFirstState): boolean {
+  return capable && mode === 'confirm' && !state.accepted;
+}
+
 export function isSecuritySensitivePath(path: string): boolean {
-  return SENSITIVE_EXACT.has(path) || SENSITIVE_PREFIXES.some(prefix => hasPrefix(path, prefix))
+  return SENSITIVE_EXACT.has(path)
+    || SENSITIVE_PREFIXES.some(prefix => hasPrefix(path, prefix) || path.startsWith(prefix + '.'))
     || /(?:^|\/)(?:secrets?|credentials?)(?:\.[^/]+)?$/i.test(path)
     || /(?:^|\/)\.env(?:\.[^/]+)?$/i.test(path);
 }
