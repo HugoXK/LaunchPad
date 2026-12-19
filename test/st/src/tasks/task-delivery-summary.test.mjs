@@ -5,6 +5,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { harness, setup, account, repository } from '../../../fixtures/helpers.mjs';
 import { queries } from '../../../../dist/app/queries.js';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { publishReviewDelivery } from '../../../../dist/tasks/github-write.js';
+import { Redactor } from '../../../../dist/agent/common.js';
+import { setGrant } from '../../../../dist/tasks/grants.js';
+import { seed } from '../../../fixtures/store.mjs';
+import { copyGet } from '../../../fixtures/identity-copies.mjs';
 
 test('delivery-summary endpoint derives trust fields from existing records and enforces visibility', async t => {
   const h = await harness(t), { admin } = await setup(h), a = await account(admin);
@@ -90,4 +97,89 @@ test('non-PR results expose the same structure without review fields', async t =
   assert.deepEqual(s.delivery_summary.risks_and_assumptions, ['样本有限']);
   assert.deepEqual(s.delivery_summary.milestones, []);
   assert.deepEqual(s.delivery_summary.verification, { total: 0, passed: 0, failed: 0, running: 0, commands: [], reported_tests: [] });
+});
+
+
+test('review publication appends delivery_summary to the existing summary comment and keeps semantic idempotency', async t => {
+  const head = 'b'.repeat(40);
+  const state = { comments: [], labels: [], posts: 0, patches: 0, nextId: 100 };
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : {};
+    const path = new URL(req.url, 'http://fixture').pathname;
+    const send = (value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+    if (path === '/user') return send({ id: 999, login: 'dept-bot' });
+    if (path === '/repositories/101') return send({ id: 101, owner: { id: 10 }, full_name: 'fixture/project-101', default_branch: 'main' });
+    if (path === '/repos/fixture/project-101/pulls/7') return send({ number: 7, state: 'open', draft: false, title: 'Parser fix', body: 'Fixes #49', head: { sha: head, ref: 'feat/parser' }, base: { ref: 'main' }, labels: state.labels.map(name => ({ name })) });
+    if (path === '/repos/fixture/project-101/pulls/7/files') return send([{ filename: 'src/a.ts', additions: 2, deletions: 0, status: 'modified' }]);
+    if (path === '/repos/fixture/project-101/issues/7/comments' && req.method === 'POST') {
+      state.posts += 1;
+      const comment = { id: state.nextId++, body: body.body, user: { id: 999 }, html_url: `https://github.invalid/pull/7#issuecomment-${state.nextId}` };
+      state.comments.push(comment); return send(comment, 201);
+    }
+    if (path === '/repos/fixture/project-101/issues/7/comments' && req.method === 'GET') return send(state.comments);
+    const patch = /^\/repos\/fixture\/project-101\/issues\/comments\/(\d+)$/.exec(path);
+    if (patch && req.method === 'PATCH') {
+      state.patches += 1;
+      const found = state.comments.find(item => String(item.id) === patch[1]);
+      if (!found) return send({ message: 'Not Found' }, 404);
+      found.body = body.body; return send(found, 200);
+    }
+    if (path === '/repos/fixture/project-101/issues/7/labels' && req.method === 'POST') {
+      for (const name of body.labels || []) if (!state.labels.includes(name)) state.labels.push(name);
+      return send(state.labels.map(name => ({ name })), 200);
+    }
+    return send({ message: 'Not Found' }, 404);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = 'http://127.0.0.1:' + server.address().port;
+
+  const h = await harness(t), { admin } = await setup(h), a = await account(admin);
+  await repository(admin, a.id, '101');
+  await seed(h.store,
+    "INSERT INTO tasks(id,repository_id,kind,status,summary,object_number,head_sha,input,created_at,updated_at) VALUES('rev-s5','101','task.request','running','Review PR #7',7,?,?,'2026-12-19T06:30:00Z','2026-12-19T06:31:00Z')",
+    head, JSON.stringify({ generic: true, intent: 'review', target: { type: 'pr', number: 7, ref: head }, round: 1, linked_issues: [{ number: 49 }] }));
+  await seed(h.store, "INSERT INTO task_records(task_id,contract) VALUES('rev-s5',?)", JSON.stringify({ goal: '检视 PR #7 的摘要改动', criteria: ['确认只读'], constraints: ['不新增迁移'] }));
+  await h.store.pg.sql`INSERT INTO issue_development_progress(task_id,repository_id,number,language,milestones,pending,final,created_at,updated_at)
+    VALUES('rev-s5','101',7,'zh',${JSON.stringify({ plan: { at: '2026-12-19T06:32:00Z', conclusion: '先读改动', changes: ['src/a.ts'] } })}::text,0,1,'2026-12-19T06:30:00Z','2026-12-19T06:32:00Z')`;
+  await seed(h.store, "INSERT INTO task_history(task_id,type,data,created_at,actor) VALUES('rev-s5','supplemental_instruction',?,'2026-12-19T06:33:00Z','user:u-1')",
+    JSON.stringify({ instruction: '关注只读边界', actor: 'u-1' }));
+  await h.store.pg.sql`INSERT INTO task_logs(id,task_id,repository_id,content,created_at)
+    VALUES('log-s5-cmd','rev-s5','101',${JSON.stringify({ type: 'command', command: 'npm test', exit_code: 0 })}::text,'2026-12-19T06:34:00Z')`;
+  const task1 = copyGet(h.store, "SELECT * FROM tasks WHERE id='rev-s5'");
+  await setGrant(h.store, task1, ['review'], 'role:manager', null);
+  const normalized = {
+    target: { type: 'pr', number: 7 },
+    summary: '检视完成，无阻塞问题。',
+    findings: [], resolved_comments: [], labels: [], requires_code_change: false, clarification_required: false,
+    walkthrough: { layers: [{ title: '摘要模块', summary: '新增只读聚合', files: ['src/a.ts'] }], impact: '只读不写' },
+    compliance: [{ issue_number: 49, requirements: [{ requirement: '控制台摘要', status: 'covered', evidence: 'server-test' }] }],
+  };
+  const res1 = await publishReviewDelivery(h.store, task1, normalized, new Redactor(), async () => {}, () => {}, url);
+  assert.equal(res1.ok, true);
+  const first = state.comments[0].body;
+  assert.match(first, /\*\*改动导读\*\*/);
+  assert.match(first, /\*\*Issue #49 需求对照\*\*/);
+  assert.match(first, /\*\*交付摘要\*\*/);
+  assert.match(first, /\*\*改动意图\*\*：检视 PR #7 的摘要改动/);
+  assert.match(first, /\*\*过程里程碑\*\*：/);
+  assert.match(first, /人工指导/);
+  assert.match(first, /\*\*验证证据\*\*：通过 1/);
+  assert.match(first, /\*\*已知风险与假设\*\*：不新增迁移/);
+
+  // A delivery-summary change (new unknown) edits the same summary comment; identical content round 3 skips the PATCH.
+  await seed(h.store, "UPDATE tasks SET input=json_set(input,'$.round',2), result=? WHERE id='rev-s5'", JSON.stringify({ unknowns: ['需要人工确认'] }));
+  const task2 = copyGet(h.store, "SELECT * FROM tasks WHERE id='rev-s5'");
+  const res2 = await publishReviewDelivery(h.store, task2, normalized, new Redactor(), async () => {}, () => {}, url);
+  assert.equal(res2.ok, true);
+  assert.equal(state.posts, 1);
+  assert.equal(state.patches, 1);
+  assert.match(state.comments[0].body, /\*\*已知风险与假设\*\*：需要人工确认；不新增迁移/);
+  await seed(h.store, "UPDATE tasks SET input=json_set(input,'$.round',3) WHERE id='rev-s5'");
+  const task3 = copyGet(h.store, "SELECT * FROM tasks WHERE id='rev-s5'");
+  const res3 = await publishReviewDelivery(h.store, task3, normalized, new Redactor(), async () => {}, () => {}, url);
+  assert.equal(res3.ok, true);
+  assert.equal(state.posts, 1);
+  assert.equal(state.patches, 1);
 });
