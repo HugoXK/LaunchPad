@@ -2,7 +2,7 @@
 const taskKinds = { reviews: 'review', developments: 'development' }, listTabs = ['projects','external'];
 // Console pages are drawn by static/shell.js (renderConsolePage). They are not tabs of the generic list, and no list
 // read may ever build /api/<tab> from them: #/inbox would become GET /api/inbox, an endpoint that does not exist (#365).
-const consoleTabs = ['inbox', 'new-task', 'conversations', 'task', 'not-found'];
+const consoleTabs = ['workbench', 'inbox', 'new-task', 'conversations', 'task', 'not-found'];
 // #1369: the retired 更多功能 page, with whatever a saved link appended to it; it opens the console home instead.
 const retiredMoreAddress = /^#\/more(?:[/?].*)?$/;
 // #934, #1133: legacy #/onboarding/<id> links redirect to the management assistant and prefill its composer.
@@ -78,8 +78,8 @@ async function route() {
   // Replace legacy scope paths in place: Back must not revisit a redirect entry.
   const oldInbox = /^#\/inbox\/([1-9]\d*)(?:\/(\d+))?$/.exec(location.hash);
   if (oldInbox) history.replaceState(null, '', `#/projects/${oldInbox[1]}/inbox${oldInbox[2] ? '/' + oldInbox[2] : ''}`);
-  // #1369: the 更多功能 page is gone; a saved #/more opens the console home of the current scope instead.
-  if (retiredMoreAddress.test(location.hash)) history.replaceState(null, '', consolePageAddress('projects'));
+  // #1369, #50 S1: the 更多功能 page is gone; a saved #/more opens the console home.
+  if (retiredMoreAddress.test(location.hash)) history.replaceState(null, '', '#/workbench');
   const oldMenu = /^#\/projects\/([1-9]\d*)\/menu$/.exec(location.hash);
   if (oldMenu) history.replaceState(null, '', `#/projects/${oldMenu[1]}/overview`);
   // #1222: the legacy global console Kanban board / reviews / developments addresses redirect to the Projects list.

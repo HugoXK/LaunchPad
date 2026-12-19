@@ -106,16 +106,17 @@ test('旧待处理、看板和新建地址原地重定向，后退不会再进�
   } finally { await h.stop(); }
 });
 
-test('根地址恢复最后范围，明确深链覆盖记忆，个人设置保持当前范围', async ({ page }) => {
+test('根地址进入工作台，明确深链覆盖记忆，个人设置保持当前范围', async ({ page }) => {
   const { h, password } = await fixture();
   try {
     await login(page, h, password, '#/projects/101/inbox'); await ready(page, 'inbox', '101');
     await page.evaluate(() => { location.hash = '#/identity'; }); await expect(trigger(page)).toHaveAttribute('data-project-id', '101');
     await page.locator('#logout').click(); await expect(page.locator('#access')).toBeVisible();
-    await login(page, h, password, ''); await expect(page).toHaveURL(/#\/projects\/101\/overview$/);
+    await login(page, h, password, ''); await expect(page).toHaveURL(/#\/workbench$/);
+    await expect(trigger(page)).toHaveAttribute('data-project-id', '');
     await page.goto(h.admin + '/#/inbox'); await ready(page, 'inbox', '');
     await page.locator('#logout').click(); await expect(page.locator('#access')).toBeVisible();
-    await login(page, h, password, '#/'); await expect(page).toHaveURL(h.admin + '/#/projects');
+    await login(page, h, password, '#/'); await expect(page).toHaveURL(h.admin + '/#/workbench');
   } finally { await h.stop(); }
 });
 
@@ -126,14 +127,14 @@ test('失效记忆降级到全部项目，账号之间不继承范围', async ({
   try {
     await login(page, h, password, '#/projects/101/inbox'); await ready(page, 'inbox', '101');
     await page.locator('#logout').click(); await expect(page.locator('#access')).toBeVisible();
-    await login(page, h, memberPassword, '', 'member'); await expect(page).toHaveURL(h.admin + '/#/projects');
+    await login(page, h, memberPassword, '', 'member'); await expect(page).toHaveURL(h.admin + '/#/workbench');
     await page.goto(h.admin + '/#/projects/202/costs'); await ready(page, 'costs', '202');
     await page.locator('#logout').click(); await expect(page.locator('#access')).toBeVisible();
     await admin('/api/project-admin-assignments', 'PUT', { user_id: member.id, repository_ids: ['101'] });
-    await login(page, h, memberPassword, '', 'member'); await expect(page).toHaveURL(h.admin + '/#/projects');
+    await login(page, h, memberPassword, '', 'member'); await expect(page).toHaveURL(h.admin + '/#/workbench');
     expect(await page.evaluate(id => localStorage.getItem('console-last-scope:' + id), member.id)).toBe('all');
     await page.locator('#logout').click(); await expect(page.locator('#access')).toBeVisible();
-    await login(page, h, password, ''); await expect(page).toHaveURL(/#\/projects\/101\/overview$/);
+    await login(page, h, password, ''); await expect(page).toHaveURL(/#\/workbench$/);
   } finally { await h.stop(); }
 });
 
@@ -198,7 +199,7 @@ test('全部项目的新建任务使用搜索选择，项目草稿各自保留',
   } finally { await h.stop(); }
 });
 
-test('任务详情读取成功后使用所属项目并记住范围', async ({ page }) => {
+test('任务详情读取成功后使用所属项目并记住范围，根地址进入工作台', async ({ page }) => {
   const { h, password } = await fixture();
   await seed(h.store, "INSERT INTO tasks(id,repository_id,kind,status,summary,phase) VALUES('scope-detail','202','review.issue','failed','范围详情','model')");
   try {
@@ -208,7 +209,8 @@ test('任务详情读取成功后使用所属项目并记住范围', async ({ pa
     await page.evaluate(() => { location.hash = '#/identity'; });
     await expect(trigger(page)).toHaveAttribute('data-project-id', '202');
     await page.locator('#logout').click(); await expect(page.locator('#access')).toBeVisible();
-    await login(page, h, password, ''); await expect(page).toHaveURL(/#\/projects\/202\/overview$/);
+    await login(page, h, password, ''); await expect(page).toHaveURL(/#\/workbench$/);
+    await expect(trigger(page)).toHaveAttribute('data-project-id', '');
   } finally { await h.stop(); }
 });
 

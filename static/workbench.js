@@ -889,3 +889,225 @@ function createCollaborationWorkbenchController({
 
   return { loadFull, pollStatus, render };
 }
+
+// #50 S1: the daily workbench home (`#/workbench`). Three read-only sections backed by existing APIs; each section
+// loads, fails and retries on its own, so one slow or broken source never hides the other two.
+async function renderConsoleWorkbench(request) {
+  const page = $('console-page');
+  if (!page) return;
+  const head = element('div', '', 'console-page-head console-page-head-split');
+  const title = element('div', '', 'console-page-head-copy');
+  title.append(
+    element('p', '日常工作台', 'eyebrow'),
+    element('h1', '工作台'),
+    element('p', '集中查看待你决定或检视的事项、正在进行的 Bot 任务与项目交付速览；三个区块独立读取，互不影响。', 'muted'),
+  );
+  const refresh = button('刷新工作台', () => { void renderConsoleWorkbench(++renderVersion); }, 'btn-secondary');
+  refresh.dataset.testid = 'workbench-refresh';
+  head.append(title, refresh);
+
+  const root = element('div', '', 'wb-root wb-home');
+  root.dataset.testid = 'workbench-home';
+  const alive = () => request === renderVersion && tab === 'workbench' && root.isConnected;
+  const makeSection = (heading, { linkHref = '', linkText = '', testid }) => {
+    const section = element('section', '', 'wb-section wb-home-section');
+    section.dataset.testid = testid;
+    const sectionHead = element('div', '', 'wb-section-head');
+    const titleGroup = element('div', '', 'wb-section-title-group');
+    const count = element('span', '—', 'wb-section-count');
+    titleGroup.append(element('h2', heading, 'wb-section-title'), count);
+    sectionHead.append(titleGroup);
+    if (linkHref) {
+      const link = element('a', linkText, 'wb-section-link');
+      link.href = linkHref;
+      sectionHead.append(link);
+    }
+    const body = element('div', '', 'wb-home-body');
+    section.append(sectionHead, body);
+    root.append(section);
+    return { body, count };
+  };
+  const setCount = (section, text, tone = '') => {
+    section.count.textContent = text;
+    section.count.className = 'wb-section-count' + (tone ? ' is-' + tone : '');
+  };
+  const loadSection = async (body, opts) => {
+    body.replaceChildren(consoleState(opts.loadingTitle, opts.loadingText, { tone: 'loading' }));
+    try {
+      const data = await api(opts.url);
+      if (!alive()) return;
+      opts.render(data);
+    } catch (err) {
+      if (!alive()) return;
+      body.replaceChildren(consoleState(opts.errorTitle, `${readErrorText(err)}。${opts.errorNote || ''}`, {
+        tone: 'error',
+        retry: () => void loadSection(body, opts),
+      }));
+    }
+  };
+
+  const action = makeSection('待我处理', { linkHref: '#/inbox', linkText: '查看全部待处理 →', testid: 'workbench-home-action' });
+  const loadAction = () => loadSection(action.body, {
+    url: '/api/workbench?section=all&limit=50&offset=0',
+    loadingTitle: '正在读取待处理事项',
+    loadingText: '按当前授权范围汇总待决定与待检视 PR。',
+    errorTitle: '待处理事项未能读取',
+    errorNote: '尚不能判断是否有待处理事项。',
+    render(data) {
+      const decisions = Array.isArray(data.decisions) ? data.decisions : [];
+      const reviews = Array.isArray(data.human_reviews) ? data.human_reviews : [];
+      const total = (Number(data.counts?.decisions) || decisions.length) + (Number(data.counts?.human_reviews) || reviews.length);
+      setCount(action, String(total), total ? 'warning' : '');
+      const body = action.body;
+      body.replaceChildren();
+      if (!decisions.length && !reviews.length) {
+        body.append(consoleState('当前没有待我处理的事项', '未发现待拍板决定或待检视 PR；这不代表所有任务都已成功。'));
+        return;
+      }
+      const max = 3;
+      if (decisions.length) {
+        const group = element('div', '', 'wb-inbox-group');
+        group.dataset.testid = 'workbench-home-decisions';
+        group.append(element('p', `待我决定 · ${decisions.length} 项`, 'wb-subgroup-title'));
+        const list = element('div', '', 'wb-card-list');
+        for (const item of decisions.slice(0, max)) {
+          list.append(renderWorkbenchDecisionCard(item, { showProject: true, canWriteTasks: false, headingTag: 'h3' }));
+        }
+        group.append(list);
+        if (decisions.length > max) group.append(element('p', `还有 ${decisions.length - max} 项待决定，请到待处理查看全部。`, 'muted'));
+        body.append(group);
+      }
+      if (reviews.length) {
+        const group = element('div', '', 'wb-inbox-group');
+        group.dataset.testid = 'workbench-home-reviews';
+        group.append(element('p', `待我检视 PR · ${reviews.length} 项`, 'wb-subgroup-title'));
+        const list = element('div', '', 'wb-card-list');
+        for (const pr of reviews.slice(0, max)) {
+          list.append(renderWorkbenchReviewCard(pr, { showProject: true, headingTag: 'h3' }));
+        }
+        group.append(list);
+        if (reviews.length > max) group.append(element('p', `还有 ${reviews.length - max} 项待检视 PR，请到待处理查看全部。`, 'muted'));
+        body.append(group);
+      }
+    },
+  });
+
+  const running = makeSection('进行中 Bot', { testid: 'workbench-home-running' });
+  const loadRunning = () => loadSection(running.body, {
+    url: '/api/tasks?group=active&limit=6&summary=1',
+    loadingTitle: '正在读取进行中的 Bot 任务',
+    loadingText: '按当前授权范围汇总正在执行的任务。',
+    errorTitle: '进行中任务未能读取',
+    errorNote: '尚不能判断 Bot 当前是否在运行。',
+    render(data) {
+      const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+      const summary = data.summary || {};
+      const active = Number(summary.active ?? tasks.length) || 0;
+      const queued = Number(summary.queued ?? 0) || 0;
+      setCount(running, `${active} 运行中${queued ? ` · ${queued} 排队` : ''}`, active ? 'info' : '');
+      const body = running.body;
+      body.replaceChildren();
+      if (!tasks.length) {
+        body.append(consoleState('当前没有进行中的 Bot 任务', queued ? `有 ${queued} 项任务在排队等待。` : 'Bot 当前空闲，等待新的 GitHub 事件、定时任务或手动指令。'));
+        return;
+      }
+      const list = element('div', '', 'wb-card-list');
+      for (const task of tasks) {
+        const row = element('article', '', 'wb-running-row wb-home-task');
+        row.dataset.taskId = String(task.id);
+        const meta = element('div', '', 'wb-card-meta');
+        const pulse = element('span', '', 'flow-pulse-dot');
+        pulse.setAttribute('aria-hidden', 'true');
+        meta.append(pulse, state(task.status));
+        if (task.full_name) meta.append(element('span', task.full_name, 'wb-card-repo'));
+        const refText = task.object_number != null
+          ? `${String(task.kind || '').endsWith('.pr') ? 'PR' : 'Issue'} #${task.object_number}`
+          : `任务 #${typeof shortId === 'function' ? shortId(task.id) : String(task.id).slice(0, 12)}`;
+        meta.append(element('span', refText, 'wb-card-ref'));
+        if (task.priority && task.priority !== 'P2') {
+          meta.append(badge(task.priority, task.priority === 'P0' ? 'danger' : 'warning'));
+        }
+        const updated = typeof timestamp === 'function' ? timestamp(task.updated_at) : '';
+        if (updated) meta.append(element('span', `更新于 ${updated}`, 'wb-card-time'));
+        row.append(meta);
+        row.append(element('h3', task.summary || refText, 'wb-card-title'));
+        const context = [];
+        if (typeof projectTaskLabel === 'function') context.push(projectTaskLabel(task));
+        if (task.origin && typeof taskOriginCaption === 'function') context.push(taskOriginCaption(task.origin));
+        if (context.length) row.append(element('p', context.join(' · '), 'wb-card-context'));
+        const actions = element('div', '', 'wb-card-actions');
+        const view = element('a', '查看任务', 'button-link btn-secondary');
+        view.href = '#/tasks/' + encodeURIComponent(String(task.id));
+        view.dataset.taskLink = String(task.id);
+        actions.append(view);
+        row.append(actions);
+        list.append(row);
+      }
+      body.append(list);
+    },
+  });
+
+  const summary = makeSection('项目与效率速览', { linkHref: '#/projects', linkText: '查看全部项目 →', testid: 'workbench-home-projects' });
+  const loadProjects = () => loadSection(summary.body, {
+    url: '/api/pr-metrics/cross-repo-snapshot?window=7d',
+    loadingTitle: '正在读取项目与效率速览',
+    loadingText: '读取跨项目 PR 交付与健康指标。',
+    errorTitle: '项目与效率速览未能读取',
+    errorNote: '尚不能判断项目交付健康状态。',
+    render(data) {
+      const totals = data.totals || {};
+      const rows = Array.isArray(data.repositories) ? data.repositories : [];
+      const repoCount = Number(totals.repositories ?? rows.length) || 0;
+      const breached = Number(totals.breached ?? 0) || 0;
+      const attention = Number(totals.attention ?? 0) || 0;
+      const needsAttention = breached + attention;
+      setCount(summary, `${repoCount} 个项目`, '');
+      const body = summary.body;
+      body.replaceChildren();
+      if (!rows.length) {
+        body.append(consoleState('还没有可查看的项目', '当前账号下没有可读取的项目交付数据。'));
+        return;
+      }
+      const pills = element('div', '', 'wb-status-strip wb-home-pills');
+      const pill = (label, value, tone) => {
+        const box = element('div', '', `wb-strip-pill${tone ? ' ' + tone : ''}`);
+        box.append(element('span', label, 'wb-strip-label'), element('strong', value, 'wb-strip-value'));
+        return box;
+      };
+      const stale = Number(totals.high_risk_stale_total ?? 0) || 0;
+      pills.append(
+        pill('项目', String(repoCount), ''),
+        pill('需关注', String(needsAttention), breached ? 'is-danger' : attention ? 'is-warning' : ''),
+        pill('7 天合入', String(Number(totals.merged_7d ?? 0) || 0), ''),
+        pill('高风险滞留', String(stale), stale ? 'is-warning' : ''),
+      );
+      body.append(pills);
+      const list = element('div', '', 'wb-home-projects');
+      const health = { breached: ['红线', 'danger'], attention: ['需关注', 'warning'], healthy: ['健康', 'success'] };
+      for (const row of rows.slice(0, 6)) {
+        const card = element('article', '', 'wb-home-project');
+        card.dataset.projectId = String(row.repository_id);
+        const cardHead = element('div', '', 'wb-home-project-head');
+        const name = element('a', row.full_name || `项目 ${row.repository_id}`, 'wb-home-project-link');
+        name.href = `#/projects/${encodeURIComponent(String(row.repository_id))}/overview`;
+        const [label, tone] = health[row.health_status] || [row.health_status || '未知', ''];
+        cardHead.append(name, badge(label, tone));
+        card.append(cardHead);
+        const ci = row.main_ci_status === 'broken'
+          ? `红灯 ${Number(row.main_ci_red_hours || 0)}h`
+          : row.main_ci_status === 'healthy' ? '正常' : '暂无记录';
+        card.append(element('p', `7 天合入 ${Number(row.merged_7d ?? 0)} · 回滚 ${Number(row.reverts_7d_count ?? 0)} · 高风险滞留 ${Number(row.high_risk_stale_count ?? 0)} · 冲突 ${Number(row.conflicted_count ?? 0)}/${Number(row.open_non_draft_count ?? 0)} · 主干 CI ${ci}`, 'wb-card-context'));
+        const breaches = Array.isArray(row.breaches) ? row.breaches.filter(b => b && b.severity === 'breach') : [];
+        const labels = breaches.map(b => b.label).filter(Boolean).slice(0, 2);
+        if (labels.length) card.append(element('p', `当前告警：${labels.join('；')}`, 'wb-card-risk-note'));
+        else if (Number(row.attention_count) > 0) card.append(element('p', `有 ${Number(row.attention_count)} 项指标需留意。`, 'wb-card-context'));
+        list.append(card);
+      }
+      body.append(list);
+      if (rows.length > 6) body.append(element('p', `共 ${rows.length} 个项目，仅显示前 6 个；请到项目列表查看全部。`, 'muted'));
+    },
+  });
+
+  page.replaceChildren(head, root);
+  await Promise.all([loadAction(), loadRunning(), loadProjects()]);
+}

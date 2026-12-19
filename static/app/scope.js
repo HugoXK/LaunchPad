@@ -11,7 +11,7 @@ function consoleAddressScope(hash = location.hash) {
   const task = taskRoute(hash);
   if (task) return consoleTaskScope?.owner === me?.id && consoleTaskScope.task === task.id ? consoleTaskScope.project : undefined;
   if (/^#\/management\//.test(hash)) return undefined;
-  if (/^#\/(projects|board|reviews|developments|inbox|costs|management|new-task)(?:\/|$)/.test(hash)) return null;
+  if (/^#\/(projects|workbench|board|reviews|developments|inbox|costs|management|new-task)(?:\/|$)/.test(hash)) return null;
   return undefined;
 }
 function retainedConsoleScope() {
@@ -35,18 +35,14 @@ function syncConsoleScope() {
   if (scope === undefined && beforeValidation === consoleRetainedScope) return;
   try { localStorage.setItem(consoleLastScopeKey(), consoleRetainedScope || 'all'); } catch { /* Navigation works with storage disabled. */ }
 }
-function restoreConsoleStart(rows) {
-  // #1369: a saved #/more names no page any more, so it starts like a bare address, in the remembered scope.
+function restoreConsoleStart() {
+  // #1369, #50 S1: a bare address, #/ or the retired #/more opens the daily workbench home. Existing hash routes keep
+  // their own addresses; a deep link to a project or scoped page still resolves its own project scope.
   if (location.hash && location.hash !== '#/' && !retiredMoreAddress.test(location.hash)) return;
-  let scope;
-  try { scope = localStorage.getItem(consoleLastScopeKey()); } catch { /* Use All projects when storage is unavailable. */ }
-  const project = rows.find(row => String(row.id) === scope);
-  if (scope && scope !== 'all' && !project) {
-    try { localStorage.setItem(consoleLastScopeKey(), 'all'); } catch { /* The fallback address still takes effect. */ }
-  }
-  history.replaceState(null, '', project ? `#/projects/${project.id}/overview` : '#/projects');
+  history.replaceState(null, '', '#/workbench');
 }
 function consolePageAddress(page, id = consoleScope()) {
+  if (page === 'workbench') return '#/workbench';
   if (id) return `#/projects/${id}/${page === 'projects' ? 'overview' : page}`;
   return '#/' + page;
 }

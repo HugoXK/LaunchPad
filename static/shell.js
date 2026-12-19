@@ -541,6 +541,7 @@ async function renderConsolePage(request) {
   else if (tab === 'task') await renderTaskRoute(request);
   else if (tab === 'new-task') await renderNewTask(request);
   else if (tab === 'conversations') await renderChannelConsole(request);
+  else if (tab === 'workbench') await renderConsoleWorkbench(request);
   else {
     await renderConsoleInbox(request);
     const origin = consoleInboxReturn;
