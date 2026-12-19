@@ -315,10 +315,14 @@ function initCommandPalette() {
   overlay.addEventListener('mousedown', event => { if (event.target === overlay) closePalette(); });
   close.addEventListener('click', () => closePalette());
   document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing) return;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === 'k') {
       if (typeof me === 'undefined' || !me) return;
+      if (!overlay.hidden) { event.preventDefault(); closePalette(); return; }
+      // A modal dialog owns its keys: the palette does not steal the shortcut or open underneath it.
+      if (document.querySelector('dialog[open], [role=dialog][aria-modal=true]:not([hidden]):not(.command-palette-dialog)')) return;
       event.preventDefault();
-      if (overlay.hidden) openPalette(); else closePalette();
+      openPalette();
     } else if (event.key === 'Escape' && !overlay.hidden) {
       event.preventDefault();
       closePalette();

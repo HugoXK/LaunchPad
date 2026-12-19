@@ -170,11 +170,8 @@ function initScopePicker() {
   document.addEventListener('click', event => {
     if (panel.open && !panel.contains(event.target) && !event.target.closest('.console-scope-trigger, [data-scope-picker-trigger]')) closeScopePicker();
   });
-  document.addEventListener('keydown', event => {
-    if (!me || event.key.toLowerCase() !== 'k' || !(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
-    if (document.querySelector('dialog[open], [role=dialog][aria-modal=true]:not([hidden])') || event.target.closest('.management-input, [contenteditable=true]')) return;
-    event.preventDefault(); openScopePicker($(consoleMedia.matches ? 'console-mobile-project' : 'console-project'));
-  });
+  // #50 S2: Cmd/Ctrl+K belongs to the global command palette. Project switching stays on the scope trigger,
+  // the phone page picker and the palette's Projects group, so the scope picker no longer claims this shortcut.
   addEventListener('hashchange', () => closeScopePicker(false));
   // Wait for a stable viewport: transient layout measurements must not dismiss an open picker.
   let presentationTimer = null;
