@@ -66,16 +66,18 @@ test('task collaboration view: timeline, evidence, steering, diagnostics drawer 
     await expect(evidence).toContainText('重构任务协作页');
     await expect(evidence).toContainText('npm run check');
 
-    // Always-available guidance panel, plus the read-only plan-first status (no confirm/adjust/cancel buttons for S4).
+    // Always-available guidance panel; the plan-first checkpoint panel (#50 S4) is unique and lives in the summary card.
     const guidance = page.locator('#task-guidance');
     await expect(guidance).toBeVisible();
     await expect(page.locator('#task-guidance-list')).toContainText('先补静态单测');
     await expect(page.locator('#task-guidance-list')).toContainText('调整摘要：先补静态单测再继续');
     const planFirst = page.locator('#task-plan-first');
+    await expect(planFirst).toHaveCount(1);
     await expect(planFirst).toBeVisible();
-    await expect(planFirst).toContainText('方案先行（只读）');
+    await expect(planFirst).toContainText('方案对齐检查点');
     await expect(planFirst).toContainText('等待人工确认');
     await expect(planFirst).toContainText('static/views/task-cards.js');
+    await expect(guidance.locator('#task-plan-first')).toHaveCount(0);
     await expect(planFirst.locator('button')).toHaveCount(0);
 
     // Raw tool trace, run IDs and retry details are collapsed inside the diagnostics drawer by default.

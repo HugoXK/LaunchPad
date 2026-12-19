@@ -74,7 +74,7 @@ function taskPage(detail, { progressValue = progress, summaryValue = summary, lo
   return { page, requests, bodies };
 }
 
-test('collaboration view shows timeline, evidence, read-only plan-first and a working guidance composer, with raw trace in diagnostics', async t => {
+test('collaboration view shows timeline, evidence, plan-first checkpoint and a working guidance composer, with raw trace in diagnostics', async t => {
   const { page, requests, bodies } = taskPage({ task: runningTask, can_manage: true });
   t.after(() => page.run('taskView.close(); clearTimeout(taskTimer);'));
   await page.run("openTask('t9')");
@@ -87,11 +87,13 @@ test('collaboration view shows timeline, evidence, read-only plan-first and a wo
   assert.ok(text(page.$('task-delivery-summary')).includes('交付信任摘要'), 'evidence summary stays visible');
   assert.ok(text(page.$('task-collab')).includes('控制台视图'), 'walkthrough change scope is shown');
 
+  assert.equal(page.run("document.querySelectorAll('#task-plan-first').length"), 1, 'plan-first checkpoint mounts exactly one container');
+  assert.equal(page.run("document.querySelectorAll('#task-guidance #task-plan-first').length"), 0, 'guidance sidebar no longer carries a duplicate plan-first container');
   const plan = page.$('task-plan-first');
   assert.equal(plan.hidden, false);
   const planText = text(plan);
-  for (const expected of ['方案先行（只读）', '高风险先确认', '等待人工确认', '把任务详情页整理成过程时间线与指导面板', 'static/views/task-cards.js']) assert.ok(planText.includes(expected), expected);
-  assert.equal(page.$('task-plan-first').querySelectorAll('button').length, 0, 'plan-first display stays read-only for S4');
+  for (const expected of ['方案对齐检查点', '高风险先确认', '等待人工确认', '把任务详情页整理成过程时间线与指导面板', 'static/views/task-cards.js']) assert.ok(planText.includes(expected), expected);
+  assert.equal(plan.querySelectorAll('button').length, 0, 'a running task stays read-only until it parks for plan confirmation');
 
   const diagnostics = page.$('task-diagnostics');
   assert.ok(diagnostics, 'diagnostics drawer exists');
@@ -116,7 +118,7 @@ test('collaboration view shows timeline, evidence, read-only plan-first and a wo
   assert.match(text(page.$('task-guidance-status')), /指导已提交/);
 });
 
-test('a read-only viewer or terminal task gets no guidance composer, while plan-first stays read-only', async t => {
+test('a read-only viewer or terminal task gets no guidance composer, while plan-first stays visible without actions', async t => {
   const reader = taskPage({ task: runningTask, can_manage: false });
   t.after(() => reader.page.run('taskView.close(); clearTimeout(taskTimer);'));
   await reader.page.run("openTask('t9')");
@@ -124,7 +126,8 @@ test('a read-only viewer or terminal task gets no guidance composer, while plan-
   assert.equal(reader.page.$('task-guidance-form').hidden, true);
   assert.equal(reader.page.$('task-guidance-readonly').hidden, false);
   assert.match(text(reader.page.$('task-guidance-readonly')), /仅可查看/);
-  assert.equal(reader.page.$('task-plan-first').hidden, false, 'plan-first read-only display still shows to viewers');
+  assert.equal(reader.page.$('task-plan-first').hidden, false, 'plan-first display still shows to viewers');
+  assert.equal(reader.page.run("document.querySelectorAll('#task-plan-first').length"), 1, 'read-only viewers see a single plan-first container');
   await reader.page.run("$('task-guidance-form').listeners.submit[0]({ preventDefault() {} })");
   assert.equal(reader.bodies.some(entry => entry.path === '/api/tasks/t9/steering'), false);
 

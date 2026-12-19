@@ -45,6 +45,7 @@ test('task detail shows the plan-first summary and posts confirm, adjust and can
   t.after(() => page.run('taskView.close(); clearTimeout(taskTimer);'));
   await page.run("openTask('t9')");
   page.run('clearTimeout(taskTimer)');
+  assert.equal(page.run("document.querySelectorAll('#task-plan-first').length"), 1, 'plan-first checkpoint mounts exactly one container');
   const panel = page.$('task-plan-first');
   assert.equal(panel.hidden, false);
   const shown = text(panel);
