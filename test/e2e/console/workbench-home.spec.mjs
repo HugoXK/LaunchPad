@@ -49,8 +49,8 @@ test('#50 日常工作台是默认首页，三个区块独立读取且保留项�
     await expect(home.getByRole('heading', { name: '项目与效率速览', exact: true })).toBeVisible();
 
     const action = home.getByTestId('workbench-home-action');
-    await expect(action).toContainText('工作台首页默认进入哪三个区块？');
     await expect(action).toContainText('确认工作台首屏默认范围');
+    await expect(action).toContainText('待我决定 · 1 项');
     await expect(action.locator('.wb-reply-form')).toHaveCount(0);
     await expect(action.getByRole('button', { name: /回复/ })).toHaveCount(0);
     await expect(action.getByRole('link', { name: '查看全部待处理 →' })).toHaveAttribute('href', '#/inbox');
