@@ -11,6 +11,7 @@ import type {Row} from '../storage/database.js';
 import type {PiConversation} from '../agent/pi.js';
 import type {RoleRunOptions} from './run.js';
 import { updateTaskRoleInstance } from './repo/runtime.js';
+import { steeringConversation } from '../tasks/steering.js';
 
 async function observerSnapshot(workspace:Workspace) {
  const pinned=await latestRoleCandidate(workspace.store,workspace.task.id);
@@ -103,7 +104,8 @@ export function roleBackendWorkspace(workspaceOrGetter:Workspace|(()=>Workspace)
     {runtime:JSON.stringify({workspace_id:space.task.workspace_id,generation:task.generation,created_at:new Date().toISOString()})},instance.sequence);
   }
   const live=space;
-  const liveConversation=typeof conversation==='function'?conversation():conversation;
+  const inheritedConversation=typeof conversation==='function'?conversation():conversation;
+  const liveConversation=steeringConversation(store,task,String(instance.role),inheritedConversation);
   let egress=false;try{egress=computerEgress(await workspace.manager.call('GET','/v1/projects/'+task.repository_id));}catch{}
   return {roleWorkspace:workspace,containerOptions:{manager:workspace.manager,egress},pi:{workspace:live,...(liveConversation?{conversation:liveConversation}:{}),resume,key:'pi:'+live.task.workspace_id,runtime:{version:resolved.snapshot.harness.version,report:report(live,instance,resolved.snapshot.harness.version,resume?'native_resume':'new_session')}},release:()=>live.release(false)};
  };

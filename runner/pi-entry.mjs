@@ -91,6 +91,8 @@ const controlTools=new Set(config.control_tools||[]);
 // while it works join as steering, before the first request (config.steer) and after each tool batch (the turn boundary).
 // Streamed text is tapped directly by the control-plane model gateway; this process still reports Pi's own retries.
 const serviceTurn=config.service_turn===true&&!config.review_session;
+// A task role's live steering uses the same turn boundary after a tool batch, without ending the role submission.
+const taskTurnSteering=config.task_steering===true&&!config.review_session&&!serviceTurn;
 // The SDK version that actually runs, from its installed manifest; reported with every state and session event.
 const sdk={agent:'pi',package:'@earendil-works/pi-coding-agent',version:await readFile(new URL('../package.json',import.meta.resolve('@earendil-works/pi-coding-agent')),'utf8').then(text=>JSON.parse(text).version).catch(()=>'unknown'),node:process.version};
 // A task gets its worktree when it first needs one (#769). A file tool or command that finds none asks the control plane to
@@ -374,6 +376,16 @@ try{
       return finished?{action:'end'}:previous;
     };
   }
+  else if(taskTurnSteering){
+    session.setSteeringMode('all');
+    const previousFinish=session.agent.finishTurn;
+    session.agent.finishTurn=async(turn,signal)=>{
+      // Human live steering joins only between tool batches; a finished submission takes no further message in.
+      if(!finished&&!requestFailure&&turn.toolResults.length){const reply=await boundary('turn');for(const message of reply.messages||[])await session.steer(message);}
+      const previous=await previousFinish?.(turn,signal);
+      return finished?{action:'end'}:previous;
+    };
+  }
   // Compaction is Pi's: it compacts the reopened session when a request needs it, never an empty one up front.
   let prompt=config.prompt;
   if(serviceTurn){
@@ -387,6 +399,11 @@ try{
       // Queued before the prompt, they follow it as their own user messages in the first request.
       for(const message of config.steer||[])await session.steer(message);
     }
+  }
+  if(taskTurnSteering){
+    // Guidance submitted before this role run starts is delivered at its first safe boundary, before the first request.
+    const startReply=await boundary('start',{recovery});
+    for(const message of startReply.messages||[])await session.steer(message);
   }
   // Safe shutdown (#1463): a session paused for maintenance stopped at a held model request, so every tool result is in
   // its file except those of control-plane calls it was waiting for (a delegation whose role paused with it). They are

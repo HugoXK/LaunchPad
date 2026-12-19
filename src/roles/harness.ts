@@ -119,7 +119,9 @@ function piHarness<T>(spec:AgentSpec<T>):NonNullable<AgentSpec<T>['adapter']>{
    system:spec.system,prompt:spec.prompt,accept_turn_result:!!spec.onTurnEnd,...(skillSetConfig?{skill_set:skillSetConfig}:{}),tools,control_tools:control,workspace_id:spec.roleWorkspace?.task.workspace_id??env.workspace.task.workspace_id,...(spec.harnessAccess?{native_access:spec.harnessAccess,native_workspace_id:spec.roleWorkspace?.task.workspace_id,native_fresh:spec.roleRun?.role==='qa'&&!spec.resumeMessage}:{}),
    ...(bound?{native_session:{id:bound.sessionId,file:bound.transcript}}:{}),...(sessionStore?{session_store:sessionStore}:{}),session_key:spec.roleRun?.instance_id??spec.harnessSessionKey,
    // A run paused for maintenance (#1463) continues its reopened session with this message instead of its full prompt.
-   ...(bound&&spec.resumeMessage?{resume:{message:spec.resumeMessage}}:{})};
+   ...(bound&&spec.resumeMessage?{resume:{message:spec.resumeMessage}}:{}),
+   // Every role run has the steering conversation: Pi delivers human live steering at its next safe tool boundary.
+   ...((spec.pi?.conversation??base?.conversation)?{task_steering:true}:{})};
   return config;
  };
  return async(services:AgentServices):Promise<T>=>{

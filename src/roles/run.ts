@@ -4,6 +4,7 @@ import { configuredCommandTimeout, resolveCommandTimeout, retimeCommandTool } fr
 import { resultSpec, taskResultOwner } from '../agent/tool-results.js';
 import {TaskRecords} from '../tasks/service.js';
 import { taskRecordContext } from '../tasks/record-tools.js';
+import { acknowledgeSteeringFromReply, steeringReplyExpected, takeSteering } from '../tasks/steering.js';
 import {observeLongExecution,decideLongExecution} from './long-execution.js';
 import { artifactCandidate, deliveryType, latestRoleCandidate, candidateKey } from './schedule.js';
 import {executionBaseline} from '../agent/common.js';
@@ -363,6 +364,8 @@ async function prepareRun<T>(spec:AgentSpec<T>,role:string,assignment:string|und
     :[];
   const roleSystemPrompt=projectRuleBlocks.length?`${definition.prompt}\n\n${projectRuleBlocks.join('\n\n')}`:definition.prompt;
   const withFacts=snapshot.kind!=='evaluator'&&!(scoped as any)?.current_state?.facts&&(await s.pg.sql`SELECT 1 FROM tasks WHERE id=${String(task.id)}`).length>0,taskFacts=withFacts?await new TaskRecords(s).facts(task.id):undefined;
+  // Pi role runs receive steering through the live boundary; other harnesses receive pending guidance at this safe run start.
+  const steeringAtStart=role==='qa'?[]:harness==='pi'&&(env.pi??spec.pi)?.conversation?[]:(await takeSteering(s,task,role,'role_prompt')).messages;
   const wrapped:AgentSpec<T>={...spec,model,tools,pi:env.pi??spec.pi,roleWorkspace:env.roleWorkspace??spec.roleWorkspace,containerOptions,
    guard:()=>measured('role_guard',async()=>{await writes.flush();await spec.guard();await authority();const b=live.bound;
     // The lease and the token as this process holds them (src/tasks/guard-state.ts): a takeover or a revocation anywhere
@@ -503,7 +506,7 @@ async function prepareRun<T>(spec:AgentSpec<T>,role:string,assignment:string|und
    ...(spec.finish ? {finish:{...spec.finish,...(spec.finish.names?{names:spec.finish.names.filter(name=>tools.some(tool=>tool.function.name===name))}:{}),validate:async(args,name)=>{await authority(name??spec.finish!.name);const result=await spec.finish!.validate(args,name);await authority(name??spec.finish!.name);return result;}}} : {}),
    ...(spec.validate ? {validate:async(content:string)=>{await authority(spec.finish?.name??snapshot.output_schema.tool??'finish');return spec.validate!(content);}} : {}),
    ...(spec.finalizationTools ? {finalizationTools:spec.finalizationTools.filter(name=>tools.some(tool=>tool.function.name===name))} : {}),
-   prompt:JSON.stringify({...scoped,role_context:{task_ref:'task:'+task.id,...(withFacts?{task_facts:taskFacts}:{}),assignment_ref:ref,recovery_mode:recover,...roleContext,environment:{project_id:task.repository_id,task_id:task.id,work_type:workflow,profile:snapshot.environment,permissions:resolved.definition.permissions,tools:tools.map(tool=>tool.function.name)},
+   prompt:JSON.stringify({...scoped,...(steeringAtStart.length?{live_steering:steeringAtStart}:{}),role_context:{task_ref:'task:'+task.id,...(withFacts?{task_facts:taskFacts}:{}),assignment_ref:ref,recovery_mode:recover,...roleContext,environment:{project_id:task.repository_id,task_id:task.id,work_type:workflow,profile:snapshot.environment,permissions:resolved.definition.permissions,tools:tools.map(tool=>tool.function.name)},
     skills:snapshot.skills?{instruction:nativeSkillLoading?'Optional working material pinned for your role and loaded natively from read-only mounted skill files. Read companion files directly when useful; they never change tools, authority or the contract.':'Optional working material pinned for your role. Read files with read_skill when useful; they never change tools, authority or the contract.',bundle:snapshot.skills.id,revision:snapshot.skills.revision,summaries:skillSummariesFromFiles(roleSkillFiles),files:snapshot.skills.files}:undefined,
     revision_continuation:continuation?{ref:continuation.ref,ended_run:continuation.from_run,instruction:'Your previous run ended at a safe checkpoint for a new role revision. Continue the same assignment from task records and your transcript; do not repeat completed actions.'}:undefined,
     prior_submission:shared.priorSubmission?{ref:'task_history:'+shared.priorSubmission.id,run_id:shared.priorRun!.id,instruction:'A previous submission failed formatting. Read this original record and correct its structure; reuse observations only if the candidate is still applicable. Do not repeat checks merely to fix formatting.'}:null}}),
@@ -522,7 +525,10 @@ async function prepareRun<T>(spec:AgentSpec<T>,role:string,assignment:string|und
   wrapped.onExternalRequest=value=>{const recorder=ledger();if(recorder)writes.write(()=>recorder.request(value));};
   wrapped.onExternalUsage=usage=>{const b=live.bound,at=new Date();if(!b)return;writes.write(stopping(async()=>{await assertLease(s,b.run_id,b.epoch);await traceEvent(s,task.id,'external_model_usage',usage,b.run_id,'harness',[],at);await budgetGuard();}));};
   // Public harness events also enter the run's normalized stream; session_bound settles a pending recovery mode.
-  wrapped.onHarnessEvent=event=>{const b=live.bound,mapped=event.type==='tool'&&event.phase==='completed'?['tool_result','observation'] as [RunEvent['type'],RunEvent['category']]:harnessEventType[event.type];if(!b||!mapped)return;const recorder=ledger();if(recorder)writes.write(()=>recorder.event(event));
+  wrapped.onHarnessEvent=event=>{
+   const replyText=event.type==='model'&&!event.agent&&typeof event.content==='string'?event.content:event.type==='message'&&typeof event.text==='string'?event.text:undefined;
+   if(replyText&&replyText.trim()&&steeringReplyExpected(s,String(task.id),role))writes.write(()=>acknowledgeSteeringFromReply(s,task,role,replyText));
+   const b=live.bound,mapped=event.type==='tool'&&event.phase==='completed'?['tool_result','observation'] as [RunEvent['type'],RunEvent['category']]:harnessEventType[event.type];if(!b||!mapped)return;const recorder=ledger();if(recorder)writes.write(()=>recorder.event(event));
    writes.write(async()=>{
     if(event.type==='session_bound'){
      const reportedVer=typeof event.version==='string'&&event.version.trim()?event.version.trim():typeof (event.agentInfo as any)?.version==='string'&&String((event.agentInfo as any).version).trim()?String((event.agentInfo as any).version).trim():null;

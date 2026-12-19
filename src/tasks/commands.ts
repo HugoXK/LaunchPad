@@ -14,6 +14,7 @@ import { ownedBotPr } from '../review/repo.js';
 import { TaskRecords } from './service.js';
 import { auditTask, traceEvent, tracePublication } from './trace.js';
 import { captureTaskConfiguration } from './configuration.js';
+import { submitSteering, validateSteeringInstruction } from './steering.js';
 import { expr, insertTask, readTask, updateTask } from './repo/tasks.js';
 import { oldRows } from './repo/shape.js';
 import { assertManagedTask, assertManagedExecution, assertTaskCaller, checkTaskCaller, createManagedTask, operatorTaskCaller, sourceTiers, taskCallerActor, type TaskCaller } from './management.js';
@@ -183,6 +184,21 @@ export class TaskCommands {
       this.store.audit(user.id, 'task.wakeup.cancel', String(task!.id), task!.repository_id);
       await this.hooks.tick?.();
       return result as unknown as Json;
+    }
+    const steering=/^\/api\/tasks\/([^/]+)\/steering$/.exec(url.pathname);
+    if(steering&&method==='POST'){
+      fields(input,['instruction']);
+      if(!await this.scopedTask(user,steering[1]!))fail(404,'task_not_found');
+      const instruction=validateSteeringInstruction(input.instruction),actor=caller?'role:'+caller.role:String(user.id),source=caller?'role:'+caller.role:'console';
+      let result:Json|undefined;
+      await this.store.pg.transaction(async()=>{
+        const task=await readTask(this.store,steering[1]!,true) as Row|undefined;
+        if(!task)return fail(404,'task_not_found');
+        if(terminal.includes(task.status))return fail(409,'task_already_delivered');
+        result=await submitSteering(this.store,task,{instruction,actor,source}) as unknown as Json;
+      });
+      await this.hooks.tick?.();
+      return result!;
     }
     const intervention=/^\/api\/tasks\/([^/]+)\/(pause|cancel|instructions|adopt-config)$/.exec(url.pathname);
     if(intervention&&method==='POST'){
