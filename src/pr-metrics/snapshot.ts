@@ -81,6 +81,21 @@ function approvalWaitHours(row: Row): number | null {
   return Math.max(0, (approvedMs - startMs) / 3_600_000);
 }
 
+/**
+ * SQL equivalent of `safeJsonArray(oldValue(column))`: approvals are stored by the collector as a JSON string
+ * holding a JSON array (double-encoded), while imports may hold a JSON array. Non-arrays and invalid JSON yield [].
+ */
+function approverArraySql(column: string): string {
+  const text = `(${column} #>> '{}')`;
+  return `(SELECT CASE
+    WHEN jsonb_typeof(${column}) = 'array' THEN ${column}
+    WHEN jsonb_typeof(${column}) = 'string' THEN (SELECT CASE
+      WHEN pg_input_is_valid(${text}, 'jsonb')
+        THEN (SELECT CASE WHEN jsonb_typeof(${text}::jsonb) = 'array' THEN ${text}::jsonb ELSE '[]'::jsonb END)
+      ELSE '[]'::jsonb END)
+    ELSE '[]'::jsonb END)`;
+}
+
 function rowFormalApprovals(row: Row): { formal: boolean; human: boolean; ai: boolean } {
   const humanIds = safeJsonArray(row.human_approver_ids);
   const botIds = safeJsonArray(row.bot_approver_ids);
@@ -220,24 +235,64 @@ export async function getRepositoryDeliverySnapshot(
   const cutoff180d = new Date(nowMs - 180 * 86_400_000).toISOString();
   const cutoffWindow = new Date(nowMs - windowToDays(window) * 86_400_000).toISOString();
 
-  // Strictly default-branch merged PRs (target_is_default_branch = 1)
-  const merged180Rows: Row[] = await fastAll(store,
-        `SELECT pr_number, created_at, ready_for_review_at, first_approved_at, merged_at,
-                review_rounds, human_approver_ids, bot_approver_ids, formal_non_author_approved,
-                changed_files, additions, deletions
-         FROM pr_lifecycle_metrics
-         WHERE repository_id=? AND state='merged' AND target_is_default_branch=1
-           AND merged_at >= ? AND merged_at <= ?
-         ORDER BY merged_at ASC`,
-        repositoryId,
-        cutoff180d,
-        sampledAt,
-      );
-
-  const merged7dRows = merged180Rows.filter(r => String(r.merged_at) >= cutoff7d);
-  const merged30dRows = merged180Rows.filter(r => String(r.merged_at) >= cutoff30d);
-  const mergedWindowRows = merged180Rows.filter(r => String(r.merged_at) >= cutoffWindow);
-  const baselineRows = merged180Rows.filter(r => String(r.merged_at) < cutoff7d);
+  // Strictly default-branch merged PRs (target_is_default_branch = 1), aggregated in one row so only
+  // percentiles/counts cross the wire instead of every merged PR.
+  const pct2 = (value: unknown): number | null => (
+    typeof value === 'number' && Number.isFinite(value) ? Number(value.toFixed(2)) : null
+  );
+  const [mergedStats] = await fastAll(store,
+    `WITH p AS (
+       SELECT ?::timestamptz AS c7, ?::timestamptz AS c30, ?::timestamptz AS cw,
+              ?::timestamptz AS c180, ?::timestamptz AS sampled
+     ),
+     m AS (
+       SELECT p.c7, p.c30, p.cw, merged_at, review_rounds, changed_files, additions, deletions,
+              GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600) AS duration_hours,
+              CASE WHEN first_approved_at IS NULL THEN NULL
+                   ELSE GREATEST(0, EXTRACT(EPOCH FROM (first_approved_at - COALESCE(ready_for_review_at, created_at))) / 3600) END AS approval_wait_hours,
+              EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('human_approver_ids')}) e WHERE jsonb_typeof(e) = 'string') AS human_approved,
+              EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('bot_approver_ids')}) e WHERE jsonb_typeof(e) = 'string') AS ai_approved,
+              (formal_non_author_approved = 1
+                OR EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('human_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')
+                OR EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('bot_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')) AS formal_approved
+       FROM pr_lifecycle_metrics, p
+       WHERE repository_id=? AND state='merged' AND target_is_default_branch=1
+         AND merged_at >= p.c180 AND merged_at <= p.sampled
+     )
+     SELECT
+       count(*) AS total_180,
+       count(*) FILTER (WHERE merged_at >= c7) AS merged_7d,
+       count(*) FILTER (WHERE merged_at >= c30) AS merged_30d,
+       count(*) FILTER (WHERE merged_at >= cw) AS merged_window,
+       count(*) FILTER (WHERE merged_at < c7) AS baseline,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_hours) FILTER (WHERE merged_at >= c7) AS p50_7d,
+       percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_hours) FILTER (WHERE merged_at >= c7) AS p90_7d,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_hours) FILTER (WHERE merged_at >= cw) AS p50_window,
+       percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_hours) FILTER (WHERE merged_at >= cw) AS p90_window,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY review_rounds) FILTER (WHERE merged_at >= cw) AS rounds_p95,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY approval_wait_hours) FILTER (WHERE merged_at >= cw) AS wait_approval_p50,
+       count(*) FILTER (WHERE merged_at >= c7) AS appr_7d_total,
+       count(*) FILTER (WHERE merged_at >= c7 AND formal_approved) AS appr_7d_formal,
+       count(*) FILTER (WHERE merged_at >= c7 AND human_approved) AS appr_7d_human,
+       count(*) FILTER (WHERE merged_at >= c7 AND ai_approved) AS appr_7d_ai,
+       count(*) FILTER (WHERE merged_at >= cw) AS appr_win_total,
+       count(*) FILTER (WHERE merged_at >= cw AND formal_approved) AS appr_win_formal,
+       count(*) FILTER (WHERE merged_at >= cw AND human_approved) AS appr_win_human,
+       count(*) FILTER (WHERE merged_at >= cw AND ai_approved) AS appr_win_ai,
+       count(*) FILTER (WHERE merged_at >= cw AND ai_approved AND NOT human_approved) AS appr_win_ai_only,
+       count(*) FILTER (WHERE merged_at >= cw AND ai_approved AND human_approved) AS appr_win_both,
+       count(*) FILTER (WHERE merged_at >= cw AND additions IS NOT NULL AND deletions IS NOT NULL) AS size_line_samples,
+       count(*) FILTER (WHERE merged_at >= cw AND additions IS NOT NULL AND deletions IS NOT NULL AND additions + deletions > 200) AS size_over_200,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY additions + deletions) FILTER (WHERE merged_at >= cw AND additions IS NOT NULL AND deletions IS NOT NULL) AS median_lines,
+       count(*) FILTER (WHERE merged_at >= cw AND changed_files IS NOT NULL) AS size_file_samples,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY changed_files) FILTER (WHERE merged_at >= cw AND changed_files IS NOT NULL) AS median_files
+     FROM m`,
+    cutoff7d, cutoff30d, cutoffWindow, cutoff180d, sampledAt, repositoryId,
+  );
+  const merged7dCount = Number(mergedStats?.merged_7d || 0);
+  const merged30dCount = Number(mergedStats?.merged_30d || 0);
+  const mergedWindowCount = Number(mergedStats?.merged_window || 0);
+  const baselineCount = Number(mergedStats?.baseline || 0);
 
   // Quality: reverts & fix-forwards from non-dismissed attributions targeting default-branch merged PRs
   let reverts7d = 0;
@@ -290,24 +345,19 @@ export async function getRepositoryDeliverySnapshot(
     incident30d = inc30Keys.size;
   }
 
-  const reverts7dRate = merged7dRows.length > 0 ? round2((reverts7d / merged7dRows.length) * 1000) : 0;
-  const reverts30dRate = merged30dRows.length > 0 ? round2((reverts30d / merged30dRows.length) * 1000) : 0;
-  const baselineRevertRate = baselineRows.length > 0 ? round2((baselineReverts / baselineRows.length) * 1000) : 0;
+  const reverts7dRate = merged7dCount > 0 ? round2((reverts7d / merged7dCount) * 1000) : 0;
+  const reverts30dRate = merged30dCount > 0 ? round2((reverts30d / merged30dCount) * 1000) : 0;
+  const baselineRevertRate = baselineCount > 0 ? round2((baselineReverts / baselineCount) * 1000) : 0;
   const qualityAttention = reverts7d > 0 || reverts30d > 0;
   const qualityBreached = reverts7d > 0 && baselineRevertRate > 0 && reverts7dRate > baselineRevertRate * 2;
 
   // Velocity: 7d and window merge duration P50 / P90, plus review rounds P95 and approval wait P50
-  const durations7d = merged7dRows.map(mergeDurationHours).filter((v): v is number => v !== null);
-  const durationsWindow = mergedWindowRows.map(mergeDurationHours).filter((v): v is number => v !== null);
-  const roundsWindow = mergedWindowRows.map(r => Number(r.review_rounds || 0));
-  const waitApprovalWindow = mergedWindowRows.map(approvalWaitHours).filter((v): v is number => v !== null);
-
-  const p50_7d = percentile(durations7d, 50);
-  const p90_7d = percentile(durations7d, 90);
-  const p50Window = percentile(durationsWindow, 50);
-  const p90Window = percentile(durationsWindow, 90);
-  const roundsP95 = percentile(roundsWindow, 95);
-  const waitApprovalP50 = percentile(waitApprovalWindow, 50);
+  const p50_7d = pct2(mergedStats?.p50_7d);
+  const p90_7d = pct2(mergedStats?.p90_7d);
+  const p50Window = pct2(mergedStats?.p50_window);
+  const p90Window = pct2(mergedStats?.p90_window);
+  const roundsP95 = pct2(mergedStats?.rounds_p95);
+  const waitApprovalP50 = pct2(mergedStats?.wait_approval_p50);
   const velocityBreached = p90_7d !== null && p90_7d > health.merge_p90_target_hours;
 
   // Nightly workflows (all enabled workflows, ordered primary first)
@@ -338,48 +388,40 @@ export async function getRepositoryDeliverySnapshot(
   const releaseBreached = releaseOverdueDays !== null && releaseOverdueDays > DEFAULT_RELEASE_OVERDUE_DAYS_THRESHOLD;
 
   // Non-author formal approvals (report only, NO breach threshold)
-  const countApprovals = (rows: Row[]) => {
-    let formal = 0;
-    let human = 0;
-    let ai = 0;
-    let aiOnly = 0;
-    let both = 0;
-    for (const r of rows) {
-      const a = rowFormalApprovals(r);
-      if (a.formal) formal++;
-      if (a.human) human++;
-      if (a.ai) ai++;
-      if (a.ai && !a.human) aiOnly++;
-      if (a.ai && a.human) both++;
-    }
-    const total = rows.length;
-    return {
-      total,
-      formal,
-      formalRate: total > 0 ? round1((formal / total) * 100) : null,
-      human,
-      humanRate: total > 0 ? round1((human / total) * 100) : null,
-      ai,
-      aiRate: total > 0 ? round1((ai / total) * 100) : null,
-      aiOnly,
-      both,
-    };
-  };
-  const appr7d = countApprovals(merged7dRows);
-  const apprWin = countApprovals(mergedWindowRows);
+  const approvalSummary = (total: number, formal: number, human: number, ai: number, aiOnly: number, both: number) => ({
+    total,
+    formal,
+    formalRate: total > 0 ? round1((formal / total) * 100) : null,
+    human,
+    humanRate: total > 0 ? round1((human / total) * 100) : null,
+    ai,
+    aiRate: total > 0 ? round1((ai / total) * 100) : null,
+    aiOnly,
+    both,
+  });
+  const appr7d = approvalSummary(
+    Number(mergedStats?.appr_7d_total || 0),
+    Number(mergedStats?.appr_7d_formal || 0),
+    Number(mergedStats?.appr_7d_human || 0),
+    Number(mergedStats?.appr_7d_ai || 0),
+    0, 0,
+  );
+  const apprWin = approvalSummary(
+    Number(mergedStats?.appr_win_total || 0),
+    Number(mergedStats?.appr_win_formal || 0),
+    Number(mergedStats?.appr_win_human || 0),
+    Number(mergedStats?.appr_win_ai || 0),
+    Number(mergedStats?.appr_win_ai_only || 0),
+    Number(mergedStats?.appr_win_both || 0),
+  );
 
   // Change size reference (never a platform hard gate)
-  const sizeLines: number[] = [];
-  const sizeFiles: number[] = [];
-  for (const r of mergedWindowRows) {
-    if (typeof r.additions === 'number' && typeof r.deletions === 'number') {
-      sizeLines.push(r.additions + r.deletions);
-    }
-    if (typeof r.changed_files === 'number') {
-      sizeFiles.push(r.changed_files);
-    }
-  }
-  const over200 = sizeLines.length > 0 ? round1((sizeLines.filter(l => l > 200).length / sizeLines.length) * 100) : null;
+  const sizeLineSamples = Number(mergedStats?.size_line_samples || 0);
+  const medianChangedLines = pct2(mergedStats?.median_lines);
+  const medianChangedFiles = pct2(mergedStats?.median_files);
+  const over200 = sizeLineSamples > 0
+    ? round1((Number(mergedStats?.size_over_200 || 0) / sizeLineSamples) * 100)
+    : null;
 
   // Backfill job status
   const backfillRow = await fastGet(store, 'SELECT * FROM pr_metrics_backfill_jobs WHERE repository_id=?', repositoryId);
@@ -502,8 +544,8 @@ export async function getRepositoryDeliverySnapshot(
       high_risk_patterns: health.high_risk_patterns,
     },
     quality: {
-      merged_7d_default: merged7dRows.length,
-      merged_30d_default: merged30dRows.length,
+      merged_7d_default: merged7dCount,
+      merged_30d_default: merged30dCount,
       reverts_7d_count: reverts7d,
       reverts_7d_rate_per_1k: reverts7dRate,
       reverts_30d_count: reverts30d,
@@ -515,9 +557,9 @@ export async function getRepositoryDeliverySnapshot(
       breached: qualityBreached,
     },
     velocity: {
-      merged_7d_count: merged7dRows.length,
-      merged_30d_count: merged30dRows.length,
-      merged_window_count: mergedWindowRows.length,
+      merged_7d_count: merged7dCount,
+      merged_30d_count: merged30dCount,
+      merged_window_count: mergedWindowCount,
       merge_time_p50_hours: p50_7d,
       merge_time_p90_hours: p90_7d,
       merge_time_window_p50_hours: p50Window,
@@ -568,10 +610,10 @@ export async function getRepositoryDeliverySnapshot(
     },
     change_size_reference: {
       reference_only: true,
-      sample_count: sizeLines.length,
-      median_changed_lines: percentile(sizeLines, 50),
+      sample_count: sizeLineSamples,
+      median_changed_lines: medianChangedLines,
       over_200_lines_pct: over200,
-      median_changed_files: percentile(sizeFiles, 50),
+      median_changed_files: medianChangedFiles,
     },
     backfill: backfillJob
       ? {
@@ -623,24 +665,40 @@ export async function getRepositoryDeliveryTimeseries(
   const endDate = endIso.slice(0, 10);
 
   interface Bucket {
-    merged: Row[];
-    opened: Row[];
-    closedUnmerged: Row[];
-    reverts: Set<number>;
+    mergedCount: number;
+    mergeP50: number | null;
+    mergeP90: number | null;
+    formal: number;
+    human: number;
+    ai: number;
+    reviewed: number;
+    everConflicted: number;
+    opened: number;
+    closedUnmerged: number;
+    reverts: number;
     fixForwards: number;
-    ttfr: Array<{ hours: number; feedbackAt: string }>;
-    findings: Row[];
+    ttfrCount: number;
+    ttfrP50: number | null;
+    ttfrP90: number | null;
+    ttfrWithin30: number;
+    ttfrWithin1: number;
+    findingsTotal: number;
+    findingsResolved: number;
+    findingsDismissed: number;
     issueCreated: number;
     issueClosed: number;
-    issueCloseHours: number[];
+    issueCloseP50: number | null;
     ciRows: Row[];
     dailyOpen: number;
     dailyConflicted: number;
     dailyRows: number;
   }
   const emptyBucket = (): Bucket => ({
-    merged: [], opened: [], closedUnmerged: [], reverts: new Set(), fixForwards: 0, ttfr: [],
-    findings: [], issueCreated: 0, issueClosed: 0, issueCloseHours: [], ciRows: [],
+    mergedCount: 0, mergeP50: null, mergeP90: null, formal: 0, human: 0, ai: 0, reviewed: 0, everConflicted: 0,
+    opened: 0, closedUnmerged: 0, reverts: 0, fixForwards: 0,
+    ttfrCount: 0, ttfrP50: null, ttfrP90: null, ttfrWithin30: 0, ttfrWithin1: 0,
+    findingsTotal: 0, findingsResolved: 0, findingsDismissed: 0,
+    issueCreated: 0, issueClosed: 0, issueCloseP50: null, ciRows: [],
     dailyOpen: 0, dailyConflicted: 0, dailyRows: 0,
   });
   const bucketMap = new Map<string, Bucket>();
@@ -649,6 +707,15 @@ export async function getRepositoryDeliveryTimeseries(
   for (let cur = firstMondayMs; cur <= lastMondayMs; cur += 7 * 86_400_000) {
     bucketMap.set(new Date(cur).toISOString().slice(0, 10), emptyBucket());
   }
+  const bucketForKey = (key: string | null | undefined): Bucket | undefined => {
+    if (!key) return undefined;
+    let bucket = bucketMap.get(key);
+    if (!bucket) {
+      bucket = emptyBucket();
+      bucketMap.set(key, bucket);
+    }
+    return bucket;
+  };
   const weekKeyByDate = new Map<string, string | null>();
   const weekKeyOfIso = (iso: string | null | undefined): string | null => {
     if (!iso) return null;
@@ -662,148 +729,184 @@ export async function getRepositoryDeliveryTimeseries(
     }
     return key;
   };
-  const bucketOf = (iso: string | null | undefined): Bucket | undefined => {
-    const key = weekKeyOfIso(iso);
-    if (!key) return undefined;
-    let bucket = bucketMap.get(key);
-    if (!bucket) {
-      bucket = emptyBucket();
-      bucketMap.set(key, bucket);
-    }
-    return bucket;
-  };
+  const bucketOf = (iso: string | null | undefined): Bucket | undefined => bucketForKey(weekKeyOfIso(iso));
+  const pct2 = (value: unknown): number | null => (
+    typeof value === 'number' && Number.isFinite(value) ? Number(value.toFixed(2)) : null
+  );
+  const weekUtc = (column: string) => `to_char(date_trunc('week', ${column} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`;
+  const prBase = `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e),
+    base AS (
+      SELECT m.* FROM pr_lifecycle_metrics m, p
+      WHERE m.repository_id=? AND (
+        (m.created_at >= p.s AND m.created_at <= p.e) OR
+        (m.ready_for_review_at >= p.s AND m.ready_for_review_at <= p.e) OR
+        (m.merged_at >= p.s AND m.merged_at <= p.e) OR
+        (m.closed_at >= p.s AND m.closed_at <= p.e)
+      )
+    )`;
+  const prBaseParams = [startIso, endIso, repositoryId] as const;
 
-  const prRows = await fastAll(store,
-    `SELECT pr_number, created_at, ready_for_review_at, first_effective_feedback_at,
-            first_human_review_at, first_ai_review_at, merged_at, closed_at, state,
-            target_is_default_branch, ever_conflicted,
-            human_approver_ids, bot_approver_ids, formal_non_author_approved
-     FROM pr_lifecycle_metrics
-     WHERE repository_id=? AND (
-       (created_at >= ? AND created_at <= ?) OR
-       (ready_for_review_at >= ? AND ready_for_review_at <= ?) OR
-       (merged_at >= ? AND merged_at <= ?) OR
-       (closed_at >= ? AND closed_at <= ?)
-     )`,
-    repositoryId, startIso, endIso, startIso, endIso, startIso, endIso, startIso, endIso,
-  );
-  const eventRows = await fastAll(store,
-    `SELECT pr_number, event_type, actor_github_id, actor_is_bot, meta, occurred_at
-     FROM pr_lifecycle_events WHERE repository_id=? AND occurred_at >= ? AND occurred_at <= ?
-     ORDER BY occurred_at ASC, seq ASC`,
-    repositoryId, startIso, endIso,
-  );
-  const prRowByNumber = new Map<number, Row>();
-  for (const row of prRows) prRowByNumber.set(Number(row.pr_number), row);
-  const eventsByPr = new Map<number, Row[]>();
-  for (const ev of eventRows) {
-    const prNumber = Number(ev.pr_number);
-    const list = eventsByPr.get(prNumber);
-    if (list) list.push(ev);
-    else eventsByPr.set(prNumber, [ev]);
-  }
-  const feedbackFallback = (prNumber: number): string | null => {
-    const row = prRowByNumber.get(prNumber);
-    const readyAt = typeof row?.ready_for_review_at === 'string' && row.ready_for_review_at
-      ? row.ready_for_review_at
-      : (typeof row?.created_at === 'string' ? row.created_at : null);
-    let first: string | null = null;
-    for (const ev of eventsByPr.get(prNumber) ?? []) {
-      const type = String(ev.event_type || '');
-      const occurredAt = String(ev.occurred_at || '');
-      if (!occurredAt || (readyAt && occurredAt < readyAt)) continue;
-      if (first && occurredAt >= first) continue;
-      if (type === 'ai_review_completed') { first = occurredAt; continue; }
-      if (!['human_review_commented', 'human_changes_requested', 'human_approved'].includes(type)) continue;
-      if (Number(ev.actor_is_bot) === 1) continue;
-      first = occurredAt;
+  {
+    const rows = await fastAll(store,
+      `${prBase}
+       SELECT ${weekUtc('merged_at')} AS wk,
+              count(*) AS merged_count,
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600)) AS p50,
+              percentile_cont(0.9) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600)) AS p90,
+              count(*) FILTER (WHERE formal_non_author_approved = 1
+                OR EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('human_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')
+                OR EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('bot_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')) AS formal,
+              count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('human_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')) AS human,
+              count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('bot_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')) AS ai,
+              count(*) FILTER (WHERE first_effective_feedback_at IS NOT NULL OR first_ai_review_at IS NOT NULL OR first_human_review_at IS NOT NULL) AS reviewed,
+              count(*) FILTER (WHERE ever_conflicted = 1) AS ever_conflicted
+       FROM base
+       WHERE state='merged' AND target_is_default_branch=1 AND merged_at IS NOT NULL
+       GROUP BY 1`,
+      ...prBaseParams,
+    );
+    for (const row of rows) {
+      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+      if (!b) continue;
+      b.mergedCount = Number(row.merged_count || 0);
+      b.mergeP50 = pct2(row.p50);
+      b.mergeP90 = pct2(row.p90);
+      b.formal = Number(row.formal || 0);
+      b.human = Number(row.human || 0);
+      b.ai = Number(row.ai || 0);
+      b.reviewed = Number(row.reviewed || 0);
+      b.everConflicted = Number(row.ever_conflicted || 0);
     }
-    return first;
-  };
-  for (const row of prRows) {
-    const state = String(row.state);
-    if (typeof row.created_at === 'string') {
-      const b = bucketOf(row.created_at);
-      if (b) b.opened.push(row);
+    const opened = await fastAll(store,
+      `${prBase}
+       SELECT ${weekUtc('created_at')} AS wk, count(*) AS n
+       FROM base WHERE created_at IS NOT NULL GROUP BY 1`,
+      ...prBaseParams,
+    );
+    for (const row of opened) {
+      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+      if (b) b.opened = Number(row.n || 0);
     }
-    if (state === 'closed' && typeof row.closed_at === 'string') {
-      const b = bucketOf(row.closed_at);
-      if (b) b.closedUnmerged.push(row);
+    const closed = await fastAll(store,
+      `${prBase}
+       SELECT ${weekUtc('closed_at')} AS wk, count(*) AS n
+       FROM base WHERE state='closed' AND closed_at IS NOT NULL GROUP BY 1`,
+      ...prBaseParams,
+    );
+    for (const row of closed) {
+      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+      if (b) b.closedUnmerged = Number(row.n || 0);
     }
-    if (state === 'merged' && typeof row.merged_at === 'string') {
-      const b = bucketOf(row.merged_at);
-      if (b) b.merged.push(row);
-    }
-    const readyAt = typeof row.ready_for_review_at === 'string' && row.ready_for_review_at
-      ? row.ready_for_review_at
-      : (typeof row.created_at === 'string' ? row.created_at : null);
-    if (readyAt) {
-      const feedbackAt = typeof row.first_effective_feedback_at === 'string' && row.first_effective_feedback_at
-        ? row.first_effective_feedback_at
-        : feedbackFallback(Number(row.pr_number));
-      if (feedbackAt) {
-        const h = hoursBetween(readyAt, feedbackAt);
-        const b = bucketOf(feedbackAt);
-        if (h !== null && b) b.ttfr.push({ hours: h, feedbackAt });
-      }
+    const ttfr = await fastAll(store,
+      `${prBase},
+       samples AS (
+         SELECT first_effective_feedback_at AS feedback_at,
+                GREATEST(0, EXTRACT(EPOCH FROM (first_effective_feedback_at - COALESCE(ready_for_review_at, created_at))) / 3600) AS hours
+         FROM base WHERE first_effective_feedback_at IS NOT NULL
+         UNION ALL
+         SELECT fb.feedback_at,
+                GREATEST(0, EXTRACT(EPOCH FROM (fb.feedback_at - fb.ready_at)) / 3600) AS hours
+         FROM (
+           SELECT (SELECT min(ev.occurred_at) FROM pr_lifecycle_events ev, p
+                   WHERE ev.repository_id = b.repository_id AND ev.pr_number = b.pr_number
+                     AND ev.occurred_at >= p.s AND ev.occurred_at <= p.e
+                     AND ev.occurred_at >= COALESCE(b.ready_for_review_at, b.created_at)
+                     AND (ev.event_type = 'ai_review_completed'
+                          OR (ev.event_type IN ('human_review_commented','human_changes_requested','human_approved') AND ev.actor_is_bot <> 1))
+                  ) AS feedback_at,
+                  COALESCE(b.ready_for_review_at, b.created_at) AS ready_at
+           FROM base b WHERE b.first_effective_feedback_at IS NULL
+         ) fb WHERE fb.feedback_at IS NOT NULL
+       )
+       SELECT ${weekUtc('feedback_at')} AS wk,
+              count(*) AS n,
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY hours) AS p50,
+              percentile_cont(0.9) WITHIN GROUP (ORDER BY hours) AS p90,
+              count(*) FILTER (WHERE hours <= 0.5) AS within30,
+              count(*) FILTER (WHERE hours <= 1) AS within1
+       FROM samples GROUP BY 1`,
+      ...prBaseParams,
+    );
+    for (const row of ttfr) {
+      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+      if (!b) continue;
+      b.ttfrCount = Number(row.n || 0);
+      b.ttfrP50 = pct2(row.p50);
+      b.ttfrP90 = pct2(row.p90);
+      b.ttfrWithin30 = Number(row.within30 || 0);
+      b.ttfrWithin1 = Number(row.within1 || 0);
     }
   }
 
   {
     const attrs = await fastAll(store,
-      `SELECT a.outcome_kind, a.target_pr_number, a.detected_at
+      `SELECT ${weekUtc('a.detected_at')} AS wk,
+              count(DISTINCT a.target_pr_number) FILTER (WHERE a.outcome_kind='revert') AS reverts,
+              count(*) FILTER (WHERE a.outcome_kind='fix_forward') AS fix_forwards
        FROM pr_outcome_attributions a
        INNER JOIN pr_lifecycle_metrics m
          ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
        WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
          AND m.state='merged' AND m.target_is_default_branch=1
-         AND a.detected_at >= ? AND a.detected_at <= ?`,
+         AND a.detected_at >= ? AND a.detected_at <= ?
+       GROUP BY 1`,
       repositoryId, startIso, endIso,
     );
-    for (const a of attrs) {
-      const b = bucketOf(typeof a.detected_at === 'string' ? a.detected_at : null);
+    for (const row of attrs) {
+      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
       if (!b) continue;
-      const kind = String(a.outcome_kind);
-      if (kind === 'revert') b.reverts.add(Number(a.target_pr_number));
-      else if (kind === 'fix_forward') b.fixForwards++;
+      b.reverts = Number(row.reverts || 0);
+      b.fixForwards = Number(row.fix_forwards || 0);
     }
   }
 
   {
     const findings = await fastAll(store,
-      `SELECT actionable, resolved_at, dismissed_at, created_at
+      `SELECT ${weekUtc('created_at')} AS wk,
+              count(*) AS total,
+              count(*) FILTER (WHERE resolved_at IS NOT NULL) AS resolved,
+              count(*) FILTER (WHERE dismissed_at IS NOT NULL) AS dismissed
        FROM pr_ai_review_findings
-       WHERE repository_id=? AND created_at >= ? AND created_at <= ?`,
+       WHERE repository_id=? AND created_at >= ? AND created_at <= ?
+       GROUP BY 1`,
       repositoryId, startIso, endIso,
     );
     for (const row of findings) {
-      const b = bucketOf(typeof row.created_at === 'string' ? row.created_at : null);
-      if (b) b.findings.push(row);
+      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+      if (!b) continue;
+      b.findingsTotal = Number(row.total || 0);
+      b.findingsResolved = Number(row.resolved || 0);
+      b.findingsDismissed = Number(row.dismissed || 0);
     }
   }
 
   {
-    const issueRows = await fastAll(store,
-      `SELECT created_at, closed_at
-       FROM issue_lifecycle_metrics
-       WHERE repository_id=? AND (
-         (created_at >= ? AND created_at <= ?) OR (closed_at >= ? AND closed_at <= ?)
-       )`,
+    const issueBase = `WHERE repository_id=? AND (
+        (created_at >= ? AND created_at <= ?) OR (closed_at >= ? AND closed_at <= ?)
+      )`;
+    const created = await fastAll(store,
+      `SELECT ${weekUtc('created_at')} AS wk, count(*) AS n
+       FROM issue_lifecycle_metrics ${issueBase} AND created_at IS NOT NULL
+       GROUP BY 1`,
       repositoryId, startIso, endIso, startIso, endIso,
     );
-    for (const row of issueRows) {
-      if (typeof row.created_at === 'string') {
-        const b = bucketOf(row.created_at);
-        if (b) b.issueCreated++;
-      }
-      if (typeof row.closed_at === 'string' && row.closed_at >= startIso && row.closed_at <= endIso) {
-        const b = bucketOf(row.closed_at);
-        if (b) {
-          b.issueClosed++;
-          const h = hoursBetween(typeof row.created_at === 'string' ? row.created_at : null, row.closed_at);
-          if (h !== null) b.issueCloseHours.push(h);
-        }
-      }
+    for (const row of created) {
+      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+      if (b) b.issueCreated = Number(row.n || 0);
+    }
+    const closed = await fastAll(store,
+      `SELECT ${weekUtc('closed_at')} AS wk, count(*) AS n,
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (closed_at - created_at)) / 3600)) AS p50
+       FROM issue_lifecycle_metrics ${issueBase}
+         AND closed_at IS NOT NULL AND closed_at >= ? AND closed_at <= ?
+       GROUP BY 1`,
+      repositoryId, startIso, endIso, startIso, endIso, startIso, endIso,
+    );
+    for (const row of closed) {
+      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+      if (!b) continue;
+      b.issueClosed = Number(row.n || 0);
+      b.issueCloseP50 = pct2(row.p50);
     }
   }
 
@@ -844,32 +947,11 @@ export async function getRepositoryDeliveryTimeseries(
   const keys = [...bucketMap.keys()].sort();
   return keys.map(weekStart => {
     const b = bucketMap.get(weekStart)!;
-    const defaultMerged = b.merged.filter(r => Number(r.target_is_default_branch) === 1);
-    const durations = defaultMerged.map(mergeDurationHours).filter((v): v is number => v !== null);
-    let formal = 0;
-    let human = 0;
-    let ai = 0;
-    let reviewed = 0;
-    for (const r of defaultMerged) {
-      const a = rowFormalApprovals(r);
-      if (a.formal) formal++;
-      if (a.human) human++;
-      if (a.ai) ai++;
-      if (
-        (typeof r.first_effective_feedback_at === 'string' && r.first_effective_feedback_at)
-        || (typeof r.first_ai_review_at === 'string' && r.first_ai_review_at)
-        || (typeof r.first_human_review_at === 'string' && r.first_human_review_at)
-      ) reviewed++;
-    }
-    const mergedCount = defaultMerged.length;
-    const revertsCount = b.reverts.size;
-    const ttfrHours = b.ttfr.map(t => t.hours);
-    const findingsTotal = b.findings.length;
-    const findingsResolved = b.findings.filter(f => f.resolved_at != null).length;
-    const findingsDismissed = b.findings.filter(f => f.dismissed_at != null).length;
-    const everConflicted = defaultMerged.filter(r => Number(r.ever_conflicted) === 1).length;
-    let conflictRatio: number | null = null;
-    if (b.dailyRows > 0 && b.dailyOpen > 0) conflictRatio = round1((b.dailyConflicted / b.dailyOpen) * 100);
+    const mergedCount = b.mergedCount;
+    const revertsCount = b.reverts;
+    const conflictRatio = b.dailyRows > 0 && b.dailyOpen > 0
+      ? round1((b.dailyConflicted / b.dailyOpen) * 100)
+      : null;
     // CI gate signals for the week.
     let ciFirstPass: number | null = null;
     let ciRerun: number | null = null;
@@ -885,10 +967,14 @@ export async function getRepositoryDeliveryTimeseries(
       let firstGreen = 0;
       let rerun = 0;
       for (const list of groups.values()) {
-        const latest = [...list].sort((x, y) => String(y.concluded_at).localeCompare(String(x.concluded_at)))[0]?.head_sha;
-        const latestRows = list.filter(r => String(r.head_sha || '') === String(latest || ''));
+        let latestRow = list[0]!;
+        for (let i = 1; i < list.length; i++) {
+          if (String(list[i]!.concluded_at).localeCompare(String(latestRow.concluded_at)) > 0) latestRow = list[i]!;
+        }
+        const latest = latestRow.head_sha;
         const byWf = new Map<string, Row[]>();
-        for (const r of latestRows) {
+        for (const r of list) {
+          if (String(r.head_sha || '') !== String(latest || '')) continue;
           const wf = String(r.workflow_key || r.workflow_name || '');
           const arr = byWf.get(wf) ?? [];
           arr.push(r);
@@ -906,41 +992,47 @@ export async function getRepositoryDeliveryTimeseries(
       }
       ciFirstPass = pct(firstGreen, groups.size);
       ciRerun = pct(rerun, groups.size);
-      const ciHours = b.ciRows.map(r => {
+      const ciHours: number[] = [];
+      for (const r of b.ciRows) {
         const ms = Number(r.duration_ms);
-        return Number.isFinite(ms) && ms > 0 ? ms / 3_600_000 : hoursBetween(
-          typeof r.started_at === 'string' ? r.started_at : null,
-          typeof r.concluded_at === 'string' ? r.concluded_at : null,
-        );
-      }).filter((v): v is number => v !== null);
+        if (Number.isFinite(ms) && ms > 0) {
+          ciHours.push(ms / 3_600_000);
+        } else {
+          const h = hoursBetween(
+            typeof r.started_at === 'string' ? r.started_at : null,
+            typeof r.concluded_at === 'string' ? r.concluded_at : null,
+          );
+          if (h !== null) ciHours.push(h);
+        }
+      }
       ciP50 = percentile(ciHours, 50);
     }
     return {
       week_start: weekStart,
       merged_count: mergedCount,
-      merge_p50_hours: percentile(durations, 50),
-      merge_p90_hours: percentile(durations, 90),
+      merge_p50_hours: b.mergeP50,
+      merge_p90_hours: b.mergeP90,
       reverts_count: revertsCount,
       revert_rate_per_1k: mergedCount > 0 ? round2((revertsCount / mergedCount) * 1000) : 0,
       fix_forward_count: b.fixForwards,
-      formal_approved_rate_pct: mergedCount > 0 ? round1((formal / mergedCount) * 100) : null,
-      human_approved_rate_pct: mergedCount > 0 ? round1((human / mergedCount) * 100) : null,
-      ai_approved_rate_pct: mergedCount > 0 ? round1((ai / mergedCount) * 100) : null,
-      opened_count: b.opened.length > 0 ? b.opened.length : null,
-      closed_unmerged_count: b.closedUnmerged.length > 0 ? b.closedUnmerged.length : null,
-      ttfr_p50_hours: percentile(ttfrHours, 50),
-      ttfr_p90_hours: percentile(ttfrHours, 90),
-      feedback_within_30m_pct: pct(b.ttfr.filter(t => t.hours <= 0.5).length, b.ttfr.length),
-      feedback_within_1h_pct: pct(b.ttfr.filter(t => t.hours <= 1).length, b.ttfr.length),
+      formal_approved_rate_pct: mergedCount > 0 ? round1((b.formal / mergedCount) * 100) : null,
+      human_approved_rate_pct: mergedCount > 0 ? round1((b.human / mergedCount) * 100) : null,
+      ai_approved_rate_pct: mergedCount > 0 ? round1((b.ai / mergedCount) * 100) : null,
+      opened_count: b.opened > 0 ? b.opened : null,
+      closed_unmerged_count: b.closedUnmerged > 0 ? b.closedUnmerged : null,
+      ttfr_p50_hours: b.ttfrP50,
+      ttfr_p90_hours: b.ttfrP90,
+      feedback_within_30m_pct: pct(b.ttfrWithin30, b.ttfrCount),
+      feedback_within_1h_pct: pct(b.ttfrWithin1, b.ttfrCount),
       conflict_ratio_pct: conflictRatio,
-      ever_conflicted_rate_pct: pct(everConflicted, mergedCount),
-      review_coverage_rate_pct: pct(reviewed, mergedCount),
-      bare_merge_rate_pct: pct(mergedCount - reviewed, mergedCount),
-      ai_resolution_rate_pct: pct(findingsResolved, findingsTotal),
-      ai_dismissed_rate_pct: pct(findingsDismissed, findingsTotal),
+      ever_conflicted_rate_pct: pct(b.everConflicted, mergedCount),
+      review_coverage_rate_pct: pct(b.reviewed, mergedCount),
+      bare_merge_rate_pct: pct(mergedCount - b.reviewed, mergedCount),
+      ai_resolution_rate_pct: pct(b.findingsResolved, b.findingsTotal),
+      ai_dismissed_rate_pct: pct(b.findingsDismissed, b.findingsTotal),
       issue_created_count: b.issueCreated > 0 ? b.issueCreated : null,
       issue_closed_count: b.issueClosed > 0 ? b.issueClosed : null,
-      issue_close_p50_hours: percentile(b.issueCloseHours, 50),
+      issue_close_p50_hours: b.issueCloseP50,
       ci_first_pass_rate_pct: ciFirstPass,
       ci_rerun_rate_pct: ciRerun,
       ci_duration_p50_hours: ciP50,
