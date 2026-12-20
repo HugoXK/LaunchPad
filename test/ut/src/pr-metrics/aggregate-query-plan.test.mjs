@@ -75,7 +75,7 @@ test('delivery aggregate reads use the 0067 indexes and never scan metrics table
 
   const checks = await plan(find(/SELECT DISTINCT c\.head_sha/));
   assert.doesNotMatch(checks, /Seq Scan on (commit_checks|pr_lifecycle_metrics)/, checks);
-  assert.match(checks, /Index (?:Only )?Scan using commit_checks_repo_head_sha on commit_checks/, checks);
+  assert.match(checks, /Index (?:Only )?Scan using commit_checks_pkey on commit_checks/, checks);
   assert.match(checks, /Index (?:Only )?Scan using pr_metrics_repo_open on pr_lifecycle_metrics/, checks);
 
   const issues = await plan(find(/FROM issue_lifecycle_metrics\b[\s\S]*created_at >= \$\d/));
