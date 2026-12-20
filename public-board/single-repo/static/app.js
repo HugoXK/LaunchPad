@@ -256,6 +256,154 @@
     if (focusBucket != null) document.querySelector(`.age-key[data-age-tab="${tab}"][data-age-filter="${focusBucket}"]`)?.focus({ preventScroll: true });
     window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });
   }
+  // Single-repo observability reads the same sanitized projection as the public Dashboard
+  // (/dashboard/): only aggregate counts, ratios and window labels are rendered. Titles, logins,
+  // bodies, file paths and task ids never enter this block; missing observability stays unknown
+  // instead of rendering zeroes.
+  function renderDeliveryObservability(obs, trend) {
+    if (!obs || typeof obs !== 'object') {
+      return `<div data-testid="public-board-delivery-observability" data-observability="missing">
+        ${sectionHead('交付效能全链路观测', '旧快照兼容')}
+        <div class="card" data-testid="public-board-observability-empty">
+          <h3>交付效能全链路观测<span class="sub">缺失不回退为 0</span></h3>
+          <div class="empty">当前已发布快照未包含观测数据（observability），本区块保持未知、不做 0 值填充；待看板重新采集或旧快照升级后展示。</div>
+        </div>
+      </div>`;
+    }
+    const win = obs.window || {};
+    const f = obs.funnel || {};
+    const wip = obs.wip || {};
+    const buckets = wip.aging_buckets || {};
+    const dwell = obs.dwell || {};
+    const ttfr = dwell.ttfr || {};
+    const conf = obs.conflicts || {};
+    const q = obs.quality_review || {};
+    const ai = obs.ai_review || {};
+    const roi = obs.ai_roi || {};
+    const iss = obs.issues || {};
+    const ci = obs.ci_gate || {};
+    const signed = (v) => (v == null ? '—' : Number(v) > 0 ? `+${n(v)}` : n(v));
+    const perK = (v) => (v == null ? '—' : `${Number(v).toFixed(1)}‰`);
+    const dwellPair = (summary = {}) => `P50 ${hours(summary.p50_hours)} / P90 ${hours(summary.p90_hours)}`;
+    const dwellTile = (label, summary = {}) => ({ label, value: `P50 ${hours(summary.p50_hours)}`, sub: `P90 ${hours(summary.p90_hours)} · 样本 ${n(summary.samples)}` });
+    const obsCard = (testid, title, sub, body) => `<div class="card" data-testid="${testid}"><h3>${esc(title)}${sub ? `<span class="sub">${esc(sub)}</span>` : ''}</h3>${body}</div>`;
+    const unavailable = (text) => `<div class="empty">${esc(text)}</div>`;
+    const cards = [];
+
+    const authorRows = [['人类', f.human || {}], ['Bot', f.bot || {}]].map(([label, kind]) => `<tr>
+      <td>${esc(label)}</td>
+      <td class="num">${n(kind.prs)}</td>
+      <td class="num">${n(kind.merged)}</td>
+      <td class="num">${n(kind.closed_unmerged)}</td>
+      <td class="num">${pct(kind.adoption_rate_pct)}</td>
+      <td class="num">${perK(kind.revert_rate_per_1k)}</td>
+      <td class="num">${pct(kind.multi_round_adoption_rate_pct)}</td>
+    </tr>`).join('');
+    cards.push(obsCard('public-board-observability-funnel', '交付漏斗', '窗口内 PR 新建、默认分支合入、关闭未合入与净积压变化，并拆分人类与 Bot 作者',
+      tiles([
+        { label: '新建 PR', value: n(f.opened), sub: `默认分支新建 ${n(f.opened_default)}` },
+        { label: '默认分支合入', value: n(f.merged_default), sub: `其他分支合入 ${n(f.merged_other)}` },
+        { label: '关闭未合入', value: n(f.closed_unmerged), sub: `关闭未合入率 ${pct(f.closed_unmerged_rate_pct)}` },
+        { label: '净积压变化', value: signed(f.net_backlog_change), sub: `开放 ${n(wip.open_total)}（草稿 ${n(wip.draft)} · 非草稿 ${n(wip.non_draft)}）` },
+      ]) + `<div class="table-wrap" style="margin-top:10px"><table data-testid="public-board-observability-funnel-table" style="min-width:520px">
+        <thead><tr><th>作者类型</th><th class="num">PR 数</th><th class="num">合入</th><th class="num">关闭未合入</th><th class="num">采纳率</th><th class="num">回退率</th><th class="num">多轮采纳率</th></tr></thead>
+        <tbody>${authorRows}</tbody>
+      </table></div>`));
+
+    cards.push(obsCard('public-board-observability-dwell', '生命周期停留', 'Draft → Ready → 首次有效反馈（TTFR）→ 正式批准 → 合入的分段耗时',
+      tiles([
+        dwellTile('Draft → Ready', dwell.draft_to_ready),
+        dwellTile('准备就绪 → 首次有效反馈（TTFR）', ttfr),
+        dwellTile('检视 → 正式批准', dwell.review_to_approval),
+        dwellTile('获批 → 合入', dwell.approval_to_merge),
+        { label: 'TTFR ≤ 30 分钟', value: pct(ttfr.within_30m_pct), sub: `样本 ${n(ttfr.samples)}` },
+        { label: 'TTFR ≤ 1 小时', value: pct(ttfr.within_1h_pct), sub: `样本 ${n(ttfr.samples)}` },
+        { label: '工作时段 TTFR', value: dwellPair(ttfr.working_hours), sub: `样本 ${n(ttfr.working_hours?.samples)}` },
+        { label: '非工作时段 TTFR', value: dwellPair(ttfr.non_working_hours), sub: `样本 ${n(ttfr.non_working_hours?.samples)}` },
+      ]) + `<p class="muted small" style="margin:8px 0 0">检视往返 P50 ${n(dwell.review_rounds?.p50)} 轮 / P95 ${n(dwell.review_rounds?.p95)} 轮（样本 ${n(dwell.review_rounds?.samples)}）· Changes requested 比率 ${pct(dwell.changes_requested_rate_pct)}（样本 ${n(dwell.changes_requested_samples)}）· Ready → 合入 ${dwellPair(dwell.ready_to_merge)}（样本 ${n(dwell.ready_to_merge?.samples)}）</p>`));
+
+    cards.push(obsCard('public-board-observability-aging', '开放 PR 老化与等待', '当前开放 PR 的老化分桶、等待对象与总量；不含 PR 标题或作者',
+      bars([
+        { label: '< 24 小时', value: buckets.lt_24h, valueText: n(buckets.lt_24h) },
+        { label: '1 ~ 3 天', value: buckets.d1_3, valueText: n(buckets.d1_3) },
+        { label: '3 ~ 7 天', value: buckets.d3_7, valueText: n(buckets.d3_7) },
+        { label: '> 7 天', value: buckets.gt_7d, valueText: n(buckets.gt_7d) },
+      ]) + `<div style="margin-top:10px">${tiles([
+        { label: '开放 PR', value: n(wip.open_total), sub: `草稿 ${n(wip.draft)} · 非草稿 ${n(wip.non_draft)}` },
+        { label: '等待检视', value: n(wip.waiting_review) },
+        { label: '等待作者', value: n(wip.waiting_author) },
+        { label: '等待 CI', value: n(wip.waiting_ci) },
+        { label: '存在冲突', value: n(wip.conflicted) },
+      ])}</div>`));
+
+    cards.push(obsCard('public-board-observability-conflicts', '冲突与解冲', '开放冲突率、合入前曾冲突占比与单 PR 解冲次数；热点文件仅展示数量',
+      tiles([
+        { label: '开放 PR 冲突率', value: pct(conf.open_conflict_ratio_pct), sub: `${n(conf.conflicted)}/${n(conf.open_non_draft)} 开放非草稿` },
+        { label: '合入前曾经冲突率', value: pct(conf.ever_conflicted_rate_pct), sub: `样本 ${n(conf.ever_conflicted_merged_samples)}` },
+        { label: '单 PR 解冲次数', value: `P50 ${n(conf.resolution_count?.p50)} / P90 ${n(conf.resolution_count?.p90)}`, sub: `样本 ${n(conf.resolution_count?.samples)}` },
+        { label: '冲突热点文件', value: conf.hotspots_available ? `${n(conf.hotspots_count)} 个` : '暂不可用', sub: '仅展示数量，不含文件路径' },
+      ])));
+
+    cards.push(obsCard('public-board-observability-quality', '审阅质量与 AI 投入', '默认分支合入 PR 的审阅覆盖、裸合、正式批准拆解、短期返工文件数与 AI 非工作时段占比',
+      tiles([
+        { label: '审阅覆盖率', value: pct(q.review_coverage_rate_pct), sub: `合入样本 ${n(q.merged_default_samples)}` },
+        { label: '零审阅裸合率', value: pct(q.bare_merge_rate_pct), sub: `裸合 ${n(q.bare_merge_count)} 个` },
+        { label: '非作者正式批准率', value: pct(q.formal_approved_rate_pct), sub: `人类 ${pct(q.human_approved_rate_pct)} · AI ${pct(q.ai_approved_rate_pct)}` },
+        { label: '短期返工文件', value: `${n(q.short_term_rework_files_count)} 个`, sub: '仅展示数量，不含路径' },
+        {
+          label: 'AI 检视',
+          value: ai.available ? `${n(ai.findings_total)} 条发现` : '暂不可用',
+          sub: ai.available
+            ? `必须修复 ${n(ai.must_fix_total)}（已解决 ${n(ai.must_fix_resolved_total)}）· 已解决 ${n(ai.resolved_total)} · 驳回 ${n(ai.dismissed_total)} · 修复率 ${pct(ai.resolution_rate_pct)} · 必须修复修复率 ${pct(ai.must_fix_resolution_rate_pct)} · 驳回率 ${pct(ai.dismissed_rate_pct)}`
+            : '暂未采集到 AI 检视发现数据',
+        },
+        { label: 'AI 非工作时段占比', value: pct(roi.non_working_share_pct), sub: `样本 ${n(roi.non_working_samples)}` },
+      ])));
+
+    cards.push(obsCard('public-board-observability-issues', 'Issue 生命周期', 'Issue 新建、关闭、积压、首次响应覆盖率、TTFR 与关闭周期',
+      iss.available
+        ? tiles([
+            { label: '新建 Issue', value: n(iss.opened) },
+            { label: '关闭 Issue', value: n(iss.closed) },
+            { label: '开放积压', value: n(iss.open_backlog), sub: `净变化 ${signed(iss.net_change)}` },
+            { label: '首次响应覆盖率', value: pct(iss.response_coverage_pct) },
+            dwellTile('Issue TTFR', iss.ttfr),
+            dwellTile('Issue 关闭周期', iss.close_cycle),
+            dwellTile('Issue Lead Time', iss.lead_time),
+            { label: '等待人工决策', value: `均值 ${hours(iss.waiting_human_avg_hours)}`, sub: `P90 ${hours(iss.waiting_human_p90_hours)}` },
+          ])
+          + `<p class="muted small" style="margin:8px 0 0">TTFR ≤ 30 分钟 ${pct(iss.ttfr?.within_30m_pct)} · ≤ 1 小时 ${pct(iss.ttfr?.within_1h_pct)} · 工作时段 ${dwellPair(iss.ttfr?.working_hours)} · 非工作时段 ${dwellPair(iss.ttfr?.non_working_hours)}</p>`
+        : unavailable('暂未采集到 Issue 生命周期观测数据。')));
+
+    cards.push(obsCard('public-board-observability-ci-gate', 'CI 门禁', '采集到的 PR 门禁 workflow_run 首次通过率、重跑浪费率与耗时',
+      ci.available
+        ? tiles([
+            { label: '首次通过率', value: pct(ci.first_pass_rate_pct), sub: `运行 ${n(ci.runs)} 次` },
+            { label: '重跑浪费率', value: pct(ci.rerun_waste_rate_pct) },
+            dwellTile('门禁耗时', ci.duration),
+            { label: '合并队列出队率', value: ci.queue_exit_available ? pct(ci.queue_exit_rate_pct) : '暂不可用', sub: ci.queue_exit_available ? '' : '需 Merge Queue 事件采集' },
+          ])
+        : unavailable('暂未采集到 PR 门禁 CI 运行数据。')));
+
+    const trendRows = Array.isArray(trend) ? trend.filter((p) => p && typeof p === 'object') : [];
+    if (trendRows.length) {
+      const trendBody = trendRows.map((p) => `<tr>
+        <td>${esc(String(p.week_start || '—').slice(0, 10))}</td>
+        <td class="num">${n(p.merged_count)}</td>
+        <td class="num">${hours(p.merge_p50_hours)}</td>
+        <td class="num">${perK(p.revert_rate_per_1k)}</td>
+        <td class="num">${pct(p.ci_first_pass_rate_pct)}</td>
+      </tr>`).join('');
+      cards.push(obsCard('public-board-observability-trend', '周度趋势', '近 12 周聚合序列（UTC 周起点，仅含汇总计数与比率）',
+        `<div class="table-wrap"><table style="min-width:520px"><thead><tr><th>周起点</th><th class="num">合入数</th><th class="num">合入 P50 耗时</th><th class="num">回退率</th><th class="num">CI 首次通过率</th></tr></thead><tbody>${trendBody}</tbody></table></div>`));
+    }
+
+    return `<div data-testid="public-board-delivery-observability" data-observability="present">
+      ${sectionHead('交付效能全链路观测', '仅含脱敏汇总计数与比率')}
+      <p class="muted small" data-testid="public-board-observability-meta" style="margin:0 0 10px">定义版本 ${esc(obs.definitions_version || '—')} · 窗口 ${esc(win.from || '—')} ~ ${esc(win.to || '—')}（${n(win.days)} 天）· 与公开 Dashboard 交付效能视图共用同一脱敏聚合源；不含 PR/Issue 标题、作者登录名、正文、文件路径或任务 ID。</p>
+      <div class="grid one">${cards.join('')}</div>
+    </div>`;
+  }
   function renderOverview(snap) {
     const S = snap.sections;
     const iss = S.issues?.data, prs = S.prs?.data, ci = S.ci?.data, ops = S.ops?.data;
@@ -375,6 +523,7 @@
         },
       ])}</div>`;
     }
+    html += renderDeliveryObservability(dh?.observability || null, dh?.weekly_trend || []);
 
     const releaseRows = releases.slice(0, 3).map((release) => {
       const run = validation(release);
