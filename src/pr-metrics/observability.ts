@@ -162,7 +162,7 @@ function effectiveFeedbackFromEvents(
 export async function computeDeliveryObservability(
   store: Store,
   repositoryId: string,
-  options: { fromIso: string; toIso: string; nowMs?: number; defaultBranch?: string },
+  options: { fromIso: string; toIso: string; nowMs?: number; defaultBranch?: string; openRows?: Promise<Row[]> },
 ): Promise<DeliveryObservability> {
   const fromIso = options.fromIso;
   const toIso = options.toIso;
@@ -205,7 +205,7 @@ export async function computeDeliveryObservability(
        AND m.merged_at >= ? AND m.merged_at <= ?`,
     repositoryId, fromIso, toIso,
   );
-  const openPromise = fastAll(store,
+  const openPromise = options.openRows ?? fastAll(store,
     `SELECT pr_number, title, is_draft, is_bot_pr, author_login, head_ref, head_sha, mergeable_state,
             created_at, ready_for_review_at, review_rounds, latest_ai_review_verdict, author_github_id
      FROM pr_lifecycle_metrics
@@ -250,16 +250,28 @@ export async function computeDeliveryObservability(
        AND (m.state='open' OR m.merged_at >= ? OR m.closed_at >= ?)`,
     repositoryId, toIso, fromIso, fromIso,
   );
-  const reworkAttrPromise = fastAll(store,
-    `SELECT a.target_pr_number, a.detected_at, m.merged_at
-     FROM pr_outcome_attributions a
-     INNER JOIN pr_lifecycle_metrics m
-       ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
-     WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
-       AND a.outcome_kind IN ('revert','fix_forward')
-       AND m.state='merged' AND m.target_is_default_branch=1
-       AND a.detected_at >= ? AND a.detected_at <= ?`,
-    repositoryId, fromIso, toIso,
+  const reworkFilesPromise = fastAll(store,
+    `WITH targets AS (
+       SELECT DISTINCT a.target_pr_number
+       FROM pr_outcome_attributions a
+       INNER JOIN pr_lifecycle_metrics m
+         ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
+       WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
+         AND a.outcome_kind IN ('revert','fix_forward')
+         AND m.state='merged' AND m.target_is_default_branch=1
+         AND a.detected_at >= ? AND a.detected_at <= ?
+         AND m.merged_at IS NOT NULL
+         AND EXTRACT(EPOCH FROM (a.detected_at - m.merged_at)) BETWEEN 0 AND 1209600
+     )
+     SELECT f.path, count(*) AS n
+     FROM pr_lifecycle_files f
+     INNER JOIN pr_lifecycle_metrics t
+       ON t.repository_id = f.repository_id AND t.pr_number = f.pr_number
+     WHERE f.repository_id=? AND t.repository_id=?
+       AND (t.fix_forward_of_pr_number IN (SELECT target_pr_number FROM targets)
+         OR t.reverted_by_pr_number IN (SELECT target_pr_number FROM targets))
+     GROUP BY f.path ORDER BY n DESC, f.path ASC LIMIT 10`,
+    repositoryId, fromIso, toIso, repositoryId, repositoryId,
   );
   const findingsPromise = fastAll(store,
     `SELECT count(*) AS total,
@@ -582,31 +594,8 @@ export async function computeDeliveryObservability(
 
   const reworkFiles: Array<{ path: string; count: number }> = [];
   {
-    const attrRows = await reworkAttrPromise;
-    const targets: number[] = [];
-    for (const a of attrRows) {
-      const detectedMs = Date.parse(String(a.detected_at));
-      const mergedMs = Date.parse(String(a.merged_at || ''));
-      if (!Number.isFinite(detectedMs) || !Number.isFinite(mergedMs)) continue;
-      const diffDays = (detectedMs - mergedMs) / 86_400_000;
-      if (diffDays >= 0 && diffDays <= 14) targets.push(Number(a.target_pr_number));
-    }
-    if (targets.length) {
-      const placeholders = targets.map(() => '?').join(',');
-      const rows = await fastAll(store,
-        `SELECT f.path, count(*) AS n
-         FROM pr_lifecycle_files f
-         WHERE f.repository_id=?
-           AND f.pr_number IN (
-             SELECT pr_number FROM pr_lifecycle_metrics
-             WHERE repository_id=?
-               AND (fix_forward_of_pr_number IN (${placeholders}) OR reverted_by_pr_number IN (${placeholders}))
-           )
-         GROUP BY f.path ORDER BY n DESC, f.path ASC LIMIT 10`,
-        repositoryId, repositoryId, ...targets, ...targets,
-      );
-      for (const row of rows) reworkFiles.push({ path: String(row.path), count: Number(row.n || 0) });
-    }
+    const rows = await reworkFilesPromise;
+    for (const row of rows) reworkFiles.push({ path: String(row.path), count: Number(row.n || 0) });
   }
 
   // ---- 6. AI review findings resolution ----

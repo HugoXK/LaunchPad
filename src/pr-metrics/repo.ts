@@ -27,10 +27,14 @@ export async function fastAll(store: Store, text: string, ...params: unknown[]):
   const values = params.map(value => value === undefined ? null : typeof value === 'bigint' ? value.toString() : value);
   const rows = await store.pg.sql.unsafe(pgText(text), values as never[]);
   const out = new Array<OldRow>(rows.length);
+  if (!rows.length) return out;
+  const columns = Object.keys(rows[0] as unknown as Record<string, unknown>);
+  const columnCount = columns.length;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i] as unknown as Record<string, unknown>;
     const shaped: OldRow = {};
-    for (const column in row) {
+    for (let c = 0; c < columnCount; c++) {
+      const column = columns[c]!;
       const value = row[column];
       if (value === null || value === undefined) shaped[column] = null;
       else if (typeof value === 'string' || typeof value === 'number') shaped[column] = value;

@@ -110,6 +110,7 @@ export async function getRepositoryDeliveryGuardrails(
   store: Store,
   repositoryId: string,
   nowMs = Date.now(),
+  preloaded?: { openRows?: Promise<Row[]> },
 ): Promise<RepositoryDeliveryGuardrails> {
   const sampledAt = new Date(nowMs).toISOString();
   const health = await readDeliveryHealthRow(store, repositoryId);
@@ -126,16 +127,19 @@ export async function getRepositoryDeliveryGuardrails(
   let openNonDraftCount = 0;
 
   {
-    const openRows = await fastAll(store,
-      `SELECT pr_number, title, is_bot_pr, author_login, head_ref, mergeable_state,
-              created_at, ready_for_review_at, is_high_risk, high_risk_source, high_risk_reasons
-       FROM pr_lifecycle_metrics
-       WHERE repository_id=? AND state='open' AND is_draft=0
-       ORDER BY COALESCE(ready_for_review_at, created_at) ASC`,
-      repositoryId,
-    );
-    openNonDraftCount = openRows.length;
-    for (const row of openRows) {
+    const openRows = preloaded?.openRows
+      ? await preloaded.openRows
+      : await fastAll(store,
+          `SELECT pr_number, title, is_bot_pr, author_login, head_ref, mergeable_state,
+                  created_at, ready_for_review_at, is_high_risk, high_risk_source, high_risk_reasons
+           FROM pr_lifecycle_metrics
+           WHERE repository_id=? AND state='open' AND is_draft=0
+           ORDER BY COALESCE(ready_for_review_at, created_at) ASC`,
+          repositoryId,
+        );
+    const openNonDraftRows = openRows.filter(row => Number(row.is_draft) !== 1);
+    openNonDraftCount = openNonDraftRows.length;
+    for (const row of openNonDraftRows) {
       const readyIso = (typeof row.ready_for_review_at === 'string' && row.ready_for_review_at)
         ? row.ready_for_review_at
         : String(row.created_at || sampledAt);
@@ -232,11 +236,25 @@ export async function getRepositoryDeliverySnapshot(
   // snapshot headline queries instead of waiting behind them.
   const repoRowPromise = fastGet(store, 'SELECT id, full_name FROM repositories WHERE id=?', repositoryId);
   const healthPromise = readDeliveryHealthRow(store, repositoryId);
-  const guardrailsPromise = getRepositoryDeliveryGuardrails(store, repositoryId, nowMs);
+  // Guardrails and observability both summarize open PRs; share one read so the same rows are not
+  // fetched, decoded and shaped twice.
+  const openRowsPromise = fastAll(store,
+    `SELECT pr_number, title, is_draft, is_bot_pr, author_login, head_ref, head_sha, mergeable_state,
+            created_at, ready_for_review_at, review_rounds, latest_ai_review_verdict, author_github_id,
+            is_high_risk, high_risk_source, high_risk_reasons
+     FROM pr_lifecycle_metrics
+     WHERE repository_id=? AND state='open'
+     ORDER BY COALESCE(ready_for_review_at, created_at) ASC`,
+    repositoryId,
+  );
+  const guardrailsPromise = getRepositoryDeliveryGuardrails(store, repositoryId, nowMs, {
+    openRows: openRowsPromise,
+  });
   const observabilityPromise = computeDeliveryObservability(store, repositoryId, {
     fromIso: cutoffWindow,
     toIso: sampledAt,
     nowMs,
+    openRows: openRowsPromise,
   });
 
   // Strictly default-branch merged PRs (target_is_default_branch = 1), aggregated in one row so only
