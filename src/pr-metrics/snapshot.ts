@@ -703,7 +703,10 @@ export async function getRepositoryDeliveryTimeseries(
     issueCreated: number;
     issueClosed: number;
     issueCloseP50: number | null;
-    ciRows: Row[];
+    ciGroups: number;
+    ciFirstGreen: number;
+    ciRerun: number;
+    ciP50: number | null;
     dailyOpen: number;
     dailyConflicted: number;
     dailyRows: number;
@@ -713,7 +716,8 @@ export async function getRepositoryDeliveryTimeseries(
     opened: 0, closedUnmerged: 0, reverts: 0, fixForwards: 0,
     ttfrCount: 0, ttfrP50: null, ttfrP90: null, ttfrWithin30: 0, ttfrWithin1: 0,
     findingsTotal: 0, findingsResolved: 0, findingsDismissed: 0,
-    issueCreated: 0, issueClosed: 0, issueCloseP50: null, ciRows: [],
+    issueCreated: 0, issueClosed: 0, issueCloseP50: null,
+    ciGroups: 0, ciFirstGreen: 0, ciRerun: 0, ciP50: null,
     dailyOpen: 0, dailyConflicted: 0, dailyRows: 0,
   });
   const bucketMap = new Map<string, Bucket>();
@@ -886,10 +890,67 @@ export async function getRepositoryDeliveryTimeseries(
     repositoryId, startIso, endIso, startIso, endIso, startIso, endIso,
   );
   const ciPromise = fastAll(store,
-    `SELECT pr_number, head_sha, run_attempt, workflow_key, workflow_name, conclusion, concluded_at, started_at, duration_ms
-     FROM pr_gate_ci_runs
-     WHERE repository_id=? AND concluded_at >= ? AND concluded_at <= ?`,
-    repositoryId, startIso, endIso,
+    `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e),
+     ci AS (
+       SELECT pr_number,
+              COALESCE(head_sha, '') AS head_sha,
+              CASE WHEN pr_number IS NOT NULL THEN 'pr:' || pr_number ELSE 'sha:' || COALESCE(head_sha, '') END AS grp_key,
+              run_attempt,
+              COALESCE(NULLIF(workflow_key, ''), NULLIF(workflow_name, ''), '') AS wf,
+              lower(COALESCE(conclusion, '')) AS conclusion,
+              concluded_at,
+              ${weekExpr('concluded_at')} AS wk_ts,
+              CASE WHEN duration_ms IS NOT NULL AND duration_ms > 0 THEN duration_ms / 3600000.0
+                   WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (concluded_at - started_at)) / 3600)
+                   ELSE NULL END AS hours,
+              ctid AS tid
+       FROM pr_gate_ci_runs, p
+       WHERE repository_id=? AND concluded_at >= p.s AND concluded_at <= p.e
+     ),
+     grp AS (
+       SELECT ci.*,
+              ROW_NUMBER() OVER (PARTITION BY wk_ts, grp_key ORDER BY concluded_at DESC, tid ASC) AS grp_rn
+       FROM ci
+     ),
+     latest AS (
+       SELECT wk_ts, grp_key, head_sha AS latest_sha FROM grp WHERE grp_rn = 1
+     ),
+     latest_rows AS (
+       SELECT c.wk_ts, c.grp_key, c.wf, c.conclusion, c.run_attempt, c.concluded_at, c.tid
+       FROM ci c
+       JOIN latest l ON l.wk_ts = c.wk_ts AND l.grp_key = c.grp_key AND l.latest_sha = c.head_sha
+     ),
+     wf_rows AS (
+       SELECT lr.*,
+              count(*) OVER (PARTITION BY wk_ts, grp_key, wf) AS wf_rows,
+              bool_or(run_attempt > 1) OVER (PARTITION BY wk_ts, grp_key, wf) AS any_rerun_attempt,
+              ROW_NUMBER() OVER (
+                PARTITION BY wk_ts, grp_key, wf
+                ORDER BY CASE WHEN run_attempt IS NULL OR run_attempt IN (0, 1) THEN 0 ELSE 1 END,
+                         concluded_at ASC, tid ASC
+              ) AS wf_rn
+       FROM latest_rows lr
+     ),
+     pr_flags AS (
+       SELECT wk_ts, grp_key,
+              bool_and(conclusion IN ('success', 'neutral', 'skipped')) FILTER (WHERE wf_rn = 1) AS ok,
+              bool_or(wf_rows > 1 OR any_rerun_attempt) FILTER (WHERE wf_rn = 1) AS has_rerun
+       FROM wf_rows GROUP BY wk_ts, grp_key
+     ),
+     week_ci AS (
+       SELECT wk_ts,
+              count(*) AS groups,
+              count(*) FILTER (WHERE ok) AS first_green,
+              count(*) FILTER (WHERE has_rerun) AS rerun
+       FROM pr_flags GROUP BY wk_ts
+     ),
+     week_dur AS (
+       SELECT wk_ts, percentile_cont(0.5) WITHIN GROUP (ORDER BY hours) AS ci_p50
+       FROM ci WHERE hours IS NOT NULL GROUP BY wk_ts
+     )
+     SELECT to_char(w.wk_ts, 'YYYY-MM-DD') AS wk, w.groups, w.first_green, w.rerun, d.ci_p50
+     FROM week_ci w LEFT JOIN week_dur d ON d.wk_ts = w.wk_ts`,
+    startIso, endIso, repositoryId,
   );
   const dailyPromise = fastAll(store,
     `SELECT snapshot_date, open_non_draft, conflicted
@@ -958,8 +1019,12 @@ export async function getRepositoryDeliveryTimeseries(
     b.issueCloseP50 = pct2(row.p50);
   }
   for (const row of ciRows) {
-    const b = bucketOf(typeof row.concluded_at === 'string' ? row.concluded_at : null);
-    if (b) b.ciRows.push(row);
+    const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+    if (!b) continue;
+    b.ciGroups = Number(row.groups || 0);
+    b.ciFirstGreen = Number(row.first_green || 0);
+    b.ciRerun = Number(row.rerun || 0);
+    b.ciP50 = pct2(row.ci_p50);
   }
   for (const row of dailyRows) {
     const date = typeof row.snapshot_date === 'string' ? row.snapshot_date.slice(0, 10) : '';
@@ -973,7 +1038,6 @@ export async function getRepositoryDeliveryTimeseries(
     b.dailyConflicted += Number(row.conflicted || 0);
   }
 
-  const passing = new Set(['success', 'neutral', 'skipped']);
   const keys = [...bucketMap.keys()].sort();
   return keys.map(weekStart => {
     const b = bucketMap.get(weekStart)!;
@@ -983,60 +1047,9 @@ export async function getRepositoryDeliveryTimeseries(
       ? round1((b.dailyConflicted / b.dailyOpen) * 100)
       : null;
     // CI gate signals for the week.
-    let ciFirstPass: number | null = null;
-    let ciRerun: number | null = null;
-    let ciP50: number | null = null;
-    if (b.ciRows.length) {
-      const groups = new Map<string, Row[]>();
-      for (const r of b.ciRows) {
-        const key = r.pr_number != null ? `pr:${r.pr_number}` : `sha:${r.head_sha || ''}`;
-        const arr = groups.get(key) ?? [];
-        arr.push(r);
-        groups.set(key, arr);
-      }
-      let firstGreen = 0;
-      let rerun = 0;
-      for (const list of groups.values()) {
-        let latestRow = list[0]!;
-        for (let i = 1; i < list.length; i++) {
-          if (String(list[i]!.concluded_at).localeCompare(String(latestRow.concluded_at)) > 0) latestRow = list[i]!;
-        }
-        const latest = latestRow.head_sha;
-        const byWf = new Map<string, Row[]>();
-        for (const r of list) {
-          if (String(r.head_sha || '') !== String(latest || '')) continue;
-          const wf = String(r.workflow_key || r.workflow_name || '');
-          const arr = byWf.get(wf) ?? [];
-          arr.push(r);
-          byWf.set(wf, arr);
-        }
-        let ok = true;
-        let hasRerun = false;
-        for (const arr of byWf.values()) {
-          const firstAttempt = arr.find(r => Number(r.run_attempt || 1) === 1) ?? arr[0]!;
-          if (!passing.has(String(firstAttempt.conclusion || '').toLowerCase())) ok = false;
-          if (arr.length > 1 || arr.some(r => Number(r.run_attempt || 1) > 1)) hasRerun = true;
-        }
-        if (byWf.size && ok) firstGreen++;
-        if (hasRerun) rerun++;
-      }
-      ciFirstPass = pct(firstGreen, groups.size);
-      ciRerun = pct(rerun, groups.size);
-      const ciHours: number[] = [];
-      for (const r of b.ciRows) {
-        const ms = Number(r.duration_ms);
-        if (Number.isFinite(ms) && ms > 0) {
-          ciHours.push(ms / 3_600_000);
-        } else {
-          const h = hoursBetween(
-            typeof r.started_at === 'string' ? r.started_at : null,
-            typeof r.concluded_at === 'string' ? r.concluded_at : null,
-          );
-          if (h !== null) ciHours.push(h);
-        }
-      }
-      ciP50 = percentile(ciHours, 50);
-    }
+    const ciFirstPass = pct(b.ciFirstGreen, b.ciGroups);
+    const ciRerun = pct(b.ciRerun, b.ciGroups);
+    const ciP50 = b.ciP50;
     return {
       week_start: weekStart,
       merged_count: mergedCount,
