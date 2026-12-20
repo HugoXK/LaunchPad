@@ -82,18 +82,16 @@ function approvalWaitHours(row: Row): number | null {
 }
 
 /**
- * SQL equivalent of `safeJsonArray(oldValue(column))`: approvals are stored by the collector as a JSON string
- * holding a JSON array (double-encoded), while imports may hold a JSON array. Non-arrays and invalid JSON yield [].
+ * Normalizes an approval JSON column the way `safeJsonArray(oldValue(column))` reads it: the collector stores a
+ * JSON string holding a JSON array (double-encoded), while imports may hold a JSON array; everything else is [].
  */
-function approverArraySql(column: string): string {
+function normalizedApproverArraySql(column: string): string {
   const text = `(${column} #>> '{}')`;
-  return `(SELECT CASE
+  return `CASE
     WHEN jsonb_typeof(${column}) = 'array' THEN ${column}
-    WHEN jsonb_typeof(${column}) = 'string' THEN (SELECT CASE
-      WHEN pg_input_is_valid(${text}, 'jsonb')
-        THEN (SELECT CASE WHEN jsonb_typeof(${text}::jsonb) = 'array' THEN ${text}::jsonb ELSE '[]'::jsonb END)
-      ELSE '[]'::jsonb END)
-    ELSE '[]'::jsonb END)`;
+    WHEN jsonb_typeof(${column}) = 'string' AND pg_input_is_valid(${text}, 'jsonb')
+      THEN CASE WHEN jsonb_typeof(${text}::jsonb) = 'array' THEN ${text}::jsonb ELSE '[]'::jsonb END
+    ELSE '[]'::jsonb END`;
 }
 
 function rowFormalApprovals(row: Row): { formal: boolean; human: boolean; ai: boolean } {
@@ -250,14 +248,18 @@ export async function getRepositoryDeliverySnapshot(
               GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600) AS duration_hours,
               CASE WHEN first_approved_at IS NULL THEN NULL
                    ELSE GREATEST(0, EXTRACT(EPOCH FROM (first_approved_at - COALESCE(ready_for_review_at, created_at))) / 3600) END AS approval_wait_hours,
-              EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('human_approver_ids')}) e WHERE jsonb_typeof(e) = 'string') AS human_approved,
-              EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('bot_approver_ids')}) e WHERE jsonb_typeof(e) = 'string') AS ai_approved,
-              (formal_non_author_approved = 1
-                OR EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('human_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')
-                OR EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('bot_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')) AS formal_approved
+              formal_non_author_approved,
+              ${normalizedApproverArraySql('human_approver_ids')} AS human_ids,
+              ${normalizedApproverArraySql('bot_approver_ids')} AS bot_ids
        FROM pr_lifecycle_metrics, p
        WHERE repository_id=? AND state='merged' AND target_is_default_branch=1
          AND merged_at >= p.c180 AND merged_at <= p.sampled
+     ),
+     f AS (
+       SELECT *,
+              (jsonb_array_length(human_ids) > 0 AND human_ids::text ~ '"') AS human_approved,
+              (jsonb_array_length(bot_ids) > 0 AND bot_ids::text ~ '"') AS ai_approved
+       FROM m
      )
      SELECT
        count(*) AS total_180,
@@ -272,11 +274,11 @@ export async function getRepositoryDeliverySnapshot(
        percentile_cont(0.95) WITHIN GROUP (ORDER BY review_rounds) FILTER (WHERE merged_at >= cw) AS rounds_p95,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY approval_wait_hours) FILTER (WHERE merged_at >= cw) AS wait_approval_p50,
        count(*) FILTER (WHERE merged_at >= c7) AS appr_7d_total,
-       count(*) FILTER (WHERE merged_at >= c7 AND formal_approved) AS appr_7d_formal,
+       count(*) FILTER (WHERE merged_at >= c7 AND (formal_non_author_approved = 1 OR human_approved OR ai_approved)) AS appr_7d_formal,
        count(*) FILTER (WHERE merged_at >= c7 AND human_approved) AS appr_7d_human,
        count(*) FILTER (WHERE merged_at >= c7 AND ai_approved) AS appr_7d_ai,
        count(*) FILTER (WHERE merged_at >= cw) AS appr_win_total,
-       count(*) FILTER (WHERE merged_at >= cw AND formal_approved) AS appr_win_formal,
+       count(*) FILTER (WHERE merged_at >= cw AND (formal_non_author_approved = 1 OR human_approved OR ai_approved)) AS appr_win_formal,
        count(*) FILTER (WHERE merged_at >= cw AND human_approved) AS appr_win_human,
        count(*) FILTER (WHERE merged_at >= cw AND ai_approved) AS appr_win_ai,
        count(*) FILTER (WHERE merged_at >= cw AND ai_approved AND NOT human_approved) AS appr_win_ai_only,
@@ -286,7 +288,7 @@ export async function getRepositoryDeliverySnapshot(
        percentile_cont(0.5) WITHIN GROUP (ORDER BY additions + deletions) FILTER (WHERE merged_at >= cw AND additions IS NOT NULL AND deletions IS NOT NULL) AS median_lines,
        count(*) FILTER (WHERE merged_at >= cw AND changed_files IS NOT NULL) AS size_file_samples,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY changed_files) FILTER (WHERE merged_at >= cw AND changed_files IS NOT NULL) AS median_files
-     FROM m`,
+     FROM f`,
     cutoff7d, cutoff30d, cutoffWindow, cutoff180d, sampledAt, repositoryId,
   );
   const merged7dCount = Number(mergedStats?.merged_7d || 0);
@@ -734,213 +736,218 @@ export async function getRepositoryDeliveryTimeseries(
     typeof value === 'number' && Number.isFinite(value) ? Number(value.toFixed(2)) : null
   );
   const weekUtc = (column: string) => `to_char(date_trunc('week', ${column} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`;
-  const prBase = `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e),
-    base AS (
-      SELECT m.* FROM pr_lifecycle_metrics m, p
-      WHERE m.repository_id=? AND (
-        (m.created_at >= p.s AND m.created_at <= p.e) OR
-        (m.ready_for_review_at >= p.s AND m.ready_for_review_at <= p.e) OR
-        (m.merged_at >= p.s AND m.merged_at <= p.e) OR
-        (m.closed_at >= p.s AND m.closed_at <= p.e)
-      )
+  const windowPredicate = (alias: string) => `(
+    (${alias}.created_at >= p.s AND ${alias}.created_at <= p.e) OR
+    (${alias}.ready_for_review_at >= p.s AND ${alias}.ready_for_review_at <= p.e) OR
+    (${alias}.merged_at >= p.s AND ${alias}.merged_at <= p.e) OR
+    (${alias}.closed_at >= p.s AND ${alias}.closed_at <= p.e))`;
+  const issueWhere = `WHERE repository_id=? AND (
+      (created_at >= ? AND created_at <= ?) OR (closed_at >= ? AND closed_at <= ?)
     )`;
-  const prBaseParams = [startIso, endIso, repositoryId] as const;
 
-  {
-    const rows = await fastAll(store,
-      `${prBase}
-       SELECT ${weekUtc('merged_at')} AS wk,
-              count(*) AS merged_count,
-              percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600)) AS p50,
-              percentile_cont(0.9) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600)) AS p90,
-              count(*) FILTER (WHERE formal_non_author_approved = 1
-                OR EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('human_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')
-                OR EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('bot_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')) AS formal,
-              count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('human_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')) AS human,
-              count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(${approverArraySql('bot_approver_ids')}) e WHERE jsonb_typeof(e) = 'string')) AS ai,
-              count(*) FILTER (WHERE first_effective_feedback_at IS NOT NULL OR first_ai_review_at IS NOT NULL OR first_human_review_at IS NOT NULL) AS reviewed,
-              count(*) FILTER (WHERE ever_conflicted = 1) AS ever_conflicted
-       FROM base
-       WHERE state='merged' AND target_is_default_branch=1 AND merged_at IS NOT NULL
-       GROUP BY 1`,
-      ...prBaseParams,
-    );
-    for (const row of rows) {
-      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
-      if (!b) continue;
-      b.mergedCount = Number(row.merged_count || 0);
-      b.mergeP50 = pct2(row.p50);
-      b.mergeP90 = pct2(row.p90);
-      b.formal = Number(row.formal || 0);
-      b.human = Number(row.human || 0);
-      b.ai = Number(row.ai || 0);
-      b.reviewed = Number(row.reviewed || 0);
-      b.everConflicted = Number(row.ever_conflicted || 0);
-    }
-    const opened = await fastAll(store,
-      `${prBase}
-       SELECT ${weekUtc('created_at')} AS wk, count(*) AS n
-       FROM base WHERE created_at IS NOT NULL GROUP BY 1`,
-      ...prBaseParams,
-    );
-    for (const row of opened) {
-      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
-      if (b) b.opened = Number(row.n || 0);
-    }
-    const closed = await fastAll(store,
-      `${prBase}
-       SELECT ${weekUtc('closed_at')} AS wk, count(*) AS n
-       FROM base WHERE state='closed' AND closed_at IS NOT NULL GROUP BY 1`,
-      ...prBaseParams,
-    );
-    for (const row of closed) {
-      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
-      if (b) b.closedUnmerged = Number(row.n || 0);
-    }
-    const ttfr = await fastAll(store,
-      `${prBase},
-       samples AS (
-         SELECT first_effective_feedback_at AS feedback_at,
-                GREATEST(0, EXTRACT(EPOCH FROM (first_effective_feedback_at - COALESCE(ready_for_review_at, created_at))) / 3600) AS hours
-         FROM base WHERE first_effective_feedback_at IS NOT NULL
-         UNION ALL
-         SELECT fb.feedback_at,
-                GREATEST(0, EXTRACT(EPOCH FROM (fb.feedback_at - fb.ready_at)) / 3600) AS hours
-         FROM (
-           SELECT (SELECT min(ev.occurred_at) FROM pr_lifecycle_events ev, p
-                   WHERE ev.repository_id = b.repository_id AND ev.pr_number = b.pr_number
-                     AND ev.occurred_at >= p.s AND ev.occurred_at <= p.e
-                     AND ev.occurred_at >= COALESCE(b.ready_for_review_at, b.created_at)
-                     AND (ev.event_type = 'ai_review_completed'
-                          OR (ev.event_type IN ('human_review_commented','human_changes_requested','human_approved') AND ev.actor_is_bot <> 1))
-                  ) AS feedback_at,
-                  COALESCE(b.ready_for_review_at, b.created_at) AS ready_at
-           FROM base b WHERE b.first_effective_feedback_at IS NULL
-         ) fb WHERE fb.feedback_at IS NOT NULL
-       )
-       SELECT ${weekUtc('feedback_at')} AS wk,
-              count(*) AS n,
-              percentile_cont(0.5) WITHIN GROUP (ORDER BY hours) AS p50,
-              percentile_cont(0.9) WITHIN GROUP (ORDER BY hours) AS p90,
-              count(*) FILTER (WHERE hours <= 0.5) AS within30,
-              count(*) FILTER (WHERE hours <= 1) AS within1
-       FROM samples GROUP BY 1`,
-      ...prBaseParams,
-    );
-    for (const row of ttfr) {
-      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
-      if (!b) continue;
-      b.ttfrCount = Number(row.n || 0);
-      b.ttfrP50 = pct2(row.p50);
-      b.ttfrP90 = pct2(row.p90);
-      b.ttfrWithin30 = Number(row.within30 || 0);
-      b.ttfrWithin1 = Number(row.within1 || 0);
-    }
+  const mergedPromise = fastAll(store,
+    `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e),
+     m AS (
+       SELECT merged_at, created_at, ready_for_review_at, first_effective_feedback_at,
+              first_ai_review_at, first_human_review_at, ever_conflicted, formal_non_author_approved,
+              ${normalizedApproverArraySql('human_approver_ids')} AS human_ids,
+              ${normalizedApproverArraySql('bot_approver_ids')} AS bot_ids
+       FROM pr_lifecycle_metrics, p
+       WHERE repository_id=? AND state='merged' AND target_is_default_branch=1 AND merged_at IS NOT NULL
+         AND ${windowPredicate('pr_lifecycle_metrics')}
+     ),
+     f AS (
+       SELECT *,
+              (jsonb_array_length(human_ids) > 0 AND human_ids::text ~ '"') AS human_approved,
+              (jsonb_array_length(bot_ids) > 0 AND bot_ids::text ~ '"') AS ai_approved
+       FROM m
+     )
+     SELECT ${weekUtc('merged_at')} AS wk,
+            count(*) AS merged_count,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600)) AS p50,
+            percentile_cont(0.9) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600)) AS p90,
+            count(*) FILTER (WHERE formal_non_author_approved = 1 OR human_approved OR ai_approved) AS formal,
+            count(*) FILTER (WHERE human_approved) AS human,
+            count(*) FILTER (WHERE ai_approved) AS ai,
+            count(*) FILTER (WHERE first_effective_feedback_at IS NOT NULL OR first_ai_review_at IS NOT NULL OR first_human_review_at IS NOT NULL) AS reviewed,
+            count(*) FILTER (WHERE ever_conflicted = 1) AS ever_conflicted
+     FROM f GROUP BY 1`,
+    startIso, endIso, repositoryId,
+  );
+  const openedPromise = fastAll(store,
+    `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e)
+     SELECT ${weekUtc('created_at')} AS wk, count(*) AS n
+     FROM pr_lifecycle_metrics, p
+     WHERE repository_id=? AND created_at IS NOT NULL AND ${windowPredicate('pr_lifecycle_metrics')}
+     GROUP BY 1`,
+    startIso, endIso, repositoryId,
+  );
+  const closedPromise = fastAll(store,
+    `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e)
+     SELECT ${weekUtc('closed_at')} AS wk, count(*) AS n
+     FROM pr_lifecycle_metrics, p
+     WHERE repository_id=? AND state='closed' AND closed_at IS NOT NULL AND ${windowPredicate('pr_lifecycle_metrics')}
+     GROUP BY 1`,
+    startIso, endIso, repositoryId,
+  );
+  const ttfrPromise = fastAll(store,
+    `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e),
+     base AS (
+       SELECT repository_id, pr_number, created_at, ready_for_review_at, first_effective_feedback_at
+       FROM pr_lifecycle_metrics, p
+       WHERE repository_id=? AND ${windowPredicate('pr_lifecycle_metrics')}
+     ),
+     samples AS (
+       SELECT first_effective_feedback_at AS feedback_at,
+              GREATEST(0, EXTRACT(EPOCH FROM (first_effective_feedback_at - COALESCE(ready_for_review_at, created_at))) / 3600) AS hours
+       FROM base WHERE first_effective_feedback_at IS NOT NULL
+       UNION ALL
+       SELECT fb.feedback_at,
+              GREATEST(0, EXTRACT(EPOCH FROM (fb.feedback_at - fb.ready_at)) / 3600) AS hours
+       FROM (
+         SELECT (SELECT min(ev.occurred_at) FROM pr_lifecycle_events ev, p
+                 WHERE ev.repository_id = b.repository_id AND ev.pr_number = b.pr_number
+                   AND ev.occurred_at >= p.s AND ev.occurred_at <= p.e
+                   AND ev.occurred_at >= COALESCE(b.ready_for_review_at, b.created_at)
+                   AND (ev.event_type = 'ai_review_completed'
+                        OR (ev.event_type IN ('human_review_commented','human_changes_requested','human_approved') AND ev.actor_is_bot <> 1))
+                ) AS feedback_at,
+                COALESCE(b.ready_for_review_at, b.created_at) AS ready_at
+         FROM base b WHERE b.first_effective_feedback_at IS NULL
+       ) fb WHERE fb.feedback_at IS NOT NULL
+     )
+     SELECT ${weekUtc('feedback_at')} AS wk,
+            count(*) AS n,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY hours) AS p50,
+            percentile_cont(0.9) WITHIN GROUP (ORDER BY hours) AS p90,
+            count(*) FILTER (WHERE hours <= 0.5) AS within30,
+            count(*) FILTER (WHERE hours <= 1) AS within1
+     FROM samples GROUP BY 1`,
+    startIso, endIso, repositoryId,
+  );
+  const attrsPromise = fastAll(store,
+    `SELECT ${weekUtc('a.detected_at')} AS wk,
+            count(DISTINCT a.target_pr_number) FILTER (WHERE a.outcome_kind='revert') AS reverts,
+            count(*) FILTER (WHERE a.outcome_kind='fix_forward') AS fix_forwards
+     FROM pr_outcome_attributions a
+     INNER JOIN pr_lifecycle_metrics m
+       ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
+     WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
+       AND m.state='merged' AND m.target_is_default_branch=1
+       AND a.detected_at >= ? AND a.detected_at <= ?
+     GROUP BY 1`,
+    repositoryId, startIso, endIso,
+  );
+  const findingsPromise = fastAll(store,
+    `SELECT ${weekUtc('created_at')} AS wk,
+            count(*) AS total,
+            count(*) FILTER (WHERE resolved_at IS NOT NULL) AS resolved,
+            count(*) FILTER (WHERE dismissed_at IS NOT NULL) AS dismissed
+     FROM pr_ai_review_findings
+     WHERE repository_id=? AND created_at >= ? AND created_at <= ?
+     GROUP BY 1`,
+    repositoryId, startIso, endIso,
+  );
+  const issueCreatedPromise = fastAll(store,
+    `SELECT ${weekUtc('created_at')} AS wk, count(*) AS n
+     FROM issue_lifecycle_metrics ${issueWhere} AND created_at IS NOT NULL
+     GROUP BY 1`,
+    repositoryId, startIso, endIso, startIso, endIso,
+  );
+  const issueClosedPromise = fastAll(store,
+    `SELECT ${weekUtc('closed_at')} AS wk, count(*) AS n,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (closed_at - created_at)) / 3600)) AS p50
+     FROM issue_lifecycle_metrics ${issueWhere}
+       AND closed_at IS NOT NULL AND closed_at >= ? AND closed_at <= ?
+     GROUP BY 1`,
+    repositoryId, startIso, endIso, startIso, endIso, startIso, endIso,
+  );
+  const ciPromise = fastAll(store,
+    `SELECT pr_number, head_sha, run_attempt, workflow_key, workflow_name, conclusion, concluded_at, started_at, duration_ms
+     FROM pr_gate_ci_runs
+     WHERE repository_id=? AND concluded_at >= ? AND concluded_at <= ?`,
+    repositoryId, startIso, endIso,
+  );
+  const dailyPromise = fastAll(store,
+    `SELECT snapshot_date, open_non_draft, conflicted
+     FROM repository_delivery_daily_snapshots
+     WHERE repository_id=? AND snapshot_date >= ? AND snapshot_date <= ?`,
+    repositoryId, startDate, endDate,
+  );
+  const [
+    mergedRows, openedRows, closedRows, ttfrRows, attrsRows, findingsRows,
+    issueCreatedRows, issueClosedRows, ciRows, dailyRows,
+  ] = await Promise.all([
+    mergedPromise, openedPromise, closedPromise, ttfrPromise, attrsPromise, findingsPromise,
+    issueCreatedPromise, issueClosedPromise, ciPromise, dailyPromise,
+  ]);
+
+  for (const row of mergedRows) {
+    const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+    if (!b) continue;
+    b.mergedCount = Number(row.merged_count || 0);
+    b.mergeP50 = pct2(row.p50);
+    b.mergeP90 = pct2(row.p90);
+    b.formal = Number(row.formal || 0);
+    b.human = Number(row.human || 0);
+    b.ai = Number(row.ai || 0);
+    b.reviewed = Number(row.reviewed || 0);
+    b.everConflicted = Number(row.ever_conflicted || 0);
   }
-
-  {
-    const attrs = await fastAll(store,
-      `SELECT ${weekUtc('a.detected_at')} AS wk,
-              count(DISTINCT a.target_pr_number) FILTER (WHERE a.outcome_kind='revert') AS reverts,
-              count(*) FILTER (WHERE a.outcome_kind='fix_forward') AS fix_forwards
-       FROM pr_outcome_attributions a
-       INNER JOIN pr_lifecycle_metrics m
-         ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
-       WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
-         AND m.state='merged' AND m.target_is_default_branch=1
-         AND a.detected_at >= ? AND a.detected_at <= ?
-       GROUP BY 1`,
-      repositoryId, startIso, endIso,
-    );
-    for (const row of attrs) {
-      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
-      if (!b) continue;
-      b.reverts = Number(row.reverts || 0);
-      b.fixForwards = Number(row.fix_forwards || 0);
-    }
+  for (const row of openedRows) {
+    const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+    if (b) b.opened = Number(row.n || 0);
   }
-
-  {
-    const findings = await fastAll(store,
-      `SELECT ${weekUtc('created_at')} AS wk,
-              count(*) AS total,
-              count(*) FILTER (WHERE resolved_at IS NOT NULL) AS resolved,
-              count(*) FILTER (WHERE dismissed_at IS NOT NULL) AS dismissed
-       FROM pr_ai_review_findings
-       WHERE repository_id=? AND created_at >= ? AND created_at <= ?
-       GROUP BY 1`,
-      repositoryId, startIso, endIso,
-    );
-    for (const row of findings) {
-      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
-      if (!b) continue;
-      b.findingsTotal = Number(row.total || 0);
-      b.findingsResolved = Number(row.resolved || 0);
-      b.findingsDismissed = Number(row.dismissed || 0);
-    }
+  for (const row of closedRows) {
+    const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+    if (b) b.closedUnmerged = Number(row.n || 0);
   }
-
-  {
-    const issueBase = `WHERE repository_id=? AND (
-        (created_at >= ? AND created_at <= ?) OR (closed_at >= ? AND closed_at <= ?)
-      )`;
-    const created = await fastAll(store,
-      `SELECT ${weekUtc('created_at')} AS wk, count(*) AS n
-       FROM issue_lifecycle_metrics ${issueBase} AND created_at IS NOT NULL
-       GROUP BY 1`,
-      repositoryId, startIso, endIso, startIso, endIso,
-    );
-    for (const row of created) {
-      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
-      if (b) b.issueCreated = Number(row.n || 0);
-    }
-    const closed = await fastAll(store,
-      `SELECT ${weekUtc('closed_at')} AS wk, count(*) AS n,
-              percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (closed_at - created_at)) / 3600)) AS p50
-       FROM issue_lifecycle_metrics ${issueBase}
-         AND closed_at IS NOT NULL AND closed_at >= ? AND closed_at <= ?
-       GROUP BY 1`,
-      repositoryId, startIso, endIso, startIso, endIso, startIso, endIso,
-    );
-    for (const row of closed) {
-      const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
-      if (!b) continue;
-      b.issueClosed = Number(row.n || 0);
-      b.issueCloseP50 = pct2(row.p50);
-    }
+  for (const row of ttfrRows) {
+    const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+    if (!b) continue;
+    b.ttfrCount = Number(row.n || 0);
+    b.ttfrP50 = pct2(row.p50);
+    b.ttfrP90 = pct2(row.p90);
+    b.ttfrWithin30 = Number(row.within30 || 0);
+    b.ttfrWithin1 = Number(row.within1 || 0);
   }
-
-  {
-    const ciRows = await fastAll(store,
-      `SELECT pr_number, head_sha, run_attempt, workflow_key, workflow_name, conclusion, concluded_at, started_at, duration_ms
-       FROM pr_gate_ci_runs
-       WHERE repository_id=? AND concluded_at >= ? AND concluded_at <= ?`,
-      repositoryId, startIso, endIso,
-    );
-    for (const row of ciRows) {
-      const b = bucketOf(typeof row.concluded_at === 'string' ? row.concluded_at : null);
-      if (b) b.ciRows.push(row);
-    }
+  for (const row of attrsRows) {
+    const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+    if (!b) continue;
+    b.reverts = Number(row.reverts || 0);
+    b.fixForwards = Number(row.fix_forwards || 0);
   }
-
-  {
-    const daily = await fastAll(store,
-      `SELECT snapshot_date, open_non_draft, conflicted
-       FROM repository_delivery_daily_snapshots
-       WHERE repository_id=? AND snapshot_date >= ? AND snapshot_date <= ?`,
-      repositoryId, startDate, endDate,
-    );
-    for (const row of daily) {
-      const date = typeof row.snapshot_date === 'string' ? row.snapshot_date.slice(0, 10) : '';
-      if (!date) continue;
-      const weekKey = weekKeyOfIso(date);
-      if (!weekKey) continue;
-      const b = bucketMap.get(weekKey);
-      if (!b) continue;
-      b.dailyRows++;
-      b.dailyOpen += Number(row.open_non_draft || 0);
-      b.dailyConflicted += Number(row.conflicted || 0);
-    }
+  for (const row of findingsRows) {
+    const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+    if (!b) continue;
+    b.findingsTotal = Number(row.total || 0);
+    b.findingsResolved = Number(row.resolved || 0);
+    b.findingsDismissed = Number(row.dismissed || 0);
+  }
+  for (const row of issueCreatedRows) {
+    const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+    if (b) b.issueCreated = Number(row.n || 0);
+  }
+  for (const row of issueClosedRows) {
+    const b = bucketForKey(typeof row.wk === 'string' ? row.wk : null);
+    if (!b) continue;
+    b.issueClosed = Number(row.n || 0);
+    b.issueCloseP50 = pct2(row.p50);
+  }
+  for (const row of ciRows) {
+    const b = bucketOf(typeof row.concluded_at === 'string' ? row.concluded_at : null);
+    if (b) b.ciRows.push(row);
+  }
+  for (const row of dailyRows) {
+    const date = typeof row.snapshot_date === 'string' ? row.snapshot_date.slice(0, 10) : '';
+    if (!date) continue;
+    const weekKey = weekKeyOfIso(date);
+    if (!weekKey) continue;
+    const b = bucketMap.get(weekKey);
+    if (!b) continue;
+    b.dailyRows++;
+    b.dailyOpen += Number(row.open_non_draft || 0);
+    b.dailyConflicted += Number(row.conflicted || 0);
   }
 
   const passing = new Set(['success', 'neutral', 'skipped']);

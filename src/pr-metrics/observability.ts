@@ -168,21 +168,19 @@ export async function computeDeliveryObservability(
   const toIso = options.toIso;
   const nowMs = options.nowMs ?? Date.now();
   const sampledAt = new Date(nowMs).toISOString();
-  const health = options.defaultBranch
-    ? { ...(await readDeliveryHealthRow(store, repositoryId)), default_branch: options.defaultBranch }
-    : await readDeliveryHealthRow(store, repositoryId);
-  const defaultBranch = health.default_branch;
+  const defaultBranch = options.defaultBranch
+    ?? (await readDeliveryHealthRow(store, repositoryId)).default_branch;
   const days = Math.max(0.01, Number(((Date.parse(toIso) - Date.parse(fromIso)) / 86_400_000).toFixed(2)));
   const notes: string[] = [];
 
-  const createdRows = await fastAll(store,
+  const createdPromise = fastAll(store,
     `SELECT pr_number, target_is_default_branch, is_bot_pr, created_at, ready_for_review_at,
             first_effective_feedback_at, author_github_id, author_login
      FROM pr_lifecycle_metrics
      WHERE repository_id=? AND created_at >= ? AND created_at <= ?`,
     repositoryId, fromIso, toIso,
   );
-  const mergedRowsAll = await fastAll(store,
+  const mergedPromise = fastAll(store,
     `SELECT pr_number, state, target_is_default_branch, is_bot_pr, created_at, ready_for_review_at,
             first_effective_feedback_at, author_github_id, author_login, first_approved_at, merged_at,
             review_rounds, additions, deletions, reverted_by_pr_number, first_ai_review_at, first_human_review_at,
@@ -191,18 +189,14 @@ export async function computeDeliveryObservability(
      WHERE repository_id=? AND state='merged' AND merged_at >= ? AND merged_at <= ?`,
     repositoryId, fromIso, toIso,
   );
-  const mergedDefault = mergedRowsAll.filter(r => Number(r.target_is_default_branch) === 1);
-  const mergedOther = mergedRowsAll.filter(r => Number(r.target_is_default_branch) !== 1);
-  const closedUnmergedRows = await fastAll(store,
+  const closedPromise = fastAll(store,
     `SELECT pr_number, state, target_is_default_branch, is_bot_pr, created_at, ready_for_review_at,
             first_effective_feedback_at, author_github_id, author_login, review_rounds, additions, deletions
      FROM pr_lifecycle_metrics
      WHERE repository_id=? AND state='closed' AND closed_at >= ? AND closed_at <= ?`,
     repositoryId, fromIso, toIso,
   );
-  const terminatedRows = [...mergedRowsAll, ...closedUnmergedRows];
-
-  const changesRequestedRows = await fastAll(store,
+  const changesRequestedPromise = fastAll(store,
     `SELECT DISTINCT e.pr_number
      FROM pr_lifecycle_events e
      INNER JOIN pr_lifecycle_metrics m
@@ -212,6 +206,78 @@ export async function computeDeliveryObservability(
        AND m.merged_at >= ? AND m.merged_at <= ?`,
     repositoryId, fromIso, toIso,
   );
+  const openPromise = fastAll(store,
+    `SELECT pr_number, title, is_draft, is_bot_pr, author_login, head_ref, head_sha, mergeable_state,
+            created_at, ready_for_review_at, review_rounds, latest_ai_review_verdict, author_github_id
+     FROM pr_lifecycle_metrics
+     WHERE repository_id=? AND state='open'
+     ORDER BY COALESCE(ready_for_review_at, created_at) ASC`,
+    repositoryId,
+  );
+  const hotspotsPromise = fastAll(store,
+    `SELECT f.path, f.pr_number, m.created_at, m.merged_at, m.closed_at, m.state, m.ever_conflicted
+     FROM pr_lifecycle_files f
+     INNER JOIN pr_lifecycle_metrics m
+       ON m.repository_id = f.repository_id AND m.pr_number = f.pr_number
+     WHERE f.repository_id=? AND m.created_at <= ?
+       AND (m.state='open' OR m.merged_at >= ? OR m.closed_at >= ?)`,
+    repositoryId, toIso, fromIso, fromIso,
+  );
+  const reworkAttrPromise = fastAll(store,
+    `SELECT a.target_pr_number, a.detected_at, m.merged_at
+     FROM pr_outcome_attributions a
+     INNER JOIN pr_lifecycle_metrics m
+       ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
+     WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
+       AND a.outcome_kind IN ('revert','fix_forward')
+       AND m.state='merged' AND m.target_is_default_branch=1
+       AND a.detected_at >= ? AND a.detected_at <= ?`,
+    repositoryId, fromIso, toIso,
+  );
+  const findingsPromise = fastAll(store,
+    `SELECT count(*) AS total,
+            count(*) FILTER (WHERE actionable = 1) AS must_fix,
+            count(*) FILTER (WHERE resolved_at IS NOT NULL) AS resolved,
+            count(*) FILTER (WHERE actionable = 1 AND resolved_at IS NOT NULL) AS must_fix_resolved,
+            count(*) FILTER (WHERE dismissed_at IS NOT NULL) AS dismissed,
+            count(DISTINCT pr_number) AS prs
+     FROM pr_ai_review_findings
+     WHERE repository_id=? AND created_at >= ? AND created_at <= ?`,
+    repositoryId, fromIso, toIso,
+  );
+  const aiReviewEventsPromise = fastAll(store,
+    `SELECT count(*) AS n FROM pr_lifecycle_events
+     WHERE repository_id=? AND event_type='ai_review_completed' AND occurred_at >= ? AND occurred_at <= ?`,
+    repositoryId, fromIso, toIso,
+  );
+  const issuePromise = fastAll(store,
+    `SELECT issue_number, state, created_at, closed_at, first_effective_response_at,
+            waiting_human_ms, waiting_human_since
+     FROM issue_lifecycle_metrics WHERE repository_id=?`,
+    repositoryId,
+  );
+  const ciPromise = fastAll(store,
+    `SELECT pr_number, head_sha, workflow_key, workflow_name, run_attempt, conclusion,
+            duration_ms, started_at, concluded_at
+     FROM pr_gate_ci_runs
+     WHERE repository_id=? AND concluded_at >= ? AND concluded_at <= ?
+     ORDER BY concluded_at ASC`,
+    repositoryId, fromIso, toIso,
+  );
+  const aiEventPromise = fastAll(store,
+    `SELECT occurred_at FROM pr_lifecycle_events
+     WHERE repository_id=? AND event_type='ai_review_completed' AND occurred_at >= ? AND occurred_at <= ?`,
+    repositoryId, fromIso, toIso,
+  );
+  const roiPromise = computeAiTaskRoi(store, repositoryId, fromIso, toIso, nowMs);
+
+  const createdRows = await createdPromise;
+  const mergedRowsAll = await mergedPromise;
+  const mergedDefault = mergedRowsAll.filter(r => Number(r.target_is_default_branch) === 1);
+  const mergedOther = mergedRowsAll.filter(r => Number(r.target_is_default_branch) !== 1);
+  const closedUnmergedRows = await closedPromise;
+  const terminatedRows = [...mergedRowsAll, ...closedUnmergedRows];
+  const changesRequestedRows = await changesRequestedPromise;
   const changesRequestedPrs = new Set(changesRequestedRows.map(r => Number(r.pr_number)));
 
   // ---- 1. Funnel & human/bot split ----
@@ -253,14 +319,7 @@ export async function computeDeliveryObservability(
   const botSummary = kindSummary(terminatedRows, true);
 
   // ---- 2. WIP & aging ----
-  const openRows = await fastAll(store,
-    `SELECT pr_number, title, is_draft, is_bot_pr, author_login, head_ref, head_sha, mergeable_state,
-            created_at, ready_for_review_at, review_rounds, latest_ai_review_verdict, author_github_id
-     FROM pr_lifecycle_metrics
-     WHERE repository_id=? AND state='open'
-     ORDER BY COALESCE(ready_for_review_at, created_at) ASC`,
-    repositoryId,
-  );
+  const openRows = await openPromise;
   const openNonDraft = openRows.filter(r => Number(r.is_draft) === 0);
   const openPrNumbers = openRows.map(r => Number(r.pr_number));
   const openEvents = openPrNumbers.length
@@ -444,15 +503,7 @@ export async function computeDeliveryObservability(
   let hotspots: ConflictHotspotItem[] = [];
   let hotspotsAvailable = false;
   {
-    const fileRows = await fastAll(store,
-      `SELECT f.path, f.pr_number, m.created_at, m.merged_at, m.closed_at, m.state, m.ever_conflicted
-       FROM pr_lifecycle_files f
-       INNER JOIN pr_lifecycle_metrics m
-         ON m.repository_id = f.repository_id AND m.pr_number = f.pr_number
-       WHERE f.repository_id=? AND m.created_at <= ?
-         AND (m.state='open' OR m.merged_at >= ? OR m.closed_at >= ?)`,
-      repositoryId, toIso, fromIso, fromIso,
-    );
+    const fileRows = await hotspotsPromise;
     hotspotsAvailable = fileRows.length > 0;
     const byPath = new Map<string, {
       prs: Set<number>;
@@ -523,17 +574,7 @@ export async function computeDeliveryObservability(
 
   const reworkFiles: Array<{ path: string; count: number }> = [];
   {
-    const attrRows = await fastAll(store,
-      `SELECT a.target_pr_number, a.detected_at, m.merged_at
-       FROM pr_outcome_attributions a
-       INNER JOIN pr_lifecycle_metrics m
-         ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
-       WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
-         AND a.outcome_kind IN ('revert','fix_forward')
-         AND m.state='merged' AND m.target_is_default_branch=1
-         AND a.detected_at >= ? AND a.detected_at <= ?`,
-      repositoryId, fromIso, toIso,
-    );
+    const attrRows = await reworkAttrPromise;
     const targets: number[] = [];
     for (const a of attrRows) {
       const detectedMs = Date.parse(String(a.detected_at));
@@ -563,22 +604,8 @@ export async function computeDeliveryObservability(
   }
 
   // ---- 6. AI review findings resolution ----
-  const [findingStats] = await fastAll(store,
-    `SELECT count(*) AS total,
-            count(*) FILTER (WHERE actionable = 1) AS must_fix,
-            count(*) FILTER (WHERE resolved_at IS NOT NULL) AS resolved,
-            count(*) FILTER (WHERE actionable = 1 AND resolved_at IS NOT NULL) AS must_fix_resolved,
-            count(*) FILTER (WHERE dismissed_at IS NOT NULL) AS dismissed,
-            count(DISTINCT pr_number) AS prs
-     FROM pr_ai_review_findings
-     WHERE repository_id=? AND created_at >= ? AND created_at <= ?`,
-    repositoryId, fromIso, toIso,
-  );
-  const aiReviewEvents = await fastAll(store,
-    `SELECT count(*) AS n FROM pr_lifecycle_events
-     WHERE repository_id=? AND event_type='ai_review_completed' AND occurred_at >= ? AND occurred_at <= ?`,
-    repositoryId, fromIso, toIso,
-  );
+  const [findingStats] = await findingsPromise;
+  const aiReviewEvents = await aiReviewEventsPromise;
   const findingsTotal = Number(findingStats?.total || 0);
   const mustFixTotal = Number(findingStats?.must_fix || 0);
   const findingsResolvedTotal = Number(findingStats?.resolved || 0);
@@ -589,12 +616,7 @@ export async function computeDeliveryObservability(
   const avgBlockingPerPr = aiFindingsPrsCount > 0 ? round2(mustFixTotal / aiFindingsPrsCount) : null;
 
   // ---- 7. Issue lifecycle ----
-  const issueRows = await fastAll(store,
-    `SELECT issue_number, state, created_at, closed_at, first_effective_response_at,
-            waiting_human_ms, waiting_human_since
-     FROM issue_lifecycle_metrics WHERE repository_id=?`,
-    repositoryId,
-  );
+  const issueRows = await issuePromise;
   const issuesAvailable = issueRows.length > 0;
   const issuesOpened = issueRows.filter(r => String(r.created_at) >= fromIso && String(r.created_at) <= toIso);
   const issuesClosed = issueRows.filter(r => typeof r.closed_at === 'string' && r.closed_at >= fromIso && r.closed_at <= toIso);
@@ -641,14 +663,7 @@ export async function computeDeliveryObservability(
   const issueTtfr = summarizeTtfr(issueTtfrSamples);
 
   // ---- 8. PR gate CI ----
-  const ciRows = await fastAll(store,
-    `SELECT pr_number, head_sha, workflow_key, workflow_name, run_attempt, conclusion,
-            duration_ms, started_at, concluded_at
-     FROM pr_gate_ci_runs
-     WHERE repository_id=? AND concluded_at >= ? AND concluded_at <= ?
-     ORDER BY concluded_at ASC`,
-    repositoryId, fromIso, toIso,
-  );
+  const ciRows = await ciPromise;
   const ciAvailable = ciRows.length > 0;
   const ciDurationHours: number[] = [];
   for (const r of ciRows) {
@@ -703,11 +718,7 @@ export async function computeDeliveryObservability(
   for (const r of mergedRowsAll) {
     if (Number(r.is_bot_pr) === 1 && typeof r.merged_at === 'string') aiTimestamps.push(r.merged_at);
   }
-  const aiEventRows = await fastAll(store,
-    `SELECT occurred_at FROM pr_lifecycle_events
-     WHERE repository_id=? AND event_type='ai_review_completed' AND occurred_at >= ? AND occurred_at <= ?`,
-    repositoryId, fromIso, toIso,
-  );
+  const aiEventRows = await aiEventPromise;
   for (const e of aiEventRows) {
     if (typeof e.occurred_at === 'string') aiTimestamps.push(e.occurred_at);
   }
@@ -715,7 +726,7 @@ export async function computeDeliveryObservability(
   const nonWorking = aiTimestamps.filter(ts => !isWorkingHours(ts)).length;
   const nonWorkingShare = pct(nonWorking, nonWorkingSamples);
 
-  const taskRoiRows = await computeAiTaskRoi(store, repositoryId, fromIso, toIso, nowMs);
+  const taskRoiRows = await roiPromise;
 
   const queueExitAvailable = false;
   notes.push('开放 PR 冲突率历史趋势自本版本启用每日快照后开始积累；此前日期标为无数据。');
