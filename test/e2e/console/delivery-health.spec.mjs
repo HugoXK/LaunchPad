@@ -201,16 +201,20 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     await page.getByTestId('delivery-drill-reverts').click();
     await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'reverts');
     await expect(page.getByTestId('delivery-drill-panel')).toContainText('回退与修复 PR 下钻');
+    await expect(page.getByTestId('delivery-drill-panel')).not.toContainText('正在读取下钻明细…');
     await expect(page.getByTestId('delivery-drill-panel')).not.toContainText('dev-alice');
     await page.getByTestId('delivery-drill-ai-findings').click();
     await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'ai_findings');
     await expect(page.getByTestId('delivery-drill-panel')).toContainText('AI 检视发现下钻');
+    await expect(page.getByTestId('delivery-drill-panel')).not.toContainText('正在读取下钻明细…');
     await page.getByTestId('delivery-drill-ci-runs').click();
     await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'ci_runs');
     await expect(page.getByTestId('delivery-drill-panel')).toContainText('CI 门禁运行下钻');
+    await expect(page.getByTestId('delivery-drill-panel')).not.toContainText('正在读取下钻明细…');
     await page.getByTestId('delivery-drill-bot-vs-human').click();
     await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'bot_vs_human');
     await expect(page.getByTestId('delivery-drill-panel')).toContainText('Bot vs 人类产出对照下钻');
+    await expect(page.getByTestId('delivery-drill-panel')).not.toContainText('正在读取下钻明细…');
     await expect(page.getByTestId('delivery-drill-panel')).toContainText('人类');
 
     const dayOffset = offset => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
@@ -257,9 +261,11 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByTestId('delivery-drill-bot-vs-human').click();
     await expect(page.getByTestId('delivery-drill-panel')).toContainText('Bot vs 人类产出对照下钻');
+    await expect(page.getByTestId('delivery-drill-panel')).not.toContainText('正在读取下钻明细…');
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByTestId('delivery-drill-reverts').click();
     await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'reverts');
+    await expect(page.getByTestId('delivery-drill-panel')).not.toContainText('正在读取下钻明细…');
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByTestId('delivery-compare-base_from').fill(dayOffset(-3));
     await page.getByTestId('delivery-compare-base_to').fill(dayOffset(-1));
