@@ -9,7 +9,7 @@ import {
   isWorkingHours,
 } from './definitions.js';
 import { hoursBetween, pct, pct2, percentile, round1, round2 } from './math.js';
-import { readDeliveryHealthRow, safeJsonArray } from './storage.js';
+import { safeJsonArray } from './storage.js';
 import type {
   AgingBucketKey,
   AgingPrItem,
@@ -168,8 +168,7 @@ export async function computeDeliveryObservability(
   const toIso = options.toIso;
   const nowMs = options.nowMs ?? Date.now();
   const sampledAt = new Date(nowMs).toISOString();
-  const defaultBranch = options.defaultBranch
-    ?? (await readDeliveryHealthRow(store, repositoryId)).default_branch;
+  void options.defaultBranch;
   const days = Math.max(0.01, Number(((Date.parse(toIso) - Date.parse(fromIso)) / 86_400_000).toFixed(2)));
   const notes: string[] = [];
 
@@ -214,6 +213,34 @@ export async function computeDeliveryObservability(
      ORDER BY COALESCE(ready_for_review_at, created_at) ASC`,
     repositoryId,
   );
+  const openEventsPromise = fastAll(store,
+    `SELECT e.pr_number, e.event_type, e.actor_github_id, e.actor_is_bot, e.meta, e.occurred_at
+     FROM pr_lifecycle_events e
+     INNER JOIN pr_lifecycle_metrics m
+       ON m.repository_id = e.repository_id AND m.pr_number = e.pr_number
+     WHERE e.repository_id=? AND m.state='open'
+     ORDER BY e.occurred_at ASC, e.seq ASC`,
+    repositoryId,
+  );
+  const checkRowsPromise = fastAll(store,
+    `SELECT DISTINCT c.head_sha, c.status, c.conclusion
+     FROM commit_checks c
+     INNER JOIN pr_lifecycle_metrics m
+       ON m.repository_id = c.repository_id AND m.head_sha = c.head_sha
+     WHERE c.repository_id=? AND m.state='open' AND m.is_draft=0
+       AND m.head_sha IS NOT NULL AND m.head_sha <> ''`,
+    repositoryId,
+  );
+  const linkRowsPromise = fastAll(store,
+    `SELECT l.issue_number, min(l.pr_created_at) AS first_pr_at
+     FROM pull_request_links l
+     INNER JOIN issue_lifecycle_metrics i
+       ON i.repository_id = l.repository_id AND i.issue_number = l.issue_number
+     WHERE l.repository_id=? AND l.pr_created_at IS NOT NULL
+       AND i.created_at >= ? AND i.created_at <= ?
+     GROUP BY l.issue_number`,
+    repositoryId, fromIso, toIso,
+  );
   const hotspotsPromise = fastAll(store,
     `SELECT f.path, f.pr_number, m.created_at, m.merged_at, m.closed_at, m.state, m.ever_conflicted
      FROM pr_lifecycle_files f
@@ -243,11 +270,6 @@ export async function computeDeliveryObservability(
             count(DISTINCT pr_number) AS prs
      FROM pr_ai_review_findings
      WHERE repository_id=? AND created_at >= ? AND created_at <= ?`,
-    repositoryId, fromIso, toIso,
-  );
-  const aiReviewEventsPromise = fastAll(store,
-    `SELECT count(*) AS n FROM pr_lifecycle_events
-     WHERE repository_id=? AND event_type='ai_review_completed' AND occurred_at >= ? AND occurred_at <= ?`,
     repositoryId, fromIso, toIso,
   );
   const issuePromise = fastAll(store,
@@ -321,16 +343,7 @@ export async function computeDeliveryObservability(
   // ---- 2. WIP & aging ----
   const openRows = await openPromise;
   const openNonDraft = openRows.filter(r => Number(r.is_draft) === 0);
-  const openPrNumbers = openRows.map(r => Number(r.pr_number));
-  const openEvents = openPrNumbers.length
-    ? await fastAll(store,
-        `SELECT pr_number, event_type, actor_github_id, actor_is_bot, meta, occurred_at
-         FROM pr_lifecycle_events
-         WHERE repository_id=? AND pr_number IN (${openPrNumbers.map(() => '?').join(',')})
-         ORDER BY occurred_at ASC, seq ASC`,
-        repositoryId, ...openPrNumbers,
-      )
-    : [];
+  const openEvents = await openEventsPromise;
   const latestAwaitsAuthor = new Set<number>();
   const awaitingState = new Map<number, boolean>();
   for (const ev of openEvents) {
@@ -345,14 +358,9 @@ export async function computeDeliveryObservability(
   }
   for (const [prNum, awaiting] of awaitingState.entries()) if (awaiting) latestAwaitsAuthor.add(prNum);
 
-  const openHeadShas = [...new Set(openNonDraft.map(r => (typeof r.head_sha === 'string' ? r.head_sha : '')).filter(Boolean))];
   const checkStateBySha = new Map<string, { pending: boolean; failed: boolean }>();
-  if (openHeadShas.length) {
-    const checkRows = await fastAll(store,
-      `SELECT head_sha, status, conclusion FROM commit_checks
-       WHERE repository_id=? AND head_sha IN (${openHeadShas.map(() => '?').join(',')})`,
-      repositoryId, ...openHeadShas,
-    );
+  {
+    const checkRows = await checkRowsPromise;
     for (const check of checkRows) {
       const sha = String(check.head_sha);
       const state = checkStateBySha.get(sha) ?? { pending: false, failed: false };
@@ -585,34 +593,32 @@ export async function computeDeliveryObservability(
     }
     if (targets.length) {
       const placeholders = targets.map(() => '?').join(',');
-      const fixPrs = await fastAll(store,
-        `SELECT pr_number FROM pr_lifecycle_metrics
-         WHERE repository_id=? AND (fix_forward_of_pr_number IN (${placeholders}) OR reverted_by_pr_number IN (${placeholders}))`,
-        repositoryId, ...targets, ...targets,
+      const rows = await fastAll(store,
+        `SELECT f.path, count(*) AS n
+         FROM pr_lifecycle_files f
+         WHERE f.repository_id=?
+           AND f.pr_number IN (
+             SELECT pr_number FROM pr_lifecycle_metrics
+             WHERE repository_id=?
+               AND (fix_forward_of_pr_number IN (${placeholders}) OR reverted_by_pr_number IN (${placeholders}))
+           )
+         GROUP BY f.path ORDER BY n DESC, f.path ASC LIMIT 10`,
+        repositoryId, repositoryId, ...targets, ...targets,
       );
-      const fixNumbers = [...new Set(fixPrs.map(r => Number(r.pr_number)))];
-      if (fixNumbers.length) {
-        const rows = await fastAll(store,
-          `SELECT path, count(*) AS n FROM pr_lifecycle_files
-           WHERE repository_id=? AND pr_number IN (${fixNumbers.map(() => '?').join(',')})
-           GROUP BY path ORDER BY n DESC, path ASC LIMIT 10`,
-          repositoryId, ...fixNumbers,
-        );
-        for (const row of rows) reworkFiles.push({ path: String(row.path), count: Number(row.n || 0) });
-      }
+      for (const row of rows) reworkFiles.push({ path: String(row.path), count: Number(row.n || 0) });
     }
   }
 
   // ---- 6. AI review findings resolution ----
   const [findingStats] = await findingsPromise;
-  const aiReviewEvents = await aiReviewEventsPromise;
+  const aiEventRows = await aiEventPromise;
   const findingsTotal = Number(findingStats?.total || 0);
   const mustFixTotal = Number(findingStats?.must_fix || 0);
   const findingsResolvedTotal = Number(findingStats?.resolved || 0);
   const mustFixResolvedTotal = Number(findingStats?.must_fix_resolved || 0);
   const findingsDismissedTotal = Number(findingStats?.dismissed || 0);
   const aiFindingsPrsCount = Number(findingStats?.prs || 0);
-  const hasAiReviewData = findingsTotal > 0 || Number(aiReviewEvents[0]?.n || 0) > 0;
+  const hasAiReviewData = findingsTotal > 0 || aiEventRows.length > 0;
   const avgBlockingPerPr = aiFindingsPrsCount > 0 ? round2(mustFixTotal / aiFindingsPrsCount) : null;
 
   // ---- 7. Issue lifecycle ----
@@ -635,15 +641,8 @@ export async function computeDeliveryObservability(
     if (h !== null) issueCloseHours.push(h);
   }
   const leadTimeHours: number[] = [];
+  const linkRows = await linkRowsPromise;
   if (issuesOpened.length) {
-    const placeholders = issuesOpened.map(() => '?').join(',');
-    const linkRows = await fastAll(store,
-      `SELECT issue_number, min(pr_created_at) AS first_pr_at
-       FROM pull_request_links
-       WHERE repository_id=? AND issue_number IN (${placeholders}) AND pr_created_at IS NOT NULL
-       GROUP BY issue_number`,
-      repositoryId, ...issuesOpened.map(r => Number(r.issue_number)),
-    );
     const createdByIssue = new Map(issuesOpened.map(r => [Number(r.issue_number), String(r.created_at)]));
     for (const row of linkRows) {
       const created = createdByIssue.get(Number(row.issue_number));
@@ -718,7 +717,6 @@ export async function computeDeliveryObservability(
   for (const r of mergedRowsAll) {
     if (Number(r.is_bot_pr) === 1 && typeof r.merged_at === 'string') aiTimestamps.push(r.merged_at);
   }
-  const aiEventRows = await aiEventPromise;
   for (const e of aiEventRows) {
     if (typeof e.occurred_at === 'string') aiTimestamps.push(e.occurred_at);
   }
