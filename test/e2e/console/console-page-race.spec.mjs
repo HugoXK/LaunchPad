@@ -150,6 +150,13 @@ test('关闭 store 时 #/efficiency 的在途聚合读取不会产生 unhandledR
 
     // Real teardown: stop the server and store while those reads are still in flight; every one of them rejects
     // when the pool is closed, and none may escape as an unhandled rejection.
+    // Keep teardown bounded: spare pool connections let shutdown's own queries finish while the four reads are
+    // blocked (no 60s idle-in-transaction deadlock), and a capped pool close destroys the blocked reads promptly.
+    pool.options.max = Math.max(Number(pool.options.max) || 4, 8);
+    const database = h.store.pg;
+    const closeDatabase = database.close.bind(database);
+    database.close = (timeout = 10) => closeDatabase(Math.min(timeout, 1));
+    await blocker`SET LOCAL idle_in_transaction_session_timeout = '5000ms'`;
     await h.stop();
     await new Promise(resolve => setTimeout(resolve, 150));
     const leaked = unhandled.map(reason => reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason));
