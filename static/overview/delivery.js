@@ -118,7 +118,18 @@ const DELIVERY_DRILL_TITLES = {
   aging: '滞留 PR 明细下钻',
   conflict_hotspots: '冲突热点文件下钻',
   issues: 'Issue 生命周期下钻',
+  ai_findings: 'AI 检视发现下钻',
+  ci_runs: 'CI 门禁运行下钻',
+  reverts: '回退与修复 PR 下钻',
+  bot_vs_human: 'Bot vs 人类产出对照下钻',
 };
+
+function fmtDeliveryTimestamp(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
 
 function deliverySvgEl(tag, attrs = {}) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -542,6 +553,158 @@ function deliveryComparePanel(state, onCompare) {
   return panel;
 }
 
+function deliveryDrillLinkCell(fullName, kind, number, caption) {
+  const td = element('td', '');
+  td.append(deliveryGithubLink(fullName, kind, number, caption));
+  return td;
+}
+
+function deliveryDrillTable(testid, captions, rows) {
+  const table = element('table', '', 'delivery-drill-table');
+  if (testid) table.dataset.testid = testid;
+  const head = element('thead', '');
+  const headRow = element('tr', '');
+  for (const caption of captions) headRow.append(element('th', caption));
+  head.append(headRow);
+  const body = element('tbody', '');
+  for (const row of rows) body.append(row);
+  table.append(head, body);
+  const wrap = element('div', '', 'delivery-table-wrap');
+  wrap.append(table);
+  return wrap;
+}
+
+function deliveryStateLabel(state) {
+  return state === 'merged' ? '已合入' : state === 'open' ? '开放' : state === 'closed' ? '已关闭' : String(state || '—');
+}
+
+function deliveryBotVsHumanTable(funnel) {
+  const human = funnel && funnel.human;
+  const bot = funnel && funnel.bot;
+  if (!human && !bot) return null;
+  const rows = [];
+  for (const [kind, label, item] of [['human', '人类', human], ['bot', 'Bot', bot]]) {
+    if (!item) continue;
+    const row = element('tr', '');
+    row.dataset.authorKind = kind;
+    row.append(
+      element('td', label, 'delivery-drill-title'),
+      element('td', String(item.prs ?? 0)),
+      element('td', fmtDeliveryPct(item.share_pct)),
+      element('td', String(item.merged ?? 0)),
+      element('td', String(item.closed_unmerged ?? 0)),
+      element('td', fmtDeliveryPct(item.adoption_rate_pct)),
+      element('td', fmtDeliveryPct(item.multi_round_adoption_rate_pct)),
+      element('td', fmtDeliveryPermille(item.revert_rate_per_1k)),
+      element('td', item.median_changed_lines == null ? '—' : `${Math.round(Number(item.median_changed_lines))} 行`),
+    );
+    rows.push(row);
+  }
+  return deliveryDrillTable(
+    'delivery-bot-human-table',
+    ['作者类型', 'PR 数', '占比', '合入', '关闭未合入', '采纳率', '多轮采纳率', '回退率', '中位改动行数'],
+    rows,
+  );
+}
+
+function deliveryBotVsHumanPanel(obs, state, onDrill) {
+  const panel = element('article', '', 'delivery-obs-panel');
+  panel.dataset.testid = 'delivery-bot-human-comparison';
+  panel.append(
+    element('h4', 'Bot vs 人类产出对照', 'delivery-metric-title'),
+    element('p', '按作者类型拆分窗口内 PR 产出、采纳、回退与改动规模；仅含分组计数与比率，不含作者登录名。', 'delivery-kv-sub'),
+  );
+  const table = deliveryBotVsHumanTable(obs.funnel || {});
+  if (table) panel.append(table);
+  else panel.append(element('p', '当前窗口暂无 Bot 与人类产出对照数据。', 'delivery-kv-sub'));
+  const actions = element('div', '', 'overview-item-actions');
+  const drillBtn = button(state.drill?.kind === 'bot_vs_human' && state.drill?.loading ? '正在下钻…' : '下钻 Bot vs 人类明细', () => onDrill('bot_vs_human'), 'quiet');
+  drillBtn.dataset.testid = 'delivery-drill-bot-vs-human';
+  drillBtn.disabled = Boolean(state.drill?.loading);
+  actions.append(drillBtn);
+  panel.append(actions);
+  return panel;
+}
+
+function deliveryAiReviewPanel(obs, state, onDrill) {
+  const ai = obs.ai_review || {};
+  const panel = element('article', '', 'delivery-obs-panel');
+  panel.dataset.testid = 'delivery-ai-review-observation';
+  panel.append(element('h4', 'AI 检视与采纳观测', 'delivery-metric-title'));
+  if (ai.available === false) {
+    panel.append(element('p', '尚未采集到 AI 检视发现明细，待采集或历史回填完成后展示。', 'delivery-kv-sub'));
+  } else {
+    panel.append(element(
+      'p',
+      `发现 ${ai.findings_total ?? 0} 条（必须修复 ${ai.must_fix_total ?? 0}） · 已解决 ${ai.resolved_total ?? 0}（必须修复已解决 ${ai.must_fix_resolved_total ?? 0}） · 已驳回 ${ai.dismissed_total ?? 0} · 平均每 PR 阻断 ${ai.avg_blocking_per_pr ?? '—'} 条 · 覆盖合入 PR ${ai.merged_context_prs ?? 0}`,
+      'delivery-obs-main',
+    ));
+    panel.append(element(
+      'p',
+      `解决率 ${fmtDeliveryPct(ai.resolution_rate_pct)} · 必须修复解决率 ${fmtDeliveryPct(ai.must_fix_resolution_rate_pct)} · 驳回率 ${fmtDeliveryPct(ai.dismissed_rate_pct)}`,
+      'delivery-kv-sub',
+    ));
+  }
+  const actions = element('div', '', 'overview-item-actions');
+  const drillBtn = button(state.drill?.kind === 'ai_findings' && state.drill?.loading ? '正在下钻…' : '下钻 AI 检视发现', () => onDrill('ai_findings'), 'quiet');
+  drillBtn.dataset.testid = 'delivery-drill-ai-findings';
+  drillBtn.disabled = Boolean(state.drill?.loading);
+  actions.append(drillBtn);
+  panel.append(actions);
+  return panel;
+}
+
+function deliveryCiGatePanel(obs, state, onDrill) {
+  const ci = obs.ci_gate || {};
+  const panel = element('article', '', 'delivery-obs-panel');
+  panel.dataset.testid = 'delivery-ci-gate-observation';
+  panel.append(element('h4', 'PR 门禁 CI 观测', 'delivery-metric-title'));
+  if (ci.available === false) {
+    panel.append(element('p', '尚未采集到 PR 门禁 CI 运行明细，待采集或历史回填完成后展示。', 'delivery-kv-sub'));
+  } else {
+    const duration = ci.duration || {};
+    panel.append(element(
+      'p',
+      `首次通过率 ${fmtDeliveryPct(ci.first_pass_rate_pct)} · 重跑浪费率 ${fmtDeliveryPct(ci.rerun_waste_rate_pct)} · 运行 ${ci.runs ?? 0} 次 · 耗时 P50 ${fmtDeliveryHours(duration.p50_hours)} / P90 ${fmtDeliveryHours(duration.p90_hours)}`,
+      'delivery-obs-main',
+    ));
+    panel.append(element(
+      'p',
+      `排队退出率 ${ci.queue_exit_available === false ? '暂不可用' : fmtDeliveryPct(ci.queue_exit_rate_pct)}`,
+      'delivery-kv-sub',
+    ));
+  }
+  const actions = element('div', '', 'overview-item-actions');
+  const drillBtn = button(state.drill?.kind === 'ci_runs' && state.drill?.loading ? '正在下钻…' : '下钻 CI 门禁运行', () => onDrill('ci_runs'), 'quiet');
+  drillBtn.dataset.testid = 'delivery-drill-ci-runs';
+  drillBtn.disabled = Boolean(state.drill?.loading);
+  actions.append(drillBtn);
+  panel.append(actions);
+  return panel;
+}
+
+function deliveryRevertsPanel(snap, state, onDrill) {
+  const q = snap?.quality || {};
+  const panel = element('article', '', 'delivery-obs-panel');
+  panel.dataset.testid = 'delivery-reverts-observation';
+  panel.append(
+    element('h4', '回退与回归修复', 'delivery-metric-title'),
+    element(
+      'p',
+      `近 7d 回退 ${q.reverts_7d_count ?? 0} 次（${fmtDeliveryPermille(q.reverts_7d_rate_per_1k)}） · 近 30d 回退 ${q.reverts_30d_count ?? 0} 次（${fmtDeliveryPermille(q.reverts_30d_rate_per_1k)}） · 近 30d 修复 ${q.fix_forward_30d_count ?? 0} 次`,
+      'delivery-obs-main',
+    ),
+    element('p', '与回退归因同源；下钻仅展示 PR 编号、状态与归因元数据，不展示作者登录名或正文。', 'delivery-kv-sub'),
+  );
+  const actions = element('div', '', 'overview-item-actions');
+  const drillBtn = button(state.drill?.kind === 'reverts' && state.drill?.loading ? '正在下钻…' : '下钻回退与修复 PR', () => onDrill('reverts'), 'quiet');
+  drillBtn.dataset.testid = 'delivery-drill-reverts';
+  drillBtn.disabled = Boolean(state.drill?.loading);
+  actions.append(drillBtn);
+  panel.append(actions);
+  return panel;
+}
+
 function deliveryDrillPanel(drill, snap) {
   if (!drill?.kind) return null;
   const panel = element('div', '', 'delivery-obs-panel delivery-drill-panel');
@@ -558,9 +721,174 @@ function deliveryDrillPanel(drill, snap) {
     panel.append(err);
     return panel;
   }
-  const items = Array.isArray(drill.items) ? drill.items : [];
+  if (drill.kind === 'bot_vs_human') {
+    const table = deliveryBotVsHumanTable(drill.funnel);
+    if (!table) {
+      panel.append(element('p', '当前窗口暂无 Bot 与人类产出对照数据。', 'delivery-kv-sub'));
+      return panel;
+    }
+    panel.append(
+      element('p', '来自既有 observability 漏斗投影；仅含分组计数与比率，不含作者登录名。', 'delivery-kv-sub'),
+      table,
+    );
+    return panel;
+  }
   if (drill.available === false) {
-    panel.append(element('p', '该维度尚未采集到明细数据，待采集或历史回填完成后展示。', 'delivery-kv-sub'));
+    const message = drill.kind === 'ai_findings'
+      ? '尚未采集到 AI 检视发现明细，待采集或历史回填完成后展示。'
+      : drill.kind === 'ci_runs'
+        ? '尚未采集到 PR 门禁 CI 运行明细，待采集或历史回填完成后展示。'
+        : '该维度尚未采集到明细数据，待采集或历史回填完成后展示。';
+    panel.append(element('p', message, 'delivery-kv-sub'));
+    return panel;
+  }
+  const items = Array.isArray(drill.items) ? drill.items : [];
+  const fixForward = Array.isArray(drill.fix_forward) ? drill.fix_forward : [];
+  if (drill.kind === 'aging' || drill.kind === 'issues' || drill.kind === 'conflict_hotspots') {
+    if (!items.length) {
+      panel.append(element('p', '当前窗口内暂无下钻明细。', 'delivery-kv-sub'));
+      return panel;
+    }
+    const list = element('ul', '', 'delivery-drill-list');
+    for (const item of items) {
+      const row = element('li', '', 'delivery-drill-row');
+      if (drill.kind === 'aging') {
+        row.dataset.prNumber = String(item.pr_number);
+        const waiting = DELIVERY_WAITING_LABELS[item.waiting_on] || item.waiting_on || '等待处理';
+        row.append(
+          deliveryGithubLink(snap?.full_name, 'pr', item.pr_number, `PR #${item.pr_number}`),
+          element('span', ` ${item.title || ''}`, 'delivery-drill-title'),
+          badge(Number(item.mergeable_state === 'dirty') ? '有合并冲突 · 等待解冲' : waiting, item.mergeable_state === 'dirty' ? 'danger' : 'warning'),
+          element('span', ` 滞留 ${fmtDeliveryHours(item.age_hours)} · 审阅轮次 ${item.review_rounds ?? 0}${item.is_draft ? ' · 草稿' : ''}${item.is_bot_pr ? ' · Bot PR' : ''}`, 'delivery-kv-sub'),
+        );
+      } else if (drill.kind === 'issues') {
+        row.dataset.issueNumber = String(item.issue_number);
+        row.append(
+          deliveryGithubLink(snap?.full_name, 'issue', item.issue_number, `Issue #${item.issue_number}`),
+          element('span', ` ${item.title || ''}`, 'delivery-drill-title'),
+          badge(String(item.state) === 'closed' ? '已关闭' : '开放', String(item.state) === 'closed' ? 'success' : 'info'),
+          element('span', ` 首次响应 ${fmtDeliveryHours(item.ttfr_hours)} · 关闭周期 ${fmtDeliveryHours(item.close_cycle_hours)}${item.waiting_human ? ' · 等待人工决策' : ''}`, 'delivery-kv-sub'),
+        );
+      } else {
+        row.dataset.path = String(item.path || '');
+        row.append(
+          element('strong', String(item.path || ''), 'delivery-hotspot-path'),
+          element('span', ` 涉及 PR ${item.pr_count ?? 0} · 并发 PR ${item.concurrent_pr_count ?? 0} · 曾冲突 PR ${item.conflicted_pr_count ?? 0}`, 'delivery-kv-sub'),
+        );
+      }
+      list.append(row);
+    }
+    panel.append(list);
+    return panel;
+  }
+  if (drill.kind === 'ai_findings') {
+    if (!items.length) {
+      panel.append(element('p', '当前窗口内暂无 AI 检视发现明细。', 'delivery-kv-sub'));
+      return panel;
+    }
+    const rows = items.map(item => {
+      const row = element('tr', '');
+      if (item.pr_number != null) row.dataset.prNumber = String(item.pr_number);
+      row.append(
+        deliveryDrillLinkCell(snap?.full_name, 'pr', item.pr_number, `PR #${item.pr_number}`),
+        element('td', String(item.severity || '—')),
+        element('td', String(item.format || '—')),
+        element('td', item.actionable ? '需修复' : '建议'),
+        element('td', item.dismissed ? '已驳回' : item.resolved ? '已解决' : '待处理'),
+        element('td', fmtDeliveryTimestamp(item.created_at)),
+      );
+      return row;
+    });
+    panel.append(
+      element('p', '仅展示 PR 编号、级别、格式、处理状态与时间；不渲染检视正文、PR 标题或作者登录名。', 'delivery-kv-sub'),
+      deliveryDrillTable('delivery-ai-findings-table', ['PR', '级别', '格式', '类型', '状态', '发现时间'], rows),
+    );
+    return panel;
+  }
+  if (drill.kind === 'ci_runs') {
+    if (!items.length) {
+      panel.append(element('p', '当前窗口内暂无 PR 门禁 CI 运行明细。', 'delivery-kv-sub'));
+      return panel;
+    }
+    const conclusionTone = conclusion => conclusion === 'success' ? 'success' : conclusion === 'failure' ? 'danger' : 'warning';
+    const conclusionLabel = conclusion => {
+      if (conclusion === 'success') return '成功';
+      if (conclusion === 'failure') return '失败';
+      if (conclusion === 'timed_out') return '超时';
+      if (conclusion === 'cancelled') return '取消';
+      return conclusion || '—';
+    };
+    const rows = items.map(item => {
+      const row = element('tr', '');
+      if (item.pr_number != null) row.dataset.prNumber = String(item.pr_number);
+      const verdict = element('td', '');
+      verdict.append(badge(conclusionLabel(item.conclusion), conclusionTone(item.conclusion)));
+      row.append(
+        item.pr_number != null
+          ? deliveryDrillLinkCell(snap?.full_name, 'pr', item.pr_number, `PR #${item.pr_number}`)
+          : element('td', '—'),
+        element('td', String(item.workflow_name || '—'), 'delivery-drill-title'),
+        element('td', `#${item.run_attempt ?? 1}`),
+        verdict,
+        element('td', fmtDeliveryHours(item.duration_hours)),
+        element('td', fmtDeliveryTimestamp(item.concluded_at)),
+      );
+      return row;
+    });
+    panel.append(
+      element('p', '仅展示工作流名称与运行元数据；不渲染运行日志、PR 标题或作者登录名。', 'delivery-kv-sub'),
+      deliveryDrillTable('delivery-ci-runs-table', ['PR', 'Workflow', '尝试', '结论', '耗时', '完成时间'], rows),
+    );
+    return panel;
+  }
+  if (drill.kind === 'reverts') {
+    if (!items.length && !fixForward.length) {
+      panel.append(element('p', '当前窗口内暂无回退或 Forward 修复 PR 明细。', 'delivery-kv-sub'));
+      return panel;
+    }
+    panel.append(element('p', '仅展示 PR 编号、状态与归因计数；不渲染 PR 标题、作者登录名或正文。', 'delivery-kv-sub'));
+    if (items.length) {
+      panel.append(element('p', '回退 PR', 'delivery-kv-sub'));
+      const rows = items.map(item => {
+        const row = element('tr', '');
+        row.dataset.prNumber = String(item.pr_number ?? '');
+        const stateCell = element('td', '');
+        stateCell.append(badge(deliveryStateLabel(item.state), item.state === 'merged' ? 'success' : item.state === 'open' ? 'info' : ''));
+        row.append(
+          deliveryDrillLinkCell(snap?.full_name, 'pr', item.pr_number, `PR #${item.pr_number}`),
+          stateCell,
+          element('td', fmtDeliveryTimestamp(item.merged_at)),
+          item.reverted_by_pr_number != null
+            ? deliveryDrillLinkCell(snap?.full_name, 'pr', item.reverted_by_pr_number, `PR #${item.reverted_by_pr_number}`)
+            : element('td', '—'),
+          element('td', String(item.fixed_forward_by_count ?? 0)),
+        );
+        return row;
+      });
+      panel.append(deliveryDrillTable('delivery-reverts-table', ['PR', '状态', '合入时间', '被回退 PR', '修复次数'], rows));
+    } else {
+      panel.append(element('p', '当前窗口内暂无回退 PR 明细。', 'delivery-kv-sub'));
+    }
+    if (fixForward.length) {
+      panel.append(element('p', 'Forward 修复 PR', 'delivery-kv-sub'));
+      const rows = fixForward.map(item => {
+        const row = element('tr', '');
+        row.dataset.prNumber = String(item.pr_number ?? '');
+        const stateCell = element('td', '');
+        stateCell.append(badge(deliveryStateLabel(item.state), item.state === 'merged' ? 'success' : item.state === 'open' ? 'info' : ''));
+        row.append(
+          deliveryDrillLinkCell(snap?.full_name, 'pr', item.pr_number, `PR #${item.pr_number}`),
+          stateCell,
+          element('td', String(item.fixed_forward_by_count ?? 0)),
+          element('td', String(item.linked_incident_count ?? 0)),
+        );
+        return row;
+      });
+      panel.append(deliveryDrillTable('delivery-fix-forward-table', ['PR', '状态', '修复次数', '关联事故'], rows));
+    } else {
+      panel.append(element('p', '当前窗口内暂无 Forward 修复 PR 明细。', 'delivery-kv-sub'));
+    }
+    return panel;
   }
   if (!items.length) {
     panel.append(element('p', '当前窗口内暂无下钻明细。', 'delivery-kv-sub'));
@@ -569,32 +897,7 @@ function deliveryDrillPanel(drill, snap) {
   const list = element('ul', '', 'delivery-drill-list');
   for (const item of items) {
     const row = element('li', '', 'delivery-drill-row');
-    if (drill.kind === 'aging') {
-      row.dataset.prNumber = String(item.pr_number);
-      const waiting = DELIVERY_WAITING_LABELS[item.waiting_on] || item.waiting_on || '等待处理';
-      row.append(
-        deliveryGithubLink(snap?.full_name, 'pr', item.pr_number, `PR #${item.pr_number}`),
-        element('span', ` ${item.title || ''}`, 'delivery-drill-title'),
-        badge(Number(item.mergeable_state === 'dirty') ? '有合并冲突 · 等待解冲' : waiting, item.mergeable_state === 'dirty' ? 'danger' : 'warning'),
-        element('span', ` 滞留 ${fmtDeliveryHours(item.age_hours)} · 审阅轮次 ${item.review_rounds ?? 0}${item.is_draft ? ' · 草稿' : ''}${item.is_bot_pr ? ' · Bot PR' : ''}`, 'delivery-kv-sub'),
-      );
-    } else if (drill.kind === 'issues') {
-      row.dataset.issueNumber = String(item.issue_number);
-      row.append(
-        deliveryGithubLink(snap?.full_name, 'issue', item.issue_number, `Issue #${item.issue_number}`),
-        element('span', ` ${item.title || ''}`, 'delivery-drill-title'),
-        badge(String(item.state) === 'closed' ? '已关闭' : '开放', String(item.state) === 'closed' ? 'success' : 'info'),
-        element('span', ` 首次响应 ${fmtDeliveryHours(item.ttfr_hours)} · 关闭周期 ${fmtDeliveryHours(item.close_cycle_hours)}${item.waiting_human ? ' · 等待人工决策' : ''}`, 'delivery-kv-sub'),
-      );
-    } else if (drill.kind === 'conflict_hotspots') {
-      row.dataset.path = String(item.path || '');
-      row.append(
-        element('strong', String(item.path || ''), 'delivery-hotspot-path'),
-        element('span', ` 涉及 PR ${item.pr_count ?? 0} · 并发 PR ${item.concurrent_pr_count ?? 0} · 曾冲突 PR ${item.conflicted_pr_count ?? 0}`, 'delivery-kv-sub'),
-      );
-    } else {
-      row.append(element('span', String(item.title || item.path || item.id || ''), 'delivery-drill-title'));
-    }
+    row.append(element('span', String(item.title || item.path || item.id || ''), 'delivery-drill-title'));
     list.append(row);
   }
   panel.append(list);
@@ -806,7 +1109,7 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
     compareError: null,
     compareResult: null,
     compareRequestSeq: 0,
-    drill: { kind: null, loading: false, error: null, items: [], available: true },
+    drill: { kind: null, loading: false, error: null, items: [], available: true, funnel: null, fix_forward: [] },
     drillRequestSeq: 0,
     loading: false,
     error: null,
@@ -827,7 +1130,7 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
     dState.compareRequestSeq += 1;
     dState.drillRequestSeq += 1;
     dState.compareLoading = false;
-    dState.drill = { kind: null, loading: false, error: null, items: [], available: true };
+    dState.drill = { kind: null, loading: false, error: null, items: [], available: true, funnel: null, fix_forward: [] };
     render();
     try {
       const res = await api(`/api/repositories/${encodeURIComponent(repositoryId)}/pr-metrics/overview?window=${encodeURIComponent(win)}&include_timeseries=1`);
@@ -891,7 +1194,7 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
   async function loadDrill(kind) {
     const seq = ++dState.drillRequestSeq;
     const window = dState.window;
-    dState.drill = { kind, loading: true, error: null, items: [], available: true };
+    dState.drill = { kind, loading: true, error: null, items: [], available: true, funnel: null, fix_forward: [] };
     render();
     try {
       const params = new URLSearchParams({ kind, window, limit: '20' });
@@ -903,10 +1206,12 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
         error: null,
         items: Array.isArray(res?.items) ? res.items : [],
         available: res?.available !== false,
+        funnel: res?.funnel && typeof res.funnel === 'object' ? res.funnel : null,
+        fix_forward: Array.isArray(res?.fix_forward) ? res.fix_forward : [],
       };
     } catch (err) {
       if (seq !== dState.drillRequestSeq) return;
-      dState.drill = { kind, loading: false, error: err, items: [], available: true };
+      dState.drill = { kind, loading: false, error: err, items: [], available: true, funnel: null, fix_forward: [] };
     }
     render();
   }
@@ -1491,6 +1796,10 @@ function createDeliveryHealthDashboard({ repositoryId, initialData, initialWindo
       obsGrid.append(
         deliveryAgingPanel(obs, snap, dState, kind => void loadDrill(kind)),
         deliveryHotspotPanel(obs, dState, kind => void loadDrill(kind)),
+        deliveryBotVsHumanPanel(obs, dState, kind => void loadDrill(kind)),
+        deliveryAiReviewPanel(obs, dState, kind => void loadDrill(kind)),
+        deliveryCiGatePanel(obs, dState, kind => void loadDrill(kind)),
+        deliveryRevertsPanel(snap, dState, kind => void loadDrill(kind)),
       );
       nodes.push(obsGrid);
 

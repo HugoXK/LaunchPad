@@ -176,6 +176,13 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     await expect(oldestRow).toContainText('PR #42');
     await expect(oldestRow.getByRole('link', { name: 'PR #42' })).toHaveAttribute('href', 'https://github.com/fixture/project-101/pull/42');
     await expect(page.getByTestId('delivery-conflict-hotspots')).toContainText('src/app.ts');
+    await expect(page.getByTestId('delivery-bot-human-comparison')).toContainText('Bot vs 人类产出对照');
+    await expect(page.getByTestId('delivery-bot-human-comparison')).toContainText('人类');
+    await expect(page.getByTestId('delivery-bot-human-comparison')).toContainText('Bot');
+    await expect(page.getByTestId('delivery-bot-human-comparison')).not.toContainText('dev-alice');
+    await expect(page.getByTestId('delivery-ai-review-observation')).toBeVisible();
+    await expect(page.getByTestId('delivery-ci-gate-observation')).toBeVisible();
+    await expect(page.getByTestId('delivery-reverts-observation')).toContainText('回退与回归修复');
 
     await expect(page.getByTestId('delivery-observability-trend')).toHaveAttribute('data-metric', 'throughput');
     await page.getByTestId('delivery-trend-metric-merge_time').click();
@@ -191,6 +198,20 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     await page.getByTestId('delivery-drill-hotspots').click();
     await expect(page.getByTestId('delivery-drill-panel')).toContainText('冲突热点文件下钻');
     await expect(page.getByTestId('delivery-drill-panel')).toContainText('src/app.ts');
+    await page.getByTestId('delivery-drill-reverts').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'reverts');
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('回退与修复 PR 下钻');
+    await expect(page.getByTestId('delivery-drill-panel')).not.toContainText('dev-alice');
+    await page.getByTestId('delivery-drill-ai-findings').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'ai_findings');
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('AI 检视发现下钻');
+    await page.getByTestId('delivery-drill-ci-runs').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'ci_runs');
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('CI 门禁运行下钻');
+    await page.getByTestId('delivery-drill-bot-vs-human').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'bot_vs_human');
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('Bot vs 人类产出对照下钻');
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('人类');
 
     const dayOffset = offset => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
     await page.getByTestId('delivery-compare-base_from').fill(dayOffset(-3));
@@ -233,7 +254,13 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByTestId('delivery-drill-aging').click();
     await expect(page.getByTestId('delivery-drill-panel')).toContainText('PR #42');
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByTestId('delivery-drill-bot-vs-human').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toContainText('Bot vs 人类产出对照下钻');
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByTestId('delivery-drill-reverts').click();
+    await expect(page.getByTestId('delivery-drill-panel')).toHaveAttribute('data-kind', 'reverts');
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByTestId('delivery-compare-base_from').fill(dayOffset(-3));
     await page.getByTestId('delivery-compare-base_to').fill(dayOffset(-1));
     await page.getByTestId('delivery-compare-compare_from').fill(dayOffset(0));
@@ -434,6 +461,101 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
         return rect.width > 0 && rect.height > 0 && rect.left >= -0.5 && rect.right <= innerWidth + 0.5;
       });
     })).toBe(true);
+
+    expect(errors).toEqual([]);
+  } finally {
+    await boards?.close();
+    rmSync(snapDir, { recursive: true, force: true });
+    await h.stop();
+  }
+});
+
+test('public dashboard shows explicit empty states when every published repository lacks observability', async ({ page }) => {
+  const snapDir = mkdtempSync(join(tmpdir(), 'e2e-delivery-pb-empty-'));
+  let boards;
+  const h = await harness(undefined, undefined, store => ({
+    boards: boards = new PublicBoards(store, snapDir, 'http://127.0.0.1:1', async () => {}, { cooldownMs: 0 }),
+  }));
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+
+  try {
+    const { admin, password } = await setup(h);
+    const acc = await account(admin);
+    await repository(admin, acc.id, '101');
+
+    const nowMs = Date.now();
+    const hoursAgo = hrs => new Date(nowMs - hrs * 3_600_000).toISOString();
+    const daysAgo = days => new Date(nowMs - days * 86_400_000).toISOString();
+    await h.store.pg.transaction(async () => {
+      await updateDeliveryMetricsSettings(h.store, '101', { default_branch: 'main' });
+      await upsertPrLifecycleMetric(h.store, {
+        repositoryId: '101', prNumber: 9, title: 'feat: legacy snapshot only', state: 'merged', isDraft: false,
+        baseRef: 'main', defaultBranch: 'main', headRef: 'feat/legacy', mergeCommitSha: 'cccc1010dddd',
+        createdAt: hoursAgo(30), readyForReviewAt: hoursAgo(30), mergedAt: hoursAgo(20),
+        changedFiles: 1, additions: 5, deletions: 1, files: ['src/legacy.ts'], source: 'webhook', updatedAt: hoursAgo(20),
+      });
+    });
+
+    const snap = await getRepositoryDeliverySnapshot(h.store, '101', { window: '7d' });
+    const legacyHealth = sanitizeDeliverySnapshotForPublicBoard(snap);
+    delete legacyHealth.observability;
+    delete legacyHealth.weekly_trend;
+
+    mkdirSync(join(snapDir, 'public/data/fixture/project-101'), { recursive: true });
+    writeFileSync(join(snapDir, 'summary.json'), JSON.stringify({
+      owner: 'fixture', name: 'project-101', fullName: 'fixture/project-101',
+      htmlUrl: 'https://github.com/fixture/project-101', description: 'Legacy fixture repo', defaultBranch: 'main',
+      deliveryHealth: legacyHealth,
+    }));
+    writeFileSync(join(snapDir, 'config.json'), JSON.stringify({ bots: [], longOpenIssueDays: 30, internalContributors: {} }));
+    writeFileSync(join(snapDir, 'public/data/fixture/project-101/meta.json'), JSON.stringify({
+      schemaVersion: 1,
+      repo: { owner: 'fixture', name: 'project-101', fullName: 'fixture/project-101', htmlUrl: 'https://github.com/fixture/project-101', description: null, homepage: null, defaultBranch: 'main', createdAt: daysAgo(60), license: null, topics: [] },
+      monitoringStart: daysAgo(30), lastSuccessAt: hoursAgo(1), lastAttemptAt: hoursAgo(1), status: 'ok', errors: [], tokenConfigured: true, historyComplete: true, notes: [],
+    }));
+    writeFileSync(join(snapDir, 'public/data/fixture/project-101/latest.json'), JSON.stringify({
+      generatedAt: hoursAgo(1),
+      repo: { stars: 1, forks: 0, watchers: 1, openIssuesAndPrs: 0 },
+      contributors: { total: 1, activeLast30d: 1, newLast30d: 0, composition: { internal: 1, external: 0, unknown: 0 } },
+      pulls: { total: 1, open: 0, merged: 1, closedUnmerged: 0, composition: { internal: 1, external: 0, unknown: 0 } },
+      issues: { total: 0, open: 0, closed: 0, composition: { internal: 0, external: 0, unknown: 0 }, longOpen: { thresholdDays: 30, count: 0, items: [] } },
+    }));
+    for (const file of ['history', 'pulls', 'issues', 'contributors', 'releases']) {
+      const payload = file === 'history' ? [] : { generatedAt: hoursAgo(1), items: [] };
+      writeFileSync(join(snapDir, `public/data/fixture/project-101/${file}.json`), JSON.stringify(payload));
+    }
+
+    const boardOrigin = h.admin.replace('127.0.0.1', 'localhost');
+    await h.store.settings.set('onboarding.public', { origin: h.admin });
+    await h.store.settings.set('public_board.origin', { origin: boardOrigin, checked_at: hoursAgo(0.1) });
+    await oldSql(h.store.pg).run(
+      `INSERT INTO public_board_jobs(account_id,repository_id,generation,collected_generation,active_path,attempts,next_attempt,last_collected_at)
+       VALUES(?,'101',1,1,?,0,0,?) ON CONFLICT(account_id,repository_id) DO UPDATE SET
+       generation=1,collected_generation=1,active_path=excluded.active_path,attempts=0,next_attempt=0,last_collected_at=excluded.last_collected_at`,
+      acc.id, snapDir, Date.parse(hoursAgo(0.1)),
+    );
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${boardOrigin}/dashboard/`);
+    await expect(page.getByTestId('dashboard-delivery-health-snapshot')).toBeVisible();
+    await expect(page.getByTestId('dashboard-delivery-health-snapshot')).toContainText('fixture/project-101');
+    const comparison = page.getByTestId('dashboard-cross-repo-comparison');
+    await expect(comparison).toBeVisible();
+    await expect(page.getByTestId('cross-repo-comparison-empty')).toContainText('尚无');
+    await expect(page.getByTestId('cross-repo-comparison-empty')).toContainText('observability');
+    await expect(page.getByTestId('cross-repo-delivery-comparison-table')).toHaveCount(0);
+    await expect(page.getByTestId('dashboard-delivery-efficiency-link')).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await expect(comparison).toBeVisible();
+
+    await page.goto(`${boardOrigin}/dashboard/#/delivery`);
+    const emptyPage = page.getByTestId('public-delivery-efficiency-page');
+    await expect(emptyPage).toBeVisible();
+    await expect(emptyPage).toContainText('暂无交付效能观测数据');
+    await expect(emptyPage).toContainText('公开仓库尚未生成观测快照');
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
     expect(errors).toEqual([]);
   } finally {

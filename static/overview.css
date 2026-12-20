@@ -1277,18 +1277,22 @@
 
 .delivery-table-wrap { width: 100%; max-width: 100%; overflow-x: auto; }
 .delivery-hotspot-table,
-.delivery-compare-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-1); }
+.delivery-compare-table,
+.delivery-drill-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-1); }
 .delivery-hotspot-table th,
 .delivery-hotspot-table td,
 .delivery-compare-table th,
-.delivery-compare-table td {
+.delivery-compare-table td,
+.delivery-drill-table th,
+.delivery-drill-table td {
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--color-border-subtle);
   text-align: left;
   vertical-align: top;
 }
 .delivery-hotspot-table th,
-.delivery-compare-table th { color: var(--color-text-muted); font-weight: 600; white-space: nowrap; }
+.delivery-compare-table th,
+.delivery-drill-table th { color: var(--color-text-muted); font-weight: 600; white-space: nowrap; }
 .delivery-hotspot-path { overflow-wrap: anywhere; word-break: break-word; }
 .delivery-compare-table td:nth-child(n + 2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
 

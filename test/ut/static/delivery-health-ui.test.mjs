@@ -659,6 +659,106 @@ test('delivery observability drill-down fetches aging PRs, issue lifecycle and h
   assert.match(textOf(panel), /并发 PR 2/);
 });
 
+test('delivery observability exposes remaining drill-down kinds and bot vs human output comparison', async () => {
+  const calls = [];
+  const page = loadConsole(['static/app.js', 'static/views.js', 'static/overview.js'], (method, path) => {
+    calls.push({ method, path });
+    if (path.includes('/pr-metrics/drilldown?')) {
+      const query = new URL(`http://localhost${path}`).searchParams;
+      const kind = query.get('kind');
+      if (kind === 'ai_findings') {
+        return [200, { kind, available: true, items: [{ id: 'f1', pr_number: 42, comment_id: 9001, format: 'review_comment', actionable: true, severity: 'must_fix', title: 'Secret finding title', resolved: false, dismissed: false, created_at: '2026-12-10T08:00:00.000Z' }] }];
+      }
+      if (kind === 'ci_runs') {
+        return [200, { kind, available: true, items: [{ pr_number: 42, head_sha: 'abc123', workflow_name: 'Checks', run_attempt: 2, conclusion: 'failure', duration_hours: 0.5, concluded_at: '2026-12-10T08:00:00.000Z' }] }];
+      }
+      if (kind === 'reverts') {
+        return [200, {
+          kind,
+          items: [{ pr_number: 10, title: 'Secret revert title', author_login: 'dev-secret', state: 'merged', merged_at: '2026-12-10T07:00:00.000Z', reverted_by_pr_number: 11, reverted_at: '2026-12-10T08:00:00.000Z', fixed_forward_by_count: 1, linked_incident_count: 0, body: 'secret body' }],
+          fix_forward: [{ pr_number: 12, title: 'Secret fix title', author_login: 'dev-secret', state: 'merged', fixed_forward_by_count: 1, linked_incident_count: 1, body: 'secret body' }],
+        }];
+      }
+      if (kind === 'bot_vs_human') {
+        return [200, { kind, items: [], funnel: { human: sampleObservability.funnel.human, bot: sampleObservability.funnel.bot } }];
+      }
+    }
+    return [200, {}];
+  });
+  const win = page.run('window');
+  const ctrl = win.createDeliveryHealthDashboard({ repositoryId: '101', initialData: observabilitySnapshot(), canConfigure: true });
+  const section = ctrl.section;
+
+  const botPanel = findByTestId(section, 'delivery-bot-human-comparison');
+  assert.ok(botPanel);
+  assert.match(textOf(botPanel), /Bot vs 人类产出对照/);
+  assert.match(textOf(botPanel), /人类/);
+  assert.match(textOf(botPanel), /66\.7%/);
+  assert.match(textOf(botPanel), /33\.3%/);
+  assert.ok(findByTestId(section, 'delivery-ai-review-observation'));
+  assert.ok(findByTestId(section, 'delivery-ci-gate-observation'));
+  assert.ok(findByTestId(section, 'delivery-reverts-observation'));
+  assert.match(textOf(findByTestId(section, 'delivery-ai-review-observation')), /解决率 70\.0%/);
+  assert.match(textOf(findByTestId(section, 'delivery-ci-gate-observation')), /首次通过率 80\.0%/);
+  assert.match(textOf(findByTestId(section, 'delivery-reverts-observation')), /近 7d 回退 1 次/);
+  // New panels render from the existing observability payload without extra requests.
+  assert.equal(calls.length, 0);
+
+  findByTestId(section, 'delivery-drill-bot-vs-human').click();
+  await settle();
+  let call = calls.filter(c => c.path.includes('/pr-metrics/drilldown?')).at(-1);
+  assert.equal(new URL(`http://localhost${call.path}`).searchParams.get('kind'), 'bot_vs_human');
+  let panel = findByTestId(section, 'delivery-drill-panel');
+  assert.equal(panel.dataset.kind, 'bot_vs_human');
+  assert.match(textOf(panel), /Bot vs 人类产出对照下钻/);
+  assert.match(textOf(panel), /66\.7%/);
+  assert.ok(findByTestId(panel, 'delivery-bot-human-table'));
+
+  findByTestId(section, 'delivery-drill-ai-findings').click();
+  await settle();
+  call = calls.filter(c => c.path.includes('/pr-metrics/drilldown?')).at(-1);
+  assert.equal(new URL(`http://localhost${call.path}`).searchParams.get('kind'), 'ai_findings');
+  panel = findByTestId(section, 'delivery-drill-panel');
+  assert.equal(panel.dataset.kind, 'ai_findings');
+  assert.match(textOf(panel), /AI 检视发现下钻/);
+  assert.match(textOf(panel), /PR #42/);
+  assert.match(textOf(panel), /需修复/);
+  assert.match(textOf(panel), /待处理/);
+  assert.ok(!textOf(panel).includes('Secret finding title'));
+  const aiLinks = [];
+  walk(panel, node => { if (node.tagName === 'A' && String(node.textContent).includes('PR #42')) aiLinks.push(node); });
+  assert.equal(aiLinks.length, 1);
+  assert.equal(aiLinks[0].href, 'https://github.com/acme/app/pull/42');
+
+  findByTestId(section, 'delivery-drill-ci-runs').click();
+  await settle();
+  call = calls.filter(c => c.path.includes('/pr-metrics/drilldown?')).at(-1);
+  assert.equal(new URL(`http://localhost${call.path}`).searchParams.get('kind'), 'ci_runs');
+  panel = findByTestId(section, 'delivery-drill-panel');
+  assert.equal(panel.dataset.kind, 'ci_runs');
+  assert.match(textOf(panel), /CI 门禁运行下钻/);
+  assert.match(textOf(panel), /Checks/);
+  assert.match(textOf(panel), /失败/);
+  assert.match(textOf(panel), /#2/);
+
+  findByTestId(section, 'delivery-drill-reverts').click();
+  await settle();
+  call = calls.filter(c => c.path.includes('/pr-metrics/drilldown?')).at(-1);
+  assert.equal(new URL(`http://localhost${call.path}`).searchParams.get('kind'), 'reverts');
+  panel = findByTestId(section, 'delivery-drill-panel');
+  assert.equal(panel.dataset.kind, 'reverts');
+  assert.match(textOf(panel), /回退与修复 PR 下钻/);
+  assert.match(textOf(panel), /PR #10/);
+  assert.match(textOf(panel), /PR #11/);
+  assert.match(textOf(panel), /PR #12/);
+  assert.ok(findByTestId(panel, 'delivery-reverts-table'));
+  assert.ok(findByTestId(panel, 'delivery-fix-forward-table'));
+  const revertsText = textOf(panel);
+  assert.ok(!revertsText.includes('dev-secret'));
+  assert.ok(!revertsText.includes('Secret revert title'));
+  assert.ok(!revertsText.includes('secret body'));
+});
+
 test('delivery drill and compare discard stale responses after switching the time window', async () => {
   const deferred = () => {
     let resolve;
