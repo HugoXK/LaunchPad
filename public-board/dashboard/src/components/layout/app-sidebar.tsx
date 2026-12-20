@@ -19,6 +19,7 @@ const NAV_LABEL: Record<string, I18nKey> = {
   '/growth': 'nav.community.growth',
   '/versions': 'nav.community.versions',
   '/ecosystem': 'nav.community.ecosystem',
+  '/delivery': 'nav.delivery',
   '/about': 'nav.about',
   '/boards/': 'nav.boards',
 }

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { getRouteApi, Link } from '@tanstack/react-router'
 import {
   AlertCircle,
   CircleDot,
@@ -188,6 +188,9 @@ function commentStats(records: { comments?: number }[]) {
 function DeliveryHealthSnapshotCard({ repos }: { repos: RepoSummary[] }) {
   const withDelivery = repos.filter((r) => Boolean(r.deliveryHealth))
   if (withDelivery.length === 0) return null
+  const withObservability = withDelivery.some((r) =>
+    Boolean(r.deliveryHealth?.observability)
+  )
 
   const fmtHours = (h: number | null | undefined) => {
     if (h == null || !Number.isFinite(h)) return '—'
@@ -203,9 +206,20 @@ function DeliveryHealthSnapshotCard({ repos }: { repos: RepoSummary[] }) {
             三类核心目标（回滚与回归修复、默认分支合入速度、定时回归与发版）+ 三项实时护栏 + 非作者正式批准占比（仅报数）
           </p>
         </div>
-        <Badge variant='outline' className='tabular-nums'>
-          {withDelivery.length} 个仓库
-        </Badge>
+        <div className='flex flex-wrap items-center gap-3'>
+          {withObservability ? (
+            <Link
+              to='/delivery'
+              data-testid='dashboard-delivery-efficiency-link'
+              className='text-xs font-medium text-primary underline-offset-4 hover:underline'
+            >
+              查看交付效能视图 →
+            </Link>
+          ) : null}
+          <Badge variant='outline' className='tabular-nums'>
+            {withDelivery.length} 个仓库
+          </Badge>
+        </div>
       </CardHeader>
       <CardContent className='overflow-x-auto'>
         <table className='w-full min-w-[860px] text-left text-xs'>

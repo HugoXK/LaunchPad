@@ -213,6 +213,24 @@ test('observability APIs: definitions/RBAC/cross-project isolation, compare/tren
   assert.equal(typeof safe.observability.quality_review.short_term_rework_files_count, 'number');
   assert.equal('tasks' in safe.observability.ai_roi, false);
   assert.equal(safe.observability.ai_review.available, true);
+  assert.ok(Array.isArray(safe.weekly_trend));
+  // The public observability projection is counts/rates only: no nested detail keys may survive.
+  const publicKeys = new Set();
+  const collectKeys = (value) => {
+    if (Array.isArray(value)) { value.forEach(collectKeys); return; }
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value)) {
+      publicKeys.add(key);
+      collectKeys(child);
+    }
+  };
+  collectKeys(safe.observability);
+  for (const forbidden of [
+    'title', 'author_login', 'authorLogin', 'path', 'paths', 'hotspots', 'oldest',
+    'short_term_rework_files', 'tasks', 'body', 'pr_number', 'issue_number',
+  ]) {
+    assert.ok(!publicKeys.has(forbidden), `public observability leaked detail key ${forbidden}`);
+  }
   const publicText = JSON.stringify(safe);
   for (const secret of [
     'TOP-SECRET-PR-TITLE-101', 'TOP-SECRET-WIP-TITLE-101', 'TOP-SECRET-PR-TITLE-102',

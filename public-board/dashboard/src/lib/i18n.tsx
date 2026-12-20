@@ -26,6 +26,7 @@ const DICT = {
   'nav.community.growth': { zh: '社区成长', en: 'Growth' },
   'nav.community.versions': { zh: '版本管理', en: 'Versions' },
   'nav.community.ecosystem': { zh: '生态影响力', en: 'Ecosystem' },
+  'nav.delivery': { zh: '交付效能', en: 'Delivery Efficiency' },
   'nav.about': { zh: '关于本站', en: 'About' },
   'nav.boards': { zh: '单仓看板', en: 'Repository boards' },
 

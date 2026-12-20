@@ -319,6 +319,170 @@ export type DeliveryHealthSummary = {
     human_approved_7d_rate_pct: number | null
     ai_approved_7d_rate_pct: number | null
   }
+  /** Sanitized observability projection (#42); absent on snapshots older than the contract. */
+  observability?: PublicBoardObservability
+  /** Weekly aggregate delivery series (last 12 weeks); absent on older snapshots. */
+  weekly_trend?: DeliveryWeeklyPoint[]
+}
+
+export type DeliveryDwellSummary = {
+  samples: number
+  p50_hours: number | null
+  p90_hours: number | null
+}
+
+export type DeliveryTtfrSummary = DeliveryDwellSummary & {
+  within_30m_pct: number | null
+  within_1h_pct: number | null
+  working_hours: DeliveryDwellSummary
+  non_working_hours: DeliveryDwellSummary
+}
+
+export type DeliveryAuthorKindSummary = {
+  prs: number
+  share_pct: number | null
+  merged: number
+  closed_unmerged: number
+  adoption_rate_pct: number | null
+  multi_round_prs: number
+  multi_round_adoption_rate_pct: number | null
+  median_changed_lines: number | null
+  reverts: number
+  revert_rate_per_1k: number | null
+}
+
+export type DeliveryAgingBucketKey = 'lt_24h' | 'd1_3' | 'd3_7' | 'gt_7d'
+
+/**
+ * Counts-and-rates-only observability projection exposed on the public board.
+ * Contains no PR/Issue titles, author logins, file paths, finding bodies or task ids.
+ */
+export type PublicBoardObservability = {
+  definitions_version: string
+  window: { from: string; to: string; days: number }
+  funnel: {
+    opened: number
+    opened_default: number
+    merged_default: number
+    merged_other: number
+    closed_unmerged: number
+    closed_unmerged_rate_pct: number | null
+    net_backlog_change: number
+    human: DeliveryAuthorKindSummary
+    bot: DeliveryAuthorKindSummary
+  }
+  wip: {
+    open_total: number
+    draft: number
+    non_draft: number
+    waiting_review: number
+    waiting_author: number
+    waiting_ci: number
+    conflicted: number
+    aging_buckets: Record<DeliveryAgingBucketKey, number>
+  }
+  dwell: {
+    draft_to_ready: DeliveryDwellSummary
+    ready_to_merge: DeliveryDwellSummary
+    ttfr: DeliveryTtfrSummary
+    review_to_approval: DeliveryDwellSummary
+    approval_to_merge: DeliveryDwellSummary
+    review_rounds: { samples: number; p50: number | null; p95: number | null }
+    changes_requested_rate_pct: number | null
+    changes_requested_samples: number
+  }
+  conflicts: {
+    open_non_draft: number
+    conflicted: number
+    open_conflict_ratio_pct: number | null
+    ever_conflicted_merged_samples: number
+    ever_conflicted_rate_pct: number | null
+    resolution_count: { samples: number; p50: number | null; p90: number | null }
+    hotspots_available: boolean
+    hotspots_count: number
+  }
+  quality_review: {
+    merged_default_samples: number
+    review_coverage_rate_pct: number | null
+    bare_merge_rate_pct: number | null
+    bare_merge_count: number
+    formal_approved_rate_pct: number | null
+    human_approved_rate_pct: number | null
+    ai_approved_rate_pct: number | null
+    short_term_rework_files_count: number
+  }
+  ai_review: {
+    available: boolean
+    findings_total: number
+    must_fix_total: number
+    resolved_total: number
+    must_fix_resolved_total: number
+    dismissed_total: number
+    resolution_rate_pct: number | null
+    must_fix_resolution_rate_pct: number | null
+    dismissed_rate_pct: number | null
+    avg_blocking_per_pr: number | null
+    merged_context_prs: number
+  }
+  issues: {
+    available: boolean
+    opened: number | null
+    closed: number | null
+    open_backlog: number | null
+    net_change: number | null
+    response_coverage_pct: number | null
+    ttfr: DeliveryTtfrSummary
+    close_cycle: DeliveryDwellSummary
+    lead_time: DeliveryDwellSummary
+    waiting_human_avg_hours: number | null
+    waiting_human_p90_hours: number | null
+  }
+  ci_gate: {
+    available: boolean
+    first_pass_rate_pct: number | null
+    rerun_waste_rate_pct: number | null
+    duration: DeliveryDwellSummary
+    runs: number
+    queue_exit_rate_pct: number | null
+    queue_exit_available: boolean
+  }
+  ai_roi: {
+    non_working_share_pct: number | null
+    non_working_samples: number
+  }
+  notes: string[]
+}
+
+/** One weekly bucket of the sanitized delivery timeseries (aggregate counts only). */
+export type DeliveryWeeklyPoint = {
+  week_start: string
+  merged_count: number
+  merge_p50_hours: number | null
+  merge_p90_hours: number | null
+  reverts_count: number
+  revert_rate_per_1k: number
+  fix_forward_count: number
+  formal_approved_rate_pct: number | null
+  human_approved_rate_pct: number | null
+  ai_approved_rate_pct: number | null
+  opened_count: number | null
+  closed_unmerged_count: number | null
+  ttfr_p50_hours: number | null
+  ttfr_p90_hours: number | null
+  feedback_within_30m_pct: number | null
+  feedback_within_1h_pct: number | null
+  conflict_ratio_pct: number | null
+  ever_conflicted_rate_pct: number | null
+  review_coverage_rate_pct: number | null
+  bare_merge_rate_pct: number | null
+  ai_resolution_rate_pct: number | null
+  ai_dismissed_rate_pct: number | null
+  issue_created_count: number | null
+  issue_closed_count: number | null
+  issue_close_p50_hours: number | null
+  ci_first_pass_rate_pct: number | null
+  ci_rerun_rate_pct: number | null
+  ci_duration_p50_hours: number | null
 }
 
 /** One monitored repository as listed in `index.json`. */

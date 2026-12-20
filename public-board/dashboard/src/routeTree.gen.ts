@@ -18,6 +18,7 @@ import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedAboutRouteImport } from './routes/_authenticated/about'
 import { Route as AuthenticatedContributorsRouteImport } from './routes/_authenticated/contributors'
+import { Route as AuthenticatedDeliveryRouteImport } from './routes/_authenticated/delivery'
 import { Route as AuthenticatedEcosystemRouteImport } from './routes/_authenticated/ecosystem'
 import { Route as AuthenticatedGrowthRouteImport } from './routes/_authenticated/growth'
 import { Route as AuthenticatedIssuesRouteImport } from './routes/_authenticated/issues'
@@ -70,6 +71,11 @@ const AuthenticatedContributorsRoute =
     path: '/contributors',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedDeliveryRoute = AuthenticatedDeliveryRouteImport.update({
+  id: '/delivery',
+  path: '/delivery',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedEcosystemRoute = AuthenticatedEcosystemRouteImport.update({
   id: '/ecosystem',
   path: '/ecosystem',
@@ -111,6 +117,7 @@ export interface FileRoutesByFullPath {
   '/503': typeof errors503Route
   '/about': typeof AuthenticatedAboutRoute
   '/contributors': typeof AuthenticatedContributorsRoute
+  '/delivery': typeof AuthenticatedDeliveryRoute
   '/ecosystem': typeof AuthenticatedEcosystemRoute
   '/growth': typeof AuthenticatedGrowthRoute
   '/issues': typeof AuthenticatedIssuesRoute
@@ -126,6 +133,7 @@ export interface FileRoutesByTo {
   '/503': typeof errors503Route
   '/about': typeof AuthenticatedAboutRoute
   '/contributors': typeof AuthenticatedContributorsRoute
+  '/delivery': typeof AuthenticatedDeliveryRoute
   '/ecosystem': typeof AuthenticatedEcosystemRoute
   '/growth': typeof AuthenticatedGrowthRoute
   '/issues': typeof AuthenticatedIssuesRoute
@@ -144,6 +152,7 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/_authenticated/about': typeof AuthenticatedAboutRoute
   '/_authenticated/contributors': typeof AuthenticatedContributorsRoute
+  '/_authenticated/delivery': typeof AuthenticatedDeliveryRoute
   '/_authenticated/ecosystem': typeof AuthenticatedEcosystemRoute
   '/_authenticated/growth': typeof AuthenticatedGrowthRoute
   '/_authenticated/issues': typeof AuthenticatedIssuesRoute
@@ -163,6 +172,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/about'
     | '/contributors'
+    | '/delivery'
     | '/ecosystem'
     | '/growth'
     | '/issues'
@@ -178,6 +188,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/about'
     | '/contributors'
+    | '/delivery'
     | '/ecosystem'
     | '/growth'
     | '/issues'
@@ -195,6 +206,7 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/_authenticated/about'
     | '/_authenticated/contributors'
+    | '/_authenticated/delivery'
     | '/_authenticated/ecosystem'
     | '/_authenticated/growth'
     | '/_authenticated/issues'
@@ -278,6 +290,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedContributorsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/delivery': {
+      id: '/_authenticated/delivery'
+      path: '/delivery'
+      fullPath: '/delivery'
+      preLoaderRoute: typeof AuthenticatedDeliveryRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/ecosystem': {
       id: '/_authenticated/ecosystem'
       path: '/ecosystem'
@@ -326,6 +345,7 @@ declare module '@tanstack/react-router' {
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAboutRoute: typeof AuthenticatedAboutRoute
   AuthenticatedContributorsRoute: typeof AuthenticatedContributorsRoute
+  AuthenticatedDeliveryRoute: typeof AuthenticatedDeliveryRoute
   AuthenticatedEcosystemRoute: typeof AuthenticatedEcosystemRoute
   AuthenticatedGrowthRoute: typeof AuthenticatedGrowthRoute
   AuthenticatedIssuesRoute: typeof AuthenticatedIssuesRoute
@@ -338,6 +358,7 @@ interface AuthenticatedRouteRouteChildren {
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAboutRoute: AuthenticatedAboutRoute,
   AuthenticatedContributorsRoute: AuthenticatedContributorsRoute,
+  AuthenticatedDeliveryRoute: AuthenticatedDeliveryRoute,
   AuthenticatedEcosystemRoute: AuthenticatedEcosystemRoute,
   AuthenticatedGrowthRoute: AuthenticatedGrowthRoute,
   AuthenticatedIssuesRoute: AuthenticatedIssuesRoute,

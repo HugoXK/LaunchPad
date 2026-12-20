@@ -3,6 +3,7 @@ import {
   CircleDot,
   GitPullRequest,
   Globe,
+  Gauge,
   Info,
   LayoutDashboard,
   LayoutGrid,
@@ -63,6 +64,11 @@ export const sidebarData: SidebarData = {
               icon: Globe,
             },
           ],
+        },
+        {
+          title: '交付效能',
+          url: '/delivery',
+          icon: Gauge,
         },
         {
           // Each repository's own board (PRs, Issues, CI runs), served by the bot outside this app.

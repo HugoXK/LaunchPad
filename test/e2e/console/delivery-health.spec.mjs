@@ -8,6 +8,7 @@ import { PublicBoards } from '../../../dist/public-board/service.js';
 import { upsertPrLifecycleMetric } from '../../../dist/pr-metrics/collector.js';
 import { recordMainBranchCiResult, recordNightlyWorkflowRun, recordReleasePublished } from '../../../dist/pr-metrics/nightly-release.js';
 import { updateDeliveryMetricsSettings } from '../../../dist/pr-metrics/storage.js';
+import { getRepositoryDeliverySnapshot, getRepositoryDeliveryTimeseries, sanitizeDeliverySnapshotForPublicBoard } from '../../../dist/pr-metrics/snapshot.js';
 
 async function login(page, h, password, username = 'administrator', hash = '#/projects') {
   await page.goto(h.admin + '/' + hash);
@@ -232,9 +233,13 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     // 5. Verify Public Board single-repo & multi-repo /dashboard/ delivery health rendering
     mkdirSync(join(snapDir, 'board/data'), { recursive: true });
     mkdirSync(join(snapDir, 'public/data/fixture/project-101'), { recursive: true });
+    const deliverySnap = await getRepositoryDeliverySnapshot(h.store, '101', { window: '7d' });
+    const deliveryTrend = await getRepositoryDeliveryTimeseries(h.store, '101', { window: '180d' });
+    const deliveryHealth = sanitizeDeliverySnapshotForPublicBoard(deliverySnap, deliveryTrend);
     writeFileSync(join(snapDir, 'summary.json'), JSON.stringify({
       owner: 'fixture', name: 'project-101', fullName: 'fixture/project-101',
       htmlUrl: 'https://github.com/fixture/project-101', description: 'Fixture repo', defaultBranch: 'main',
+      deliveryHealth,
     }));
     writeFileSync(join(snapDir, 'config.json'), JSON.stringify({ bots: [], longOpenIssueDays: 30, internalContributors: {} }));
     writeFileSync(join(snapDir, 'public/data/fixture/project-101/meta.json'), JSON.stringify({
@@ -313,6 +318,34 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     await expect(page.getByTestId('dashboard-delivery-health-snapshot')).toBeVisible();
     await expect(page.getByTestId('dashboard-delivery-health-snapshot')).toContainText('fixture/project-101');
     await expect(page.getByTestId('dashboard-delivery-health-snapshot')).toContainText('越线');
+
+    // #42 B2a: public dashboard delivery-efficiency view consumes only sanitized observability + weekly trend.
+    await page.getByTestId('dashboard-delivery-efficiency-link').click();
+    await expect(page).toHaveURL(/#\/delivery$/);
+    const efficiency = page.getByTestId('public-delivery-efficiency');
+    await expect(efficiency).toBeVisible();
+    await expect(efficiency).toContainText('fixture/project-101');
+    await expect(page.getByTestId('public-delivery-window')).toContainText('observability-v1');
+    await expect(page.getByTestId('public-delivery-funnel')).toContainText('默认分支合入');
+    await expect(page.getByTestId('public-delivery-dwell')).toContainText('Draft → Ready');
+    await expect(page.getByTestId('public-delivery-dwell')).toContainText('获批 → 合入');
+    await expect(page.getByTestId('public-delivery-aging')).toContainText('1 ~ 3 天');
+    await expect(page.getByTestId('public-delivery-conflicts')).toContainText('开放 PR 冲突率');
+    await expect(page.getByTestId('public-delivery-conflicts')).toContainText('100.0%');
+    await expect(page.getByTestId('public-delivery-quality')).toContainText('审阅覆盖率');
+    await expect(page.getByTestId('public-delivery-issues')).toContainText('Issue 生命周期');
+    await expect(page.getByTestId('public-delivery-ci-gate')).toContainText('CI 门禁');
+    await expect(page.getByTestId('public-delivery-trend')).toContainText('周度趋势');
+    await expect(page.getByTestId('public-delivery-notes')).toContainText('口径说明');
+    const publicDeliveryText = await efficiency.innerText();
+    for (const secret of [
+      'feat: oauth login', 'Revert "feat', 'dev-alice', 'Fix cold start',
+      'src/app.ts', '.github/workflows/release.yml', 'ci: rotate release workflow',
+    ]) {
+      expect(publicDeliveryText).not.toContain(secret);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
     expect(errors).toEqual([]);
   } finally {
