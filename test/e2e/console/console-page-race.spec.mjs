@@ -119,18 +119,32 @@ test('关闭 store 时 #/efficiency 的在途聚合读取不会产生 unhandledR
     await signIn(page, h, password, '#/projects');
     await expect(page.locator('#workspace')).toBeVisible();
 
-    // Hold the PR aggregate tables locked so the efficiency page's eager snapshot/observability reads are
+    // Hold the PR aggregate table locked so the efficiency page's eager snapshot/observability reads are
     // deterministically in flight when the store closes, reproducing the teardown `CONNECTION_ENDED` failures.
     blocker = h.store.pg.ownerSession(() => {});
     await blocker`BEGIN`;
     await blocker`LOCK TABLE pr_lifecycle_metrics IN ACCESS EXCLUSIVE MODE`;
+    // Synchronize on the server-side read launches instead of polling activity views: every counted query targets the
+    // locked table, so once enough of them were issued they are guaranteed to be pending on the lock.
+    const pool = h.store.pg.pool;
+    const originalUnsafe = pool.unsafe;
+    let issued = 0, signalIssued;
+    const readsInFlight = new Promise(resolve => { signalIssued = resolve; });
+    pool.unsafe = function (text, ...rest) {
+      if (String(text).includes('pr_lifecycle_metrics') && ++issued >= 4) signalIssued();
+      return originalUnsafe.call(this, text, ...rest);
+    };
     const requested = page.waitForRequest(r => r.url().includes('/api/pr-metrics/cross-repo-snapshot'));
     await page.evaluate(() => { location.hash = '#/efficiency'; });
     await requested;
+    await Promise.race([
+      readsInFlight,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('efficiency aggregate reads did not start')), 10000)),
+    ]);
+    // The issued reads must actually be waiting on the table lock before teardown kills the pool.
     await expect.poll(async () => {
-      const rows = await blocker`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND pid <> pg_backend_pid()
-          AND state = 'active' AND wait_event_type = 'Lock'`;
+      const rows = await blocker`SELECT count(*)::int AS n FROM pg_locks
+        WHERE NOT granted AND relation = 'pr_lifecycle_metrics'::regclass`;
       return rows[0].n;
     }, { timeout: 10000 }).toBeGreaterThan(0);
 
