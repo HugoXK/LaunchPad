@@ -748,7 +748,7 @@ export async function getRepositoryDeliveryTimeseries(
   const pct2 = (value: unknown): number | null => (
     typeof value === 'number' && Number.isFinite(value) ? Number(value.toFixed(2)) : null
   );
-  const weekUtc = (column: string) => `to_char(date_trunc('week', ${column} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`;
+  const weekExpr = (column: string) => `date_trunc('week', ${column} AT TIME ZONE 'UTC')`;
   const windowPredicate = (alias: string) => `(
     (${alias}.created_at >= p.s AND ${alias}.created_at <= p.e) OR
     (${alias}.ready_for_review_at >= p.s AND ${alias}.ready_for_review_at <= p.e) OR
@@ -761,7 +761,8 @@ export async function getRepositoryDeliveryTimeseries(
   const mergedPromise = fastAll(store,
     `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e),
      m AS (
-       SELECT merged_at, created_at, ready_for_review_at, first_effective_feedback_at,
+       SELECT ${weekExpr('merged_at')} AS wk_ts,
+              merged_at, created_at, ready_for_review_at, first_effective_feedback_at,
               first_ai_review_at, first_human_review_at, ever_conflicted, formal_non_author_approved,
               ${normalizedApproverArraySql('human_approver_ids')} AS human_ids,
               ${normalizedApproverArraySql('bot_approver_ids')} AS bot_ids
@@ -775,7 +776,7 @@ export async function getRepositoryDeliveryTimeseries(
               (jsonb_array_length(bot_ids) > 0 AND bot_ids::text ~ '"') AS ai_approved
        FROM m
      )
-     SELECT ${weekUtc('merged_at')} AS wk,
+     SELECT to_char(wk_ts, 'YYYY-MM-DD') AS wk,
             count(*) AS merged_count,
             percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600)) AS p50,
             percentile_cont(0.9) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (merged_at - COALESCE(ready_for_review_at, created_at))) / 3600)) AS p90,
@@ -784,23 +785,25 @@ export async function getRepositoryDeliveryTimeseries(
             count(*) FILTER (WHERE ai_approved) AS ai,
             count(*) FILTER (WHERE first_effective_feedback_at IS NOT NULL OR first_ai_review_at IS NOT NULL OR first_human_review_at IS NOT NULL) AS reviewed,
             count(*) FILTER (WHERE ever_conflicted = 1) AS ever_conflicted
-     FROM f GROUP BY 1`,
+     FROM f GROUP BY wk_ts`,
     startIso, endIso, repositoryId,
   );
   const openedPromise = fastAll(store,
     `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e)
-     SELECT ${weekUtc('created_at')} AS wk, count(*) AS n
-     FROM pr_lifecycle_metrics, p
-     WHERE repository_id=? AND created_at IS NOT NULL AND ${windowPredicate('pr_lifecycle_metrics')}
-     GROUP BY 1`,
+     SELECT to_char(wk_ts, 'YYYY-MM-DD') AS wk, count(*) AS n
+     FROM (SELECT ${weekExpr('created_at')} AS wk_ts
+           FROM pr_lifecycle_metrics, p
+           WHERE repository_id=? AND created_at IS NOT NULL AND ${windowPredicate('pr_lifecycle_metrics')}) s
+     GROUP BY wk_ts`,
     startIso, endIso, repositoryId,
   );
   const closedPromise = fastAll(store,
     `WITH p AS (SELECT ?::timestamptz AS s, ?::timestamptz AS e)
-     SELECT ${weekUtc('closed_at')} AS wk, count(*) AS n
-     FROM pr_lifecycle_metrics, p
-     WHERE repository_id=? AND state='closed' AND closed_at IS NOT NULL AND ${windowPredicate('pr_lifecycle_metrics')}
-     GROUP BY 1`,
+     SELECT to_char(wk_ts, 'YYYY-MM-DD') AS wk, count(*) AS n
+     FROM (SELECT ${weekExpr('closed_at')} AS wk_ts
+           FROM pr_lifecycle_metrics, p
+           WHERE repository_id=? AND state='closed' AND closed_at IS NOT NULL AND ${windowPredicate('pr_lifecycle_metrics')}) s
+     GROUP BY wk_ts`,
     startIso, endIso, repositoryId,
   );
   const ttfrPromise = fastAll(store,
@@ -829,50 +832,57 @@ export async function getRepositoryDeliveryTimeseries(
          FROM base b WHERE b.first_effective_feedback_at IS NULL
        ) fb WHERE fb.feedback_at IS NOT NULL
      )
-     SELECT ${weekUtc('feedback_at')} AS wk,
+     SELECT to_char(wk_ts, 'YYYY-MM-DD') AS wk,
             count(*) AS n,
             percentile_cont(0.5) WITHIN GROUP (ORDER BY hours) AS p50,
             percentile_cont(0.9) WITHIN GROUP (ORDER BY hours) AS p90,
             count(*) FILTER (WHERE hours <= 0.5) AS within30,
             count(*) FILTER (WHERE hours <= 1) AS within1
-     FROM samples GROUP BY 1`,
+     FROM (SELECT ${weekExpr('feedback_at')} AS wk_ts, hours FROM samples) s
+     GROUP BY wk_ts`,
     startIso, endIso, repositoryId,
   );
   const attrsPromise = fastAll(store,
-    `SELECT ${weekUtc('a.detected_at')} AS wk,
-            count(DISTINCT a.target_pr_number) FILTER (WHERE a.outcome_kind='revert') AS reverts,
-            count(*) FILTER (WHERE a.outcome_kind='fix_forward') AS fix_forwards
-     FROM pr_outcome_attributions a
-     INNER JOIN pr_lifecycle_metrics m
-       ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
-     WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
-       AND m.state='merged' AND m.target_is_default_branch=1
-       AND a.detected_at >= ? AND a.detected_at <= ?
-     GROUP BY 1`,
+    `SELECT to_char(wk_ts, 'YYYY-MM-DD') AS wk,
+            count(DISTINCT target_pr_number) FILTER (WHERE outcome_kind='revert') AS reverts,
+            count(*) FILTER (WHERE outcome_kind='fix_forward') AS fix_forwards
+     FROM (
+       SELECT ${weekExpr('a.detected_at')} AS wk_ts, a.target_pr_number, a.outcome_kind
+       FROM pr_outcome_attributions a
+       INNER JOIN pr_lifecycle_metrics m
+         ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
+       WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
+         AND m.state='merged' AND m.target_is_default_branch=1
+         AND a.detected_at >= ? AND a.detected_at <= ?
+     ) s
+     GROUP BY wk_ts`,
     repositoryId, startIso, endIso,
   );
   const findingsPromise = fastAll(store,
-    `SELECT ${weekUtc('created_at')} AS wk,
+    `SELECT to_char(wk_ts, 'YYYY-MM-DD') AS wk,
             count(*) AS total,
             count(*) FILTER (WHERE resolved_at IS NOT NULL) AS resolved,
             count(*) FILTER (WHERE dismissed_at IS NOT NULL) AS dismissed
-     FROM pr_ai_review_findings
-     WHERE repository_id=? AND created_at >= ? AND created_at <= ?
-     GROUP BY 1`,
+     FROM (SELECT ${weekExpr('created_at')} AS wk_ts, resolved_at, dismissed_at
+           FROM pr_ai_review_findings
+           WHERE repository_id=? AND created_at >= ? AND created_at <= ?) s
+     GROUP BY wk_ts`,
     repositoryId, startIso, endIso,
   );
   const issueCreatedPromise = fastAll(store,
-    `SELECT ${weekUtc('created_at')} AS wk, count(*) AS n
-     FROM issue_lifecycle_metrics ${issueWhere} AND created_at IS NOT NULL
-     GROUP BY 1`,
+    `SELECT to_char(wk_ts, 'YYYY-MM-DD') AS wk, count(*) AS n
+     FROM (SELECT ${weekExpr('created_at')} AS wk_ts
+           FROM issue_lifecycle_metrics ${issueWhere} AND created_at IS NOT NULL) s
+     GROUP BY wk_ts`,
     repositoryId, startIso, endIso, startIso, endIso,
   );
   const issueClosedPromise = fastAll(store,
-    `SELECT ${weekUtc('closed_at')} AS wk, count(*) AS n,
+    `SELECT to_char(wk_ts, 'YYYY-MM-DD') AS wk, count(*) AS n,
             percentile_cont(0.5) WITHIN GROUP (ORDER BY GREATEST(0, EXTRACT(EPOCH FROM (closed_at - created_at)) / 3600)) AS p50
-     FROM issue_lifecycle_metrics ${issueWhere}
-       AND closed_at IS NOT NULL AND closed_at >= ? AND closed_at <= ?
-     GROUP BY 1`,
+     FROM (SELECT ${weekExpr('closed_at')} AS wk_ts, closed_at, created_at
+           FROM issue_lifecycle_metrics ${issueWhere}
+             AND closed_at IS NOT NULL AND closed_at >= ? AND closed_at <= ?) s
+     GROUP BY wk_ts`,
     repositoryId, startIso, endIso, startIso, endIso, startIso, endIso,
   );
   const ciPromise = fastAll(store,
