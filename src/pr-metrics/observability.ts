@@ -1,4 +1,4 @@
-import { metrics } from './repo.js';
+import { fastAll, fastGet } from './repo.js';
 import type { Store, Row } from '../storage/database.js';
 import {
   NOISE_BOT_LOGINS,
@@ -71,7 +71,7 @@ function summarizeTtfr(
 }
 
 function parseMeta(raw: unknown): Record<string, unknown> {
-  if (typeof raw !== 'string' || !raw.trim()) return {};
+  if (typeof raw !== 'string' || !raw.trim() || raw === '{}') return {};
   try {
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
@@ -107,17 +107,29 @@ function emptyAuthorKind(): AuthorKindSummary {
   };
 }
 
+function indexEventsByPr(rows: Row[]): Map<number, Row[]> {
+  const byPr = new Map<number, Row[]>();
+  for (const ev of rows) {
+    const prNumber = Number(ev.pr_number);
+    const list = byPr.get(prNumber);
+    if (list) list.push(ev);
+    else byPr.set(prNumber, [ev]);
+  }
+  return byPr;
+}
+
 function effectiveFeedbackFromEvents(
-  events: Row[],
+  eventsByPr: Map<number, Row[]>,
   prNumber: number,
   prRow: Row,
   readyAt: string | null,
 ): string | null {
+  const events = eventsByPr.get(prNumber);
+  if (!events) return null;
   const authorId = typeof prRow.author_github_id === 'string' ? prRow.author_github_id : null;
   const authorLogin = typeof prRow.author_login === 'string' ? prRow.author_login.toLowerCase() : null;
   let first: string | null = null;
   for (const ev of events) {
-    if (Number(ev.pr_number) !== prNumber) continue;
     const type = String(ev.event_type || '');
     const occurredAt = String(ev.occurred_at || '');
     if (!occurredAt) continue;
@@ -163,35 +175,34 @@ export async function computeDeliveryObservability(
   const days = Math.max(0.01, Number(((Date.parse(toIso) - Date.parse(fromIso)) / 86_400_000).toFixed(2)));
   const notes: string[] = [];
 
-  const createdRows = await metrics.all(store,
-    `SELECT * FROM pr_lifecycle_metrics
+  const createdRows = await fastAll(store,
+    `SELECT pr_number, target_is_default_branch, is_bot_pr, created_at, ready_for_review_at,
+            first_effective_feedback_at, author_github_id, author_login
+     FROM pr_lifecycle_metrics
      WHERE repository_id=? AND created_at >= ? AND created_at <= ?`,
     repositoryId, fromIso, toIso,
   );
-  const mergedRowsAll = await metrics.all(store,
-    `SELECT * FROM pr_lifecycle_metrics
+  const mergedRowsAll = await fastAll(store,
+    `SELECT pr_number, state, target_is_default_branch, is_bot_pr, created_at, ready_for_review_at,
+            first_effective_feedback_at, author_github_id, author_login, first_approved_at, merged_at,
+            review_rounds, additions, deletions, reverted_by_pr_number, first_ai_review_at, first_human_review_at,
+            ever_conflicted, conflict_count, human_approver_ids, bot_approver_ids, formal_non_author_approved
+     FROM pr_lifecycle_metrics
      WHERE repository_id=? AND state='merged' AND merged_at >= ? AND merged_at <= ?`,
     repositoryId, fromIso, toIso,
   );
   const mergedDefault = mergedRowsAll.filter(r => Number(r.target_is_default_branch) === 1);
   const mergedOther = mergedRowsAll.filter(r => Number(r.target_is_default_branch) !== 1);
-  const closedUnmergedRows = await metrics.all(store,
-    `SELECT * FROM pr_lifecycle_metrics
+  const closedUnmergedRows = await fastAll(store,
+    `SELECT pr_number, state, target_is_default_branch, is_bot_pr, created_at, ready_for_review_at,
+            first_effective_feedback_at, author_github_id, author_login, review_rounds, additions, deletions
+     FROM pr_lifecycle_metrics
      WHERE repository_id=? AND state='closed' AND closed_at >= ? AND closed_at <= ?`,
     repositoryId, fromIso, toIso,
   );
   const terminatedRows = [...mergedRowsAll, ...closedUnmergedRows];
 
-  // PR events in the window (fallback for effective feedback and changes-requested flags).
-  const eventRows = await metrics.all(store,
-    `SELECT pr_number, event_type, actor_github_id, actor_is_bot, meta, occurred_at
-     FROM pr_lifecycle_events
-     WHERE repository_id=? AND occurred_at >= ? AND occurred_at <= ?
-     ORDER BY occurred_at ASC, seq ASC`,
-    repositoryId, fromIso, toIso,
-  );
-
-  const changesRequestedRows = await metrics.all(store,
+  const changesRequestedRows = await fastAll(store,
     `SELECT DISTINCT e.pr_number
      FROM pr_lifecycle_events e
      INNER JOIN pr_lifecycle_metrics m
@@ -242,7 +253,7 @@ export async function computeDeliveryObservability(
   const botSummary = kindSummary(terminatedRows, true);
 
   // ---- 2. WIP & aging ----
-  const openRows = await metrics.all(store,
+  const openRows = await fastAll(store,
     `SELECT pr_number, title, is_draft, is_bot_pr, author_login, head_ref, head_sha, mergeable_state,
             created_at, ready_for_review_at, review_rounds, latest_ai_review_verdict, author_github_id
      FROM pr_lifecycle_metrics
@@ -253,7 +264,7 @@ export async function computeDeliveryObservability(
   const openNonDraft = openRows.filter(r => Number(r.is_draft) === 0);
   const openPrNumbers = openRows.map(r => Number(r.pr_number));
   const openEvents = openPrNumbers.length
-    ? await metrics.all(store,
+    ? await fastAll(store,
         `SELECT pr_number, event_type, actor_github_id, actor_is_bot, meta, occurred_at
          FROM pr_lifecycle_events
          WHERE repository_id=? AND pr_number IN (${openPrNumbers.map(() => '?').join(',')})
@@ -278,7 +289,7 @@ export async function computeDeliveryObservability(
   const openHeadShas = [...new Set(openNonDraft.map(r => (typeof r.head_sha === 'string' ? r.head_sha : '')).filter(Boolean))];
   const checkStateBySha = new Map<string, { pending: boolean; failed: boolean }>();
   if (openHeadShas.length) {
-    const checkRows = await metrics.all(store,
+    const checkRows = await fastAll(store,
       `SELECT head_sha, status, conclusion FROM commit_checks
        WHERE repository_id=? AND head_sha IN (${openHeadShas.map(() => '?').join(',')})`,
       repositoryId, ...openHeadShas,
@@ -350,7 +361,7 @@ export async function computeDeliveryObservability(
 
   const ttfrSamples: Array<{ hours: number; feedbackAt: string }> = [];
   const ttfrSeen = new Set<number>();
-  const addTtfr = (row: Row, fallbackEvents: Row[]) => {
+  const addTtfr = (row: Row, fallbackEvents: Map<number, Row[]>) => {
     const prNumber = Number(row.pr_number);
     if (ttfrSeen.has(prNumber)) return;
     const readyAt = typeof row.ready_for_review_at === 'string' && row.ready_for_review_at
@@ -367,9 +378,29 @@ export async function computeDeliveryObservability(
     ttfrSeen.add(prNumber);
     ttfrSamples.push({ hours, feedbackAt });
   };
-  const addAll = [...createdRows, ...mergedRowsAll, ...closedUnmergedRows];
-  for (const row of addAll) addTtfr(row, eventRows);
-  for (const row of openNonDraft) addTtfr(row, [...eventRows, ...openEvents]);
+  let eventsByPr = new Map<number, Row[]>();
+  const needsFeedbackEvents = createdRows.some(r => !r.first_effective_feedback_at)
+    || mergedRowsAll.some(r => !r.first_effective_feedback_at)
+    || closedUnmergedRows.some(r => !r.first_effective_feedback_at)
+    || openNonDraft.some(r => !r.first_effective_feedback_at);
+  if (needsFeedbackEvents) {
+    const eventRows = await fastAll(store,
+      `SELECT pr_number, event_type, actor_github_id, actor_is_bot, meta, occurred_at
+       FROM pr_lifecycle_events
+       WHERE repository_id=? AND occurred_at >= ? AND occurred_at <= ?
+       ORDER BY occurred_at ASC, seq ASC`,
+      repositoryId, fromIso, toIso,
+    );
+    eventsByPr = indexEventsByPr(eventRows);
+    for (const [prNumber, openList] of indexEventsByPr(openEvents)) {
+      const base = eventsByPr.get(prNumber);
+      eventsByPr.set(prNumber, base ? [...base, ...openList] : openList);
+    }
+  }
+  for (const row of createdRows) addTtfr(row, eventsByPr);
+  for (const row of mergedRowsAll) addTtfr(row, eventsByPr);
+  for (const row of closedUnmergedRows) addTtfr(row, eventsByPr);
+  for (const row of openNonDraft) addTtfr(row, eventsByPr);
   const ttfr = summarizeTtfr(ttfrSamples);
 
   const feedbackAtOf = (row: Row): string | null => {
@@ -377,7 +408,7 @@ export async function computeDeliveryObservability(
     const readyAt = typeof row.ready_for_review_at === 'string' && row.ready_for_review_at
       ? row.ready_for_review_at
       : (typeof row.created_at === 'string' ? row.created_at : null);
-    return effectiveFeedbackFromEvents(eventRows, Number(row.pr_number), row, readyAt);
+    return effectiveFeedbackFromEvents(eventsByPr, Number(row.pr_number), row, readyAt);
   };
 
   const reviewToApproval: number[] = [];
@@ -410,24 +441,17 @@ export async function computeDeliveryObservability(
   // ---- 4. Conflicts & hotspots ----
   const everConflictedMerged = mergedDefault.filter(r => Number(r.ever_conflicted) === 1).length;
   const conflictResolutionCounts = mergedDefault.map(r => Number(r.conflict_count || 0));
-  const activePrRows = await metrics.all(store,
-    `SELECT pr_number, state, created_at, merged_at, closed_at, ever_conflicted, is_draft
-     FROM pr_lifecycle_metrics
-     WHERE repository_id=? AND COALESCE(created_at, ?) <= ?
-       AND (state='open' OR merged_at >= ? OR closed_at >= ?)`,
-    repositoryId, fromIso, toIso, fromIso, fromIso,
-  );
-  const activePrNumbers = activePrRows.map(r => Number(r.pr_number));
   let hotspots: ConflictHotspotItem[] = [];
   let hotspotsAvailable = false;
-  if (activePrNumbers.length) {
-    const fileRows = await metrics.all(store,
+  {
+    const fileRows = await fastAll(store,
       `SELECT f.path, f.pr_number, m.created_at, m.merged_at, m.closed_at, m.state, m.ever_conflicted
        FROM pr_lifecycle_files f
        INNER JOIN pr_lifecycle_metrics m
          ON m.repository_id = f.repository_id AND m.pr_number = f.pr_number
-       WHERE f.repository_id=? AND f.pr_number IN (${activePrNumbers.map(() => '?').join(',')})`,
-      repositoryId, ...activePrNumbers,
+       WHERE f.repository_id=? AND m.created_at <= ?
+         AND (m.state='open' OR m.merged_at >= ? OR m.closed_at >= ?)`,
+      repositoryId, toIso, fromIso, fromIso,
     );
     hotspotsAvailable = fileRows.length > 0;
     const byPath = new Map<string, {
@@ -482,7 +506,7 @@ export async function computeDeliveryObservability(
     if (typeof r.first_ai_review_at === 'string' && r.first_ai_review_at) return true;
     if (typeof r.first_human_review_at === 'string' && r.first_human_review_at) return true;
     const readyAt = typeof r.ready_for_review_at === 'string' && r.ready_for_review_at ? r.ready_for_review_at : String(r.created_at || '');
-    return effectiveFeedbackFromEvents(eventRows, Number(r.pr_number), r, readyAt) !== null;
+    return effectiveFeedbackFromEvents(eventsByPr, Number(r.pr_number), r, readyAt) !== null;
   }).length;
   const bareMergeCount = mergedDefault.length - effectiveReviewed;
 
@@ -499,7 +523,7 @@ export async function computeDeliveryObservability(
 
   const reworkFiles: Array<{ path: string; count: number }> = [];
   {
-    const attrRows = await metrics.all(store,
+    const attrRows = await fastAll(store,
       `SELECT a.target_pr_number, a.detected_at, m.merged_at
        FROM pr_outcome_attributions a
        INNER JOIN pr_lifecycle_metrics m
@@ -520,14 +544,14 @@ export async function computeDeliveryObservability(
     }
     if (targets.length) {
       const placeholders = targets.map(() => '?').join(',');
-      const fixPrs = await metrics.all(store,
+      const fixPrs = await fastAll(store,
         `SELECT pr_number FROM pr_lifecycle_metrics
          WHERE repository_id=? AND (fix_forward_of_pr_number IN (${placeholders}) OR reverted_by_pr_number IN (${placeholders}))`,
         repositoryId, ...targets, ...targets,
       );
       const fixNumbers = [...new Set(fixPrs.map(r => Number(r.pr_number)))];
       if (fixNumbers.length) {
-        const rows = await metrics.all(store,
+        const rows = await fastAll(store,
           `SELECT path, count(*) AS n FROM pr_lifecycle_files
            WHERE repository_id=? AND pr_number IN (${fixNumbers.map(() => '?').join(',')})
            GROUP BY path ORDER BY n DESC, path ASC LIMIT 10`,
@@ -539,28 +563,36 @@ export async function computeDeliveryObservability(
   }
 
   // ---- 6. AI review findings resolution ----
-  const findingsRows = await metrics.all(store,
-    `SELECT * FROM pr_ai_review_findings
-     WHERE repository_id=? AND created_at >= ? AND created_at <= ?
-     ORDER BY created_at DESC`,
+  const [findingStats] = await fastAll(store,
+    `SELECT count(*) AS total,
+            count(*) FILTER (WHERE actionable = 1) AS must_fix,
+            count(*) FILTER (WHERE resolved_at IS NOT NULL) AS resolved,
+            count(*) FILTER (WHERE actionable = 1 AND resolved_at IS NOT NULL) AS must_fix_resolved,
+            count(*) FILTER (WHERE dismissed_at IS NOT NULL) AS dismissed,
+            count(DISTINCT pr_number) AS prs
+     FROM pr_ai_review_findings
+     WHERE repository_id=? AND created_at >= ? AND created_at <= ?`,
     repositoryId, fromIso, toIso,
   );
-  const aiReviewEvents = await metrics.all(store,
+  const aiReviewEvents = await fastAll(store,
     `SELECT count(*) AS n FROM pr_lifecycle_events
      WHERE repository_id=? AND event_type='ai_review_completed' AND occurred_at >= ? AND occurred_at <= ?`,
     repositoryId, fromIso, toIso,
   );
-  const hasAiReviewData = findingsRows.length > 0 || Number(aiReviewEvents[0]?.n || 0) > 0;
-  const mustFixRows = findingsRows.filter(r => Number(r.actionable) === 1);
-  const resolvedRows = findingsRows.filter(r => r.resolved_at != null);
-  const mustFixResolved = mustFixRows.filter(r => r.resolved_at != null);
-  const dismissedRows = findingsRows.filter(r => r.dismissed_at != null);
-  const aiFindingsPrs = new Set(findingsRows.map(r => Number(r.pr_number)));
-  const avgBlockingPerPr = aiFindingsPrs.size > 0 ? round2(mustFixRows.length / aiFindingsPrs.size) : null;
+  const findingsTotal = Number(findingStats?.total || 0);
+  const mustFixTotal = Number(findingStats?.must_fix || 0);
+  const findingsResolvedTotal = Number(findingStats?.resolved || 0);
+  const mustFixResolvedTotal = Number(findingStats?.must_fix_resolved || 0);
+  const findingsDismissedTotal = Number(findingStats?.dismissed || 0);
+  const aiFindingsPrsCount = Number(findingStats?.prs || 0);
+  const hasAiReviewData = findingsTotal > 0 || Number(aiReviewEvents[0]?.n || 0) > 0;
+  const avgBlockingPerPr = aiFindingsPrsCount > 0 ? round2(mustFixTotal / aiFindingsPrsCount) : null;
 
   // ---- 7. Issue lifecycle ----
-  const issueRows = await metrics.all(store,
-    `SELECT * FROM issue_lifecycle_metrics WHERE repository_id=?`,
+  const issueRows = await fastAll(store,
+    `SELECT issue_number, state, created_at, closed_at, first_effective_response_at,
+            waiting_human_ms, waiting_human_since
+     FROM issue_lifecycle_metrics WHERE repository_id=?`,
     repositoryId,
   );
   const issuesAvailable = issueRows.length > 0;
@@ -583,7 +615,7 @@ export async function computeDeliveryObservability(
   const leadTimeHours: number[] = [];
   if (issuesOpened.length) {
     const placeholders = issuesOpened.map(() => '?').join(',');
-    const linkRows = await metrics.all(store,
+    const linkRows = await fastAll(store,
       `SELECT issue_number, min(pr_created_at) AS first_pr_at
        FROM pull_request_links
        WHERE repository_id=? AND issue_number IN (${placeholders}) AND pr_created_at IS NOT NULL
@@ -609,8 +641,10 @@ export async function computeDeliveryObservability(
   const issueTtfr = summarizeTtfr(issueTtfrSamples);
 
   // ---- 8. PR gate CI ----
-  const ciRows = await metrics.all(store,
-    `SELECT * FROM pr_gate_ci_runs
+  const ciRows = await fastAll(store,
+    `SELECT pr_number, head_sha, workflow_key, workflow_name, run_attempt, conclusion,
+            duration_ms, started_at, concluded_at
+     FROM pr_gate_ci_runs
      WHERE repository_id=? AND concluded_at >= ? AND concluded_at <= ?
      ORDER BY concluded_at ASC`,
     repositoryId, fromIso, toIso,
@@ -669,8 +703,13 @@ export async function computeDeliveryObservability(
   for (const r of mergedRowsAll) {
     if (Number(r.is_bot_pr) === 1 && typeof r.merged_at === 'string') aiTimestamps.push(r.merged_at);
   }
-  for (const e of eventRows) {
-    if (String(e.event_type) === 'ai_review_completed' && typeof e.occurred_at === 'string') aiTimestamps.push(e.occurred_at);
+  const aiEventRows = await fastAll(store,
+    `SELECT occurred_at FROM pr_lifecycle_events
+     WHERE repository_id=? AND event_type='ai_review_completed' AND occurred_at >= ? AND occurred_at <= ?`,
+    repositoryId, fromIso, toIso,
+  );
+  for (const e of aiEventRows) {
+    if (typeof e.occurred_at === 'string') aiTimestamps.push(e.occurred_at);
   }
   const nonWorkingSamples = aiTimestamps.length;
   const nonWorking = aiTimestamps.filter(ts => !isWorkingHours(ts)).length;
@@ -751,16 +790,16 @@ export async function computeDeliveryObservability(
     },
     ai_review: {
       available: hasAiReviewData,
-      findings_total: findingsRows.length,
-      must_fix_total: mustFixRows.length,
-      resolved_total: resolvedRows.length,
-      must_fix_resolved_total: mustFixResolved.length,
-      dismissed_total: dismissedRows.length,
-      resolution_rate_pct: pct(resolvedRows.length, findingsRows.length),
-      must_fix_resolution_rate_pct: pct(mustFixResolved.length, mustFixRows.length),
-      dismissed_rate_pct: pct(dismissedRows.length, findingsRows.length),
+      findings_total: findingsTotal,
+      must_fix_total: mustFixTotal,
+      resolved_total: findingsResolvedTotal,
+      must_fix_resolved_total: mustFixResolvedTotal,
+      dismissed_total: findingsDismissedTotal,
+      resolution_rate_pct: pct(findingsResolvedTotal, findingsTotal),
+      must_fix_resolution_rate_pct: pct(mustFixResolvedTotal, mustFixTotal),
+      dismissed_rate_pct: pct(findingsDismissedTotal, findingsTotal),
       avg_blocking_per_pr: avgBlockingPerPr,
-      merged_context_prs: aiFindingsPrs.size,
+      merged_context_prs: aiFindingsPrsCount,
     },
     issues: {
       available: issuesAvailable,
@@ -809,7 +848,7 @@ async function computeAiTaskRoi(
   toIso: string,
   nowMs: number,
 ): Promise<AiTaskRoiRow[]> {
-  const taskRows = await metrics.all(store,
+  const taskRows = await fastAll(store,
     `SELECT t.id, t.kind, t.created_at, t.updated_at, t.runtime_ms, t.runtime_complete, t.active_since,
             t.result IS NOT NULL AS has_result
      FROM tasks t
@@ -818,7 +857,7 @@ async function computeAiTaskRoi(
   );
   if (!taskRows.length) return [];
   const taskIds = taskRows.map(r => String(r.id));
-  const usageRows = await metrics.all(store,
+  const usageRows = await fastAll(store,
     `SELECT task_id,
             count(*) AS requests,
             sum(coalesce(input_tokens,0)) AS input_tokens,
@@ -990,7 +1029,7 @@ export async function listAiReviewFindings(
   const args: Array<string | number> = [repositoryId];
   if (options.fromIso) { clauses.push('created_at >= ?'); args.push(options.fromIso); }
   if (options.toIso) { clauses.push('created_at <= ?'); args.push(options.toIso); }
-  const rows = await metrics.all(store,
+  const rows = await fastAll(store,
     `SELECT id, pr_number, comment_id, format, actionable, severity, title, resolved_at, dismissed_at, created_at
      FROM pr_ai_review_findings WHERE ${clauses.join(' AND ')}
      ORDER BY created_at DESC LIMIT ?`,
@@ -1020,7 +1059,7 @@ export async function listIssueLifecycle(
   const clauses = ['repository_id=?'];
   const args: Array<string | number> = [repositoryId];
   if (options.state) { clauses.push('state=?'); args.push(options.state); }
-  const rows = await metrics.all(store,
+  const rows = await fastAll(store,
     `SELECT * FROM issue_lifecycle_metrics WHERE ${clauses.join(' AND ')}
      ORDER BY COALESCE(closed_at, created_at) DESC LIMIT ?`,
     ...args, limit,
@@ -1046,7 +1085,7 @@ export async function listCiGateRuns(
   options: { limit?: number } = {},
 ): Promise<CiGateRunSummary[]> {
   const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
-  const rows = await metrics.all(store,
+  const rows = await fastAll(store,
     `SELECT pr_number, head_sha, workflow_name, run_attempt, conclusion, duration_ms, started_at, concluded_at
      FROM pr_gate_ci_runs WHERE repository_id=?
      ORDER BY concluded_at DESC LIMIT ?`,

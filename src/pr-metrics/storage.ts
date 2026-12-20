@@ -16,7 +16,7 @@ import {
 } from './types.js';
 
 export function safeJsonArray(raw: unknown): string[] {
-  if (typeof raw !== 'string' || !raw.trim()) return [];
+  if (typeof raw !== 'string' || !raw.trim() || raw === '[]') return [];
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];

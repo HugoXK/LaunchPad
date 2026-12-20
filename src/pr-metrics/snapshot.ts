@@ -1,4 +1,4 @@
-import { metrics } from './repo.js';
+import { fastAll, fastGet } from './repo.js';
 import type { Store, Row } from '../storage/database.js';
 import {
   DEFAULT_NIGHTLY_CONSECUTIVE_FAILURES_THRESHOLD,
@@ -113,7 +113,7 @@ export async function getRepositoryDeliveryGuardrails(
   let openNonDraftCount = 0;
 
   {
-    const openRows = await metrics.all(store,
+    const openRows = await fastAll(store,
       `SELECT pr_number, title, is_bot_pr, author_login, head_ref, mergeable_state,
               created_at, ready_for_review_at, is_high_risk, high_risk_source, high_risk_reasons
        FROM pr_lifecycle_metrics
@@ -210,7 +210,7 @@ export async function getRepositoryDeliverySnapshot(
   const nowMs = options.nowMs ?? Date.now();
   const sampledAt = new Date(nowMs).toISOString();
 
-  const repoRow = await metrics.get(store, 'SELECT id, full_name FROM repositories WHERE id=?', repositoryId);
+  const repoRow = await fastGet(store, 'SELECT id, full_name FROM repositories WHERE id=?', repositoryId);
   const fullName = repoRow ? String(repoRow.full_name) : repositoryId;
   const health = await readDeliveryHealthRow(store, repositoryId);
   const guardrails = await getRepositoryDeliveryGuardrails(store, repositoryId, nowMs);
@@ -221,10 +221,9 @@ export async function getRepositoryDeliverySnapshot(
   const cutoffWindow = new Date(nowMs - windowToDays(window) * 86_400_000).toISOString();
 
   // Strictly default-branch merged PRs (target_is_default_branch = 1)
-  const merged180Rows: Row[] = await metrics.all(store,
+  const merged180Rows: Row[] = await fastAll(store,
         `SELECT pr_number, created_at, ready_for_review_at, first_approved_at, merged_at,
                 review_rounds, human_approver_ids, bot_approver_ids, formal_non_author_approved,
-                reverted_by_pr_number, reverted_at, fixed_forward_by_count, linked_incident_count,
                 changed_files, additions, deletions
          FROM pr_lifecycle_metrics
          WHERE repository_id=? AND state='merged' AND target_is_default_branch=1
@@ -248,7 +247,7 @@ export async function getRepositoryDeliverySnapshot(
   let incident30d = 0;
 
   {
-    const attrRows = await metrics.all(store,
+    const attrRows = await fastAll(store,
       `SELECT a.outcome_kind, a.target_pr_number, a.detected_at, m.merged_at
        FROM pr_outcome_attributions a
        INNER JOIN pr_lifecycle_metrics m
@@ -312,7 +311,7 @@ export async function getRepositoryDeliverySnapshot(
   const velocityBreached = p90_7d !== null && p90_7d > health.merge_p90_target_hours;
 
   // Nightly workflows (all enabled workflows, ordered primary first)
-  const nightlyRows = (await metrics.all(store,
+  const nightlyRows = (await fastAll(store,
           'SELECT * FROM repository_nightly_health WHERE repository_id=? AND enabled=1 ORDER BY is_primary DESC, workflow_name ASC',
           repositoryId,
         )).map(mapNightlyHealthRow);
@@ -383,7 +382,7 @@ export async function getRepositoryDeliverySnapshot(
   const over200 = sizeLines.length > 0 ? round1((sizeLines.filter(l => l > 200).length / sizeLines.length) * 100) : null;
 
   // Backfill job status
-  const backfillRow = await metrics.get(store, 'SELECT * FROM pr_metrics_backfill_jobs WHERE repository_id=?', repositoryId);
+  const backfillRow = await fastGet(store, 'SELECT * FROM pr_metrics_backfill_jobs WHERE repository_id=?', repositoryId);
   const backfillJob = backfillRow ? mapBackfillJobRow(backfillRow) : null;
 
   // Assemble structured breach & attention list
@@ -650,11 +649,22 @@ export async function getRepositoryDeliveryTimeseries(
   for (let cur = firstMondayMs; cur <= lastMondayMs; cur += 7 * 86_400_000) {
     bucketMap.set(new Date(cur).toISOString().slice(0, 10), emptyBucket());
   }
+  const weekKeyByDate = new Map<string, string | null>();
+  const weekKeyOfIso = (iso: string | null | undefined): string | null => {
+    if (!iso) return null;
+    const date = iso.slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+    let key = weekKeyByDate.get(date);
+    if (key === undefined) {
+      const ms = Date.parse(date + 'T00:00:00.000Z');
+      key = Number.isFinite(ms) ? weekStartIso(ms) : null;
+      weekKeyByDate.set(date, key);
+    }
+    return key;
+  };
   const bucketOf = (iso: string | null | undefined): Bucket | undefined => {
-    if (!iso) return undefined;
-    const ms = Date.parse(iso);
-    if (!Number.isFinite(ms)) return undefined;
-    const key = weekStartIso(ms);
+    const key = weekKeyOfIso(iso);
+    if (!key) return undefined;
     let bucket = bucketMap.get(key);
     if (!bucket) {
       bucket = emptyBucket();
@@ -663,7 +673,7 @@ export async function getRepositoryDeliveryTimeseries(
     return bucket;
   };
 
-  const prRows = await metrics.all(store,
+  const prRows = await fastAll(store,
     `SELECT pr_number, created_at, ready_for_review_at, first_effective_feedback_at,
             first_human_review_at, first_ai_review_at, merged_at, closed_at, state,
             target_is_default_branch, ever_conflicted,
@@ -677,20 +687,28 @@ export async function getRepositoryDeliveryTimeseries(
      )`,
     repositoryId, startIso, endIso, startIso, endIso, startIso, endIso, startIso, endIso,
   );
-  const eventRows = await metrics.all(store,
+  const eventRows = await fastAll(store,
     `SELECT pr_number, event_type, actor_github_id, actor_is_bot, meta, occurred_at
      FROM pr_lifecycle_events WHERE repository_id=? AND occurred_at >= ? AND occurred_at <= ?
      ORDER BY occurred_at ASC, seq ASC`,
     repositoryId, startIso, endIso,
   );
+  const prRowByNumber = new Map<number, Row>();
+  for (const row of prRows) prRowByNumber.set(Number(row.pr_number), row);
+  const eventsByPr = new Map<number, Row[]>();
+  for (const ev of eventRows) {
+    const prNumber = Number(ev.pr_number);
+    const list = eventsByPr.get(prNumber);
+    if (list) list.push(ev);
+    else eventsByPr.set(prNumber, [ev]);
+  }
   const feedbackFallback = (prNumber: number): string | null => {
-    const row = prRows.find(r => Number(r.pr_number) === prNumber);
+    const row = prRowByNumber.get(prNumber);
     const readyAt = typeof row?.ready_for_review_at === 'string' && row.ready_for_review_at
       ? row.ready_for_review_at
       : (typeof row?.created_at === 'string' ? row.created_at : null);
     let first: string | null = null;
-    for (const ev of eventRows) {
-      if (Number(ev.pr_number) !== prNumber) continue;
+    for (const ev of eventsByPr.get(prNumber) ?? []) {
       const type = String(ev.event_type || '');
       const occurredAt = String(ev.occurred_at || '');
       if (!occurredAt || (readyAt && occurredAt < readyAt)) continue;
@@ -732,7 +750,7 @@ export async function getRepositoryDeliveryTimeseries(
   }
 
   {
-    const attrs = await metrics.all(store,
+    const attrs = await fastAll(store,
       `SELECT a.outcome_kind, a.target_pr_number, a.detected_at
        FROM pr_outcome_attributions a
        INNER JOIN pr_lifecycle_metrics m
@@ -752,7 +770,7 @@ export async function getRepositoryDeliveryTimeseries(
   }
 
   {
-    const findings = await metrics.all(store,
+    const findings = await fastAll(store,
       `SELECT actionable, resolved_at, dismissed_at, created_at
        FROM pr_ai_review_findings
        WHERE repository_id=? AND created_at >= ? AND created_at <= ?`,
@@ -765,7 +783,7 @@ export async function getRepositoryDeliveryTimeseries(
   }
 
   {
-    const issueRows = await metrics.all(store,
+    const issueRows = await fastAll(store,
       `SELECT created_at, closed_at
        FROM issue_lifecycle_metrics
        WHERE repository_id=? AND (
@@ -790,7 +808,7 @@ export async function getRepositoryDeliveryTimeseries(
   }
 
   {
-    const ciRows = await metrics.all(store,
+    const ciRows = await fastAll(store,
       `SELECT pr_number, head_sha, run_attempt, workflow_key, workflow_name, conclusion, concluded_at, started_at, duration_ms
        FROM pr_gate_ci_runs
        WHERE repository_id=? AND concluded_at >= ? AND concluded_at <= ?`,
@@ -803,7 +821,7 @@ export async function getRepositoryDeliveryTimeseries(
   }
 
   {
-    const daily = await metrics.all(store,
+    const daily = await fastAll(store,
       `SELECT snapshot_date, open_non_draft, conflicted
        FROM repository_delivery_daily_snapshots
        WHERE repository_id=? AND snapshot_date >= ? AND snapshot_date <= ?`,
@@ -812,7 +830,9 @@ export async function getRepositoryDeliveryTimeseries(
     for (const row of daily) {
       const date = typeof row.snapshot_date === 'string' ? row.snapshot_date.slice(0, 10) : '';
       if (!date) continue;
-      const b = bucketMap.get(weekStartIso(Date.parse(date + 'T00:00:00.000Z')));
+      const weekKey = weekKeyOfIso(date);
+      if (!weekKey) continue;
+      const b = bucketMap.get(weekKey);
       if (!b) continue;
       b.dailyRows++;
       b.dailyOpen += Number(row.open_non_draft || 0);
@@ -991,8 +1011,8 @@ export async function listRepositoryPrMetrics(
   }
 
   const where = clauses.join(' AND ');
-  const totalRow = await metrics.get(store, `SELECT count(*) AS total FROM pr_lifecycle_metrics WHERE ${where}`, ...args);
-  const rows = await metrics.all(store,
+  const totalRow = await fastGet(store, `SELECT count(*) AS total FROM pr_lifecycle_metrics WHERE ${where}`, ...args);
+  const rows = await fastAll(store,
     `SELECT * FROM pr_lifecycle_metrics WHERE ${where}
      ORDER BY CASE WHEN state='open' THEN 0 ELSE 1 END ASC, COALESCE(merged_at, updated_at, created_at) DESC
      LIMIT ? OFFSET ?`,
@@ -1067,7 +1087,7 @@ export async function getCrossRepoDeliverySnapshot(
   const enabledFilter = options.includeDisabled ? '' : 'AND COALESCE(p.enabled, 1) = 1';
   let repoRows: Row[];
   if (allowedRepoIds === null) {
-    repoRows = await metrics.all(store,
+    repoRows = await fastAll(store,
       `SELECT r.id, r.full_name
        FROM repositories r
        LEFT JOIN policies p ON p.repository_id = r.id
@@ -1078,7 +1098,7 @@ export async function getCrossRepoDeliverySnapshot(
     repoRows = [];
   } else {
     const placeholders = allowedRepoIds.map(() => '?').join(',');
-    repoRows = await metrics.all(store,
+    repoRows = await fastAll(store,
       `SELECT r.id, r.full_name
        FROM repositories r
        LEFT JOIN policies p ON p.repository_id = r.id

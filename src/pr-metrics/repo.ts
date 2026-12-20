@@ -1,5 +1,5 @@
 import type { Store } from '../storage/database.js';
-import { oldSqlTables } from '../db/old-sql.js';
+import { oldSqlTables, oldValue, pgText, type OldRow } from '../db/old-sql.js';
 
 export const metrics = oldSqlTables('pr-metrics', [
   'pr_lifecycle_metrics',
@@ -16,6 +16,36 @@ export const metrics = oldSqlTables('pr-metrics', [
   'pr_gate_ci_runs',
   'repository_delivery_daily_snapshots',
 ]);
+
+/**
+ * Reads rows of pr-metrics aggregate queries in the legacy old-shape (ISO text timestamps, 0/1 booleans, JSON
+ * text) without going through the shared `oldShape` mapper. Unlike `metrics.all`, callers must project
+ * explicit columns so only the values an aggregate actually reads are decoded and converted. The statement
+ * dialect and parameter handling are identical to `oldSqlTables.all` (`?` becomes `$n`, values stay bound).
+ */
+export async function fastAll(store: Store, text: string, ...params: unknown[]): Promise<OldRow[]> {
+  const values = params.map(value => value === undefined ? null : typeof value === 'bigint' ? value.toString() : value);
+  const rows = await store.pg.sql.unsafe(pgText(text), values as never[]);
+  const out = new Array<OldRow>(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i] as unknown as Record<string, unknown>;
+    const shaped: OldRow = {};
+    for (const column in row) {
+      const value = row[column];
+      if (value === null || value === undefined) shaped[column] = null;
+      else if (typeof value === 'string' || typeof value === 'number') shaped[column] = value;
+      else if (typeof value === 'boolean') shaped[column] = value ? 1 : 0;
+      else if (value instanceof Date) shaped[column] = value.toISOString();
+      else shaped[column] = oldValue(value);
+    }
+    out[i] = shaped;
+  }
+  return out;
+}
+
+export async function fastGet(store: Store, text: string, ...params: unknown[]): Promise<OldRow | undefined> {
+  return (await fastAll(store, text, ...params))[0];
+}
 
 /** A delivery can update events, counters and outcomes together. Serialize only that repository's writers. */
 export function writeMetrics<T>(store: Store, repositoryId: string, update: () => Promise<T>): Promise<T> {
