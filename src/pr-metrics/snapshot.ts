@@ -925,35 +925,26 @@ export async function getRepositoryDeliveryTimeseries(
        FROM pr_gate_ci_runs, p
        WHERE repository_id=? AND concluded_at >= p.s AND concluded_at <= p.e
      ),
-     grp AS (
+     scoped AS (
        SELECT ci.*,
-              ROW_NUMBER() OVER (PARTITION BY wk_ts, grp_key ORDER BY concluded_at DESC, tid ASC) AS grp_rn
+              first_value(head_sha) OVER (PARTITION BY wk_ts, grp_key ORDER BY concluded_at DESC, tid ASC) AS latest_sha
        FROM ci
      ),
-     latest AS (
-       SELECT wk_ts, grp_key, head_sha AS latest_sha FROM grp WHERE grp_rn = 1
-     ),
-     latest_rows AS (
-       SELECT c.wk_ts, c.grp_key, c.wf, c.conclusion, c.run_attempt, c.concluded_at, c.tid
-       FROM ci c
-       JOIN latest l ON l.wk_ts = c.wk_ts AND l.grp_key = c.grp_key AND l.latest_sha = c.head_sha
-     ),
-     wf_rows AS (
-       SELECT lr.*,
-              count(*) OVER (PARTITION BY wk_ts, grp_key, wf) AS wf_rows,
-              bool_or(run_attempt > 1) OVER (PARTITION BY wk_ts, grp_key, wf) AS any_rerun_attempt,
-              ROW_NUMBER() OVER (
-                PARTITION BY wk_ts, grp_key, wf
-                ORDER BY CASE WHEN run_attempt IS NULL OR run_attempt IN (0, 1) THEN 0 ELSE 1 END,
-                         concluded_at ASC, tid ASC
-              ) AS wf_rn
-       FROM latest_rows lr
+     wf_first AS (
+       SELECT DISTINCT ON (wk_ts, grp_key, wf)
+              wk_ts, grp_key,
+              (conclusion IN ('success', 'neutral', 'skipped')) AS first_ok,
+              (count(*) OVER (PARTITION BY wk_ts, grp_key, wf) > 1
+               OR bool_or(run_attempt > 1) OVER (PARTITION BY wk_ts, grp_key, wf)) AS wf_rerun
+       FROM scoped
+       WHERE head_sha = latest_sha
+       ORDER BY wk_ts, grp_key, wf,
+                CASE WHEN run_attempt IS NULL OR run_attempt IN (0, 1) THEN 0 ELSE 1 END,
+                concluded_at ASC, tid ASC
      ),
      pr_flags AS (
-       SELECT wk_ts, grp_key,
-              bool_and(conclusion IN ('success', 'neutral', 'skipped')) FILTER (WHERE wf_rn = 1) AS ok,
-              bool_or(wf_rows > 1 OR any_rerun_attempt) FILTER (WHERE wf_rn = 1) AS has_rerun
-       FROM wf_rows GROUP BY wk_ts, grp_key
+       SELECT wk_ts, grp_key, bool_and(first_ok) AS ok, bool_or(wf_rerun) AS has_rerun
+       FROM wf_first GROUP BY wk_ts, grp_key
      ),
      week_ci AS (
        SELECT wk_ts,
