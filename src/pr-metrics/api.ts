@@ -104,13 +104,17 @@ export async function prMetricsApi(
     repository(store, user, repoId);
     const window = parseDeliveryWindow(url.searchParams.get('window'), '7d');
     const includeTimeseries = url.searchParams.get('include_timeseries') === '1';
+    // The trend range is fixed at 180d and independent of the snapshot window, so both reads can run together.
+    const timeseriesPromise = includeTimeseries
+      ? getRepositoryDeliveryTimeseries(store, repoId, { window: '180d' })
+      : null;
     const snapshot = await getRepositoryDeliverySnapshot(store, repoId, { window });
     const permissions = {
       can_write_tasks: canCapability(user, repoId, 'tasks.write'),
       can_configure: canCapability(user, repoId, 'config.write'),
     };
-    if (includeTimeseries) {
-      const timeseries = await getRepositoryDeliveryTimeseries(store, repoId, { window: '180d' });
+    if (timeseriesPromise) {
+      const timeseries = await timeseriesPromise;
       return { ...snapshot, timeseries, permissions } as unknown as Json;
     }
     return { ...snapshot, permissions } as unknown as Json;

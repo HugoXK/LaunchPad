@@ -223,22 +223,28 @@ export async function getRepositoryDeliverySnapshot(
   const nowMs = options.nowMs ?? Date.now();
   const sampledAt = new Date(nowMs).toISOString();
 
-  const repoRow = await fastGet(store, 'SELECT id, full_name FROM repositories WHERE id=?', repositoryId);
-  const fullName = repoRow ? String(repoRow.full_name) : repositoryId;
-  const health = await readDeliveryHealthRow(store, repositoryId);
-  const guardrails = await getRepositoryDeliveryGuardrails(store, repositoryId, nowMs);
-
   const cutoff7d = new Date(nowMs - 7 * 86_400_000).toISOString();
   const cutoff30d = new Date(nowMs - 30 * 86_400_000).toISOString();
   const cutoff180d = new Date(nowMs - 180 * 86_400_000).toISOString();
   const cutoffWindow = new Date(nowMs - windowToDays(window) * 86_400_000).toISOString();
+
+  // Independent reads start together; the slower observability/guardrail aggregates overlap with the
+  // snapshot headline queries instead of waiting behind them.
+  const repoRowPromise = fastGet(store, 'SELECT id, full_name FROM repositories WHERE id=?', repositoryId);
+  const healthPromise = readDeliveryHealthRow(store, repositoryId);
+  const guardrailsPromise = getRepositoryDeliveryGuardrails(store, repositoryId, nowMs);
+  const observabilityPromise = computeDeliveryObservability(store, repositoryId, {
+    fromIso: cutoffWindow,
+    toIso: sampledAt,
+    nowMs,
+  });
 
   // Strictly default-branch merged PRs (target_is_default_branch = 1), aggregated in one row so only
   // percentiles/counts cross the wire instead of every merged PR.
   const pct2 = (value: unknown): number | null => (
     typeof value === 'number' && Number.isFinite(value) ? Number(value.toFixed(2)) : null
   );
-  const [mergedStats] = await fastAll(store,
+  const mergedStatsPromise = fastAll(store,
     `WITH p AS (
        SELECT ?::timestamptz AS c7, ?::timestamptz AS c30, ?::timestamptz AS cw,
               ?::timestamptz AS c180, ?::timestamptz AS sampled
@@ -291,6 +297,7 @@ export async function getRepositoryDeliverySnapshot(
      FROM f`,
     cutoff7d, cutoff30d, cutoffWindow, cutoff180d, sampledAt, repositoryId,
   );
+  const [mergedStats] = await mergedStatsPromise;
   const merged7dCount = Number(mergedStats?.merged_7d || 0);
   const merged30dCount = Number(mergedStats?.merged_30d || 0);
   const mergedWindowCount = Number(mergedStats?.merged_window || 0);
@@ -303,19 +310,20 @@ export async function getRepositoryDeliverySnapshot(
   let fixForward30d = 0;
   let incident30d = 0;
 
+  const attrRowsPromise = fastAll(store,
+    `SELECT a.outcome_kind, a.target_pr_number, a.detected_at, m.merged_at
+     FROM pr_outcome_attributions a
+     INNER JOIN pr_lifecycle_metrics m
+       ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
+     WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
+       AND m.state='merged' AND m.target_is_default_branch=1
+       AND (a.detected_at >= ? OR m.merged_at >= ?)`,
+    repositoryId,
+    cutoff180d,
+    cutoff180d,
+  );
   {
-    const attrRows = await fastAll(store,
-      `SELECT a.outcome_kind, a.target_pr_number, a.detected_at, m.merged_at
-       FROM pr_outcome_attributions a
-       INNER JOIN pr_lifecycle_metrics m
-         ON m.repository_id = a.repository_id AND m.pr_number = a.target_pr_number
-       WHERE a.repository_id=? AND a.confidence != 'manual_dismissed'
-         AND m.state='merged' AND m.target_is_default_branch=1
-         AND (a.detected_at >= ? OR m.merged_at >= ?)`,
-      repositoryId,
-      cutoff180d,
-      cutoff180d,
-    );
+    const attrRows = await attrRowsPromise;
 
     const rev7Set = new Set<number>();
     const rev30Set = new Set<number>();
@@ -353,6 +361,8 @@ export async function getRepositoryDeliverySnapshot(
   const qualityAttention = reverts7d > 0 || reverts30d > 0;
   const qualityBreached = reverts7d > 0 && baselineRevertRate > 0 && reverts7dRate > baselineRevertRate * 2;
 
+  const health = await healthPromise;
+
   // Velocity: 7d and window merge duration P50 / P90, plus review rounds P95 and approval wait P50
   const p50_7d = pct2(mergedStats?.p50_7d);
   const p90_7d = pct2(mergedStats?.p90_7d);
@@ -363,25 +373,27 @@ export async function getRepositoryDeliverySnapshot(
   const velocityBreached = p90_7d !== null && p90_7d > health.merge_p90_target_hours;
 
   // Nightly workflows (all enabled workflows, ordered primary first)
-  const nightlyRows = (await fastAll(store,
-          'SELECT * FROM repository_nightly_health WHERE repository_id=? AND enabled=1 ORDER BY is_primary DESC, workflow_name ASC',
-          repositoryId,
-        )).map(mapNightlyHealthRow);
-
-  const nightlySnapshots: NightlyWorkflowSnapshot[] = await Promise.all(nightlyRows.map(async row => {
-    const live = await evaluateNightlyHealthLive(store, row, nowMs);
-    const candidates = live.consecutive_failures >= 1
-      ? await findNightlyRegressionCandidates(store, repositoryId, live.last_success_at, live.last_run_at)
-      : [];
-    return {
-      workflow_path: row.workflow_path,
-      workflow_name: row.workflow_name,
-      is_primary: row.is_primary,
-      enabled: row.enabled,
-      ...live,
-      regression_candidates: candidates,
-    };
-  }));
+  const nightlyPromise = (async (): Promise<NightlyWorkflowSnapshot[]> => {
+    const nightlyRows = (await fastAll(store,
+      'SELECT * FROM repository_nightly_health WHERE repository_id=? AND enabled=1 ORDER BY is_primary DESC, workflow_name ASC',
+      repositoryId,
+    )).map(mapNightlyHealthRow);
+    return Promise.all(nightlyRows.map(async row => {
+      const live = await evaluateNightlyHealthLive(store, row, nowMs);
+      const candidates = live.consecutive_failures >= 1
+        ? await findNightlyRegressionCandidates(store, repositoryId, live.last_success_at, live.last_run_at)
+        : [];
+      return {
+        workflow_path: row.workflow_path,
+        workflow_name: row.workflow_name,
+        is_primary: row.is_primary,
+        enabled: row.enabled,
+        ...live,
+        regression_candidates: candidates,
+      };
+    }));
+  })();
+  const nightlySnapshots = await nightlyPromise;
   const primaryNightly = nightlySnapshots.find(w => w.is_primary) ?? nightlySnapshots[0] ?? null;
   const nightlyBreachedCount = nightlySnapshots.filter(w => w.breached).length;
 
@@ -426,7 +438,15 @@ export async function getRepositoryDeliverySnapshot(
     : null;
 
   // Backfill job status
-  const backfillRow = await fastGet(store, 'SELECT * FROM pr_metrics_backfill_jobs WHERE repository_id=?', repositoryId);
+  const backfillPromise = fastGet(store, 'SELECT * FROM pr_metrics_backfill_jobs WHERE repository_id=?', repositoryId);
+
+  const [repoRow, guardrails, observability, backfillRow] = await Promise.all([
+    repoRowPromise,
+    guardrailsPromise,
+    observabilityPromise,
+    backfillPromise,
+  ]);
+  const fullName = repoRow ? String(repoRow.full_name) : repositoryId;
   const backfillJob = backfillRow ? mapBackfillJobRow(backfillRow) : null;
 
   // Assemble structured breach & attention list
@@ -520,13 +540,6 @@ export async function getRepositoryDeliverySnapshot(
 
   const hasHardBreach = breaches.some(b => b.severity === 'breach');
   const healthStatus: DeliveryHealthStatus = hasHardBreach ? 'breached' : breaches.length > 0 ? 'attention' : 'healthy';
-
-  const observability = await computeDeliveryObservability(store, repositoryId, {
-    fromIso: cutoffWindow,
-    toIso: sampledAt,
-    nowMs,
-    defaultBranch: health.default_branch,
-  });
 
   return {
     repository_id: repositoryId,
