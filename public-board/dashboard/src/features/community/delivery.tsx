@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Link } from '@tanstack/react-router'
 import { repoKey, useRepos } from '@/lib/monitor/data'
 import { formatDelta, formatDateTime, formatExact } from '@/lib/monitor/format'
 import type {
@@ -17,24 +18,24 @@ import { EmptyState, ErrorState, LoadingState } from './components/states'
 import { TrendChart } from './components/trend-chart'
 
 /** Aggregate percentage already expressed on a 0–100 scale. */
-function fmtPct(value: number | null | undefined, digits = 1): string {
+export function fmtPct(value: number | null | undefined, digits = 1): string {
   if (value == null || !Number.isFinite(value)) return '—'
   return `${value.toFixed(digits)}%`
 }
 
-function fmtNum(value: number | null | undefined, digits = 1): string {
+export function fmtNum(value: number | null | undefined, digits = 1): string {
   if (value == null || !Number.isFinite(value)) return '—'
   return value.toFixed(digits)
 }
 
-function fmtHours(value: number | null | undefined): string {
+export function fmtHours(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return '—'
   if (value < 1) return `${Math.round(value * 60)} 分钟`
   if (value < 48) return `${value.toFixed(1)} 小时`
   return `${(value / 24).toFixed(1)} 天`
 }
 
-function fmtHoursPair(summary: DeliveryDwellSummary): string {
+export function fmtHoursPair(summary: DeliveryDwellSummary): string {
   return `P50 ${fmtHours(summary.p50_hours)} / P90 ${fmtHours(summary.p90_hours)}`
 }
 
@@ -615,13 +616,19 @@ function RepoDeliveryEfficiency({ repo }: { repo: RepoSummary }) {
   )
 }
 
-export function DeliveryEfficiency() {
+export function DeliveryEfficiency({
+  initialRepo,
+}: {
+  initialRepo?: string | undefined
+} = {}) {
   const reposQuery = useRepos()
   const repos = reposQuery.data?.repos ?? []
   const eligible = repos.filter((repo) =>
     Boolean(repo.deliveryHealth?.observability)
   )
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [selectedKey, setSelectedKey] = useState<string | null>(
+    initialRepo ?? null
+  )
   const active =
     eligible.find((repo) => repoKey(repo) === selectedKey) ?? eligible[0]
 
@@ -647,12 +654,21 @@ export function DeliveryEfficiency() {
   }
 
   const heading = (
-    <div className='space-y-1'>
-      <h1 className='text-2xl font-bold tracking-tight'>交付效能</h1>
-      <p className='text-sm text-muted-foreground'>
-        公开看板基于脱敏聚合口径展示各仓库的交付漏斗、生命周期停留、开放 PR
-        老化、冲突、审阅质量、Issue 生命周期与 CI 门禁观测；仅含汇总计数与比率，不含标题、作者、文件路径或任务信息。
-      </p>
+    <div className='flex flex-wrap items-start justify-between gap-3'>
+      <div className='space-y-1'>
+        <h1 className='text-2xl font-bold tracking-tight'>交付效能</h1>
+        <p className='text-sm text-muted-foreground'>
+          公开看板基于脱敏聚合口径展示各仓库的交付漏斗、生命周期停留、开放 PR
+          老化、冲突、审阅质量、Issue 生命周期与 CI 门禁观测；仅含汇总计数与比率，不含标题、作者、文件路径或任务信息。
+        </p>
+      </div>
+      <Link
+        to='/'
+        data-testid='public-delivery-cross-repo-link'
+        className='shrink-0 text-xs font-medium text-primary underline-offset-4 hover:underline'
+      >
+        查看跨仓横评 →
+      </Link>
     </div>
   )
 

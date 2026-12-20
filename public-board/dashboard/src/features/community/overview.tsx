@@ -46,6 +46,7 @@ import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { MetricCard } from './components/metric-card'
+import { CrossRepoDeliveryComparison } from './delivery-compare'
 import { MonitorHeader } from './components/monitor-header'
 import { ErrorState, LoadingState } from './components/states'
 import { useMonitorBase } from './use-monitor'
@@ -752,6 +753,7 @@ export function CommunityOverview() {
       ) : (
         <>
           <DeliveryHealthSnapshotCard repos={ordered} />
+          <CrossRepoDeliveryComparison repos={ordered} />
           {ordered.map((repo) => (
             <RepoOverviewBox
               key={repoKey(repo)}

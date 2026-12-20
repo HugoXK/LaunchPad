@@ -1,6 +1,6 @@
 import { oldSql } from '../../../dist/db/old-sql.js';
 import { test, expect } from '@playwright/test';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { harness, setup, account, repository } from '../../fixtures/helpers.mjs';
@@ -109,6 +109,20 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
          VALUES('101','pr',42,'ci: rotate release workflow','open',0,?) ON CONFLICT(repository_id,object_type,object_number) DO UPDATE SET title=excluded.title,github_state=excluded.github_state,draft=excluded.draft,last_seen=excluded.last_seen`,
         hoursAgo(1),
       );
+      // Second repository with observability for the cross-repo comparison matrix.
+      await updateDeliveryMetricsSettings(h.store, '102', { default_branch: 'main' });
+      await upsertPrLifecycleMetric(h.store, {
+        repositoryId: '102', prNumber: 1, title: 'feat: fast lane 102', state: 'merged', isDraft: false,
+        baseRef: 'main', defaultBranch: 'main', headRef: 'feat/fast', mergeCommitSha: 'bbbb1020cccc',
+        createdAt: hoursAgo(20), readyForReviewAt: hoursAgo(20), mergedAt: hoursAgo(8),
+        changedFiles: 2, additions: 10, deletions: 2, files: ['src/fast.ts'], source: 'webhook', updatedAt: hoursAgo(8),
+      });
+      await upsertPrLifecycleMetric(h.store, {
+        repositoryId: '102', prNumber: 2, title: 'feat: open 102', state: 'open', isDraft: false,
+        authorLogin: 'dev-bob', baseRef: 'main', defaultBranch: 'main', headRef: 'feat/open',
+        createdAt: hoursAgo(16), readyForReviewAt: hoursAgo(12),
+        files: ['src/open.ts'], source: 'webhook', updatedAt: hoursAgo(2),
+      });
     });
 
     // 1. #/projects cross-repo Delivery Health Snapshot switcher
@@ -241,6 +255,26 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
       htmlUrl: 'https://github.com/fixture/project-101', description: 'Fixture repo', defaultBranch: 'main',
       deliveryHealth,
     }));
+    await repository(admin, acc.id, '103');
+    const snapDir102 = join(snapDir, 'board-102');
+    const snapDir103 = join(snapDir, 'board-103');
+    mkdirSync(snapDir102, { recursive: true });
+    mkdirSync(snapDir103, { recursive: true });
+    const health102 = sanitizeDeliverySnapshotForPublicBoard(
+      await getRepositoryDeliverySnapshot(h.store, '102', { window: '7d' }),
+      await getRepositoryDeliveryTimeseries(h.store, '102', { window: '180d' }),
+    );
+    writeFileSync(join(snapDir102, 'summary.json'), JSON.stringify({
+      owner: 'fixture', name: 'project-102', fullName: 'fixture/project-102',
+      htmlUrl: 'https://github.com/fixture/project-102', description: 'Second fixture repo', defaultBranch: 'main',
+      deliveryHealth: health102,
+    }));
+    const legacyHealth = { ...deliveryHealth, observability: undefined, weekly_trend: undefined };
+    writeFileSync(join(snapDir103, 'summary.json'), JSON.stringify({
+      owner: 'fixture', name: 'project-103', fullName: 'fixture/project-103',
+      htmlUrl: 'https://github.com/fixture/project-103', description: 'Legacy fixture repo', defaultBranch: 'main',
+      deliveryHealth: legacyHealth,
+    }));
     writeFileSync(join(snapDir, 'config.json'), JSON.stringify({ bots: [], longOpenIssueDays: 30, internalContributors: {} }));
     writeFileSync(join(snapDir, 'public/data/fixture/project-101/meta.json'), JSON.stringify({
       schemaVersion: 1,
@@ -259,6 +293,11 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     writeFileSync(join(snapDir, 'public/data/fixture/project-101/issues.json'), JSON.stringify({ generatedAt: hoursAgo(1), items: [] }));
     writeFileSync(join(snapDir, 'public/data/fixture/project-101/contributors.json'), JSON.stringify({ generatedAt: hoursAgo(1), items: [] }));
     writeFileSync(join(snapDir, 'public/data/fixture/project-101/releases.json'), JSON.stringify({ generatedAt: hoursAgo(1), items: [] }));
+    mkdirSync(join(snapDir, 'public/data/fixture/project-102'), { recursive: true });
+    for (const file of ['meta', 'latest', 'history', 'pulls', 'issues', 'contributors', 'releases']) {
+      const src = readFileSync(join(snapDir, `public/data/fixture/project-101/${file}.json`), 'utf8');
+      writeFileSync(join(snapDir, `public/data/fixture/project-102/${file}.json`), src.replaceAll('project-101', 'project-102'));
+    }
     writeFileSync(join(snapDir, 'board/data/snapshot.json'), JSON.stringify({
       schema_version: 6,
       generated_at: hoursAgo(0.1),
@@ -299,6 +338,14 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
        generation=1,collected_generation=1,active_path=excluded.active_path,attempts=0,next_attempt=0,last_collected_at=excluded.last_collected_at`,
       acc.id, snapDir, Date.parse(hoursAgo(0.1)),
     );
+    for (const [repoId, path] of [['102', snapDir102], ['103', snapDir103]]) {
+      await oldSql(h.store.pg).run(
+        `INSERT INTO public_board_jobs(account_id,repository_id,generation,collected_generation,active_path,attempts,next_attempt,last_collected_at)
+         VALUES(?,?,1,1,?,0,0,?) ON CONFLICT(account_id,repository_id) DO UPDATE SET
+         generation=1,collected_generation=1,active_path=excluded.active_path,attempts=0,next_attempt=0,last_collected_at=excluded.last_collected_at`,
+        acc.id, repoId, path, Date.parse(hoursAgo(0.1)),
+      );
+    }
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${boardOrigin}/boards/fixture/project-101/#overview`);
@@ -318,6 +365,36 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
     await expect(page.getByTestId('dashboard-delivery-health-snapshot')).toBeVisible();
     await expect(page.getByTestId('dashboard-delivery-health-snapshot')).toContainText('fixture/project-101');
     await expect(page.getByTestId('dashboard-delivery-health-snapshot')).toContainText('越线');
+
+    // #42 B2b: cross-repo comparison matrix places eligible repositories side by side using the same sanitized fields.
+    const comparison = page.getByTestId('dashboard-cross-repo-comparison');
+    await expect(comparison).toBeVisible();
+    await expect(comparison).toContainText('跨仓交付效能横评');
+    const comparisonTable = page.getByTestId('cross-repo-delivery-comparison-table');
+    await expect(comparisonTable).toContainText('fixture/project-101');
+    await expect(comparisonTable).toContainText('fixture/project-102');
+    await expect(comparisonTable).not.toContainText('fixture/project-103');
+    await expect(comparisonTable.locator('tr[data-metric-id="ready_to_merge"]')).toContainText('Ready → 合入');
+    await expect(comparisonTable.locator('tr[data-metric-id="weekly_merged"]')).toContainText('合入总数');
+    await expect(page.getByTestId('cross-repo-comparison-missing')).toContainText('fixture/project-103');
+    const comparisonText = await comparison.innerText();
+    for (const secret of [
+      'feat: oauth login', 'Revert "feat', 'dev-alice', 'dev-bob', 'feat: fast lane 102',
+      'feat: open 102', 'Fix cold start', 'src/app.ts', 'src/fast.ts',
+      '.github/workflows/release.yml', 'ci: rotate release workflow',
+    ]) {
+      expect(comparisonText).not.toContain(secret);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await expect(comparison).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Entry points interlock: comparison column deep-links into B2a for that repo, and B2a links back.
+    await comparisonTable.locator('th[data-repo="fixture/project-102"] a').click();
+    await expect(page).toHaveURL(/#\/delivery\?repo=/);
+    await expect(page.getByTestId('public-delivery-efficiency')).toHaveAttribute('data-repo', 'fixture/project-102');
+    await page.getByTestId('public-delivery-cross-repo-link').click();
+    await expect(page.getByTestId('dashboard-cross-repo-comparison')).toBeVisible();
 
     // #42 B2a: public dashboard delivery-efficiency view consumes only sanitized observability + weekly trend.
     await page.getByTestId('dashboard-delivery-efficiency-link').click();
