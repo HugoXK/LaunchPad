@@ -104,3 +104,45 @@ test('列表读还在进行时切到控制台页，六轮都不按 tab 名请求
     expect(errors).toEqual([]);
   } finally { await h.stop(); }
 });
+
+test('关闭 store 时 #/efficiency 的在途聚合读取不会产生 unhandledRejection', async ({ page }) => {
+  test.setTimeout(90000);
+  const h = await harness();
+  const unhandled = [];
+  const onUnhandled = reason => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  let blocker;
+  try {
+    const { admin, password } = await setup(h), a = await account(admin);
+    await repository(admin, a.id, '101');
+    await repository(admin, a.id, '102');
+    await signIn(page, h, password, '#/projects');
+    await expect(page.locator('#workspace')).toBeVisible();
+
+    // Hold the PR aggregate tables locked so the efficiency page's eager snapshot/observability reads are
+    // deterministically in flight when the store closes, reproducing the teardown `CONNECTION_ENDED` failures.
+    blocker = h.store.pg.ownerSession(() => {});
+    await blocker`BEGIN`;
+    await blocker`LOCK TABLE pr_lifecycle_metrics IN ACCESS EXCLUSIVE MODE`;
+    const requested = page.waitForRequest(r => r.url().includes('/api/pr-metrics/cross-repo-snapshot'));
+    await page.evaluate(() => { location.hash = '#/efficiency'; });
+    await requested;
+    await expect.poll(async () => {
+      const rows = await blocker`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid()
+          AND state = 'active' AND wait_event_type = 'Lock'`;
+      return rows[0].n;
+    }, { timeout: 10000 }).toBeGreaterThan(0);
+
+    // Real teardown: stop the server and store while those reads are still in flight; every one of them rejects
+    // when the pool is closed, and none may escape as an unhandled rejection.
+    await h.stop();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const leaked = unhandled.map(reason => reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason));
+    expect(leaked).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    await blocker?.end({ timeout: 1 }).catch(() => {});
+    await h.stop().catch(() => {});
+  }
+});

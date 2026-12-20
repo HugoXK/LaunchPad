@@ -105,16 +105,23 @@ export async function prMetricsApi(
     const window = parseDeliveryWindow(url.searchParams.get('window'), '7d');
     const includeTimeseries = url.searchParams.get('include_timeseries') === '1';
     // The trend range is fixed at 180d and independent of the snapshot window, so both reads can run together.
-    const timeseriesPromise = includeTimeseries
-      ? getRepositoryDeliveryTimeseries(store, repoId, { window: '180d' })
-      : null;
-    const snapshot = await getRepositoryDeliverySnapshot(store, repoId, { window });
+    // allSettled observes both reads from launch: if one fails, the other is still awaited before the error is
+    // thrown, so a store teardown cannot leave a sibling read as an unhandled rejection.
+    const [timeseriesResult, snapshotResult] = await Promise.allSettled([
+      includeTimeseries
+        ? getRepositoryDeliveryTimeseries(store, repoId, { window: '180d' })
+        : Promise.resolve(null),
+      getRepositoryDeliverySnapshot(store, repoId, { window }),
+    ]);
+    if (snapshotResult.status === 'rejected') throw snapshotResult.reason;
+    if (timeseriesResult.status === 'rejected') throw timeseriesResult.reason;
+    const snapshot = snapshotResult.value;
+    const timeseries = timeseriesResult.value;
     const permissions = {
       can_write_tasks: canCapability(user, repoId, 'tasks.write'),
       can_configure: canCapability(user, repoId, 'config.write'),
     };
-    if (timeseriesPromise) {
-      const timeseries = await timeseriesPromise;
+    if (timeseries) {
       return { ...snapshot, timeseries, permissions } as unknown as Json;
     }
     return { ...snapshot, permissions } as unknown as Json;

@@ -51,6 +51,31 @@ export async function fastGet(store: Store, text: string, ...params: unknown[]):
   return (await fastAll(store, text, ...params))[0];
 }
 
+/**
+ * Converges eagerly started reads. Each read gets a rejection observer at launch so a failure while another read
+ * is still in flight can never become an unhandled rejection; awaiting through `settle` waits for every tracked
+ * read to finish and then rethrows the original error, so a failed operation never degrades to success.
+ */
+export class ReadBatch {
+  private readonly pending = new Set<Promise<unknown>>();
+
+  start<T>(promise: Promise<T>): Promise<T> {
+    this.pending.add(promise);
+    const done = () => { this.pending.delete(promise); };
+    promise.then(done, done);
+    return promise;
+  }
+
+  async settle<T>(promise: Promise<T>): Promise<T> {
+    try {
+      return await promise;
+    } catch (error) {
+      await Promise.allSettled([...this.pending]);
+      throw error;
+    }
+  }
+}
+
 /** A delivery can update events, counters and outcomes together. Serialize only that repository's writers. */
 export function writeMetrics<T>(store: Store, repositoryId: string, update: () => Promise<T>): Promise<T> {
   return store.pg.transaction(async sql => {

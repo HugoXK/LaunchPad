@@ -18,6 +18,7 @@
   "aggregate-latency": 12.2,
   "aggregate-parity": 4.5,
   "aggregate-query-plan": 3.3,
+  "aggregate-rejection": 3.5,
   "artifact-download": 2.739,
   "assistant-command-timeout": 0.45,
   "assistant-computer-turns": 12.766,
