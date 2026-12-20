@@ -995,6 +995,10 @@
 .eff-project-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--space-4); }
 .eff-project-card { padding: var(--space-5); border: 1px solid var(--color-border); border-radius: var(--radius-card); background: var(--color-surface); box-shadow: var(--shadow-card); }
 .eff-project-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.eff-project-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.eff-export-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.eff-export-status { color: var(--color-text-muted); font-size: var(--font-size-1); overflow-wrap: anywhere; }
+.eff-export-status:empty { display: none; }
 .eff-project-link { font-weight: 600; color: var(--color-text); text-decoration: none; overflow-wrap: anywhere; }
 .eff-project-link:hover { text-decoration: underline; }
 @media (max-width: 767px) {

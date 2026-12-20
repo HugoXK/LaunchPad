@@ -152,3 +152,82 @@ test('efficiency deep-link query picks the 30d window and metric, falling back t
   assert.deepEqual(focusedCard.keys, ['ready_to_merge', 'review_round_trip', 'ai_review_dismissal', 'ci_first_pass']);
   assert.deepEqual(focusedCard.focused, ['ci_first_pass']);
 });
+
+test('efficiency dashboard exports JSON and CSV per project with the displayed window', async () => {
+  const snapshot = {
+    window: { name: '30d' },
+    repositories: [
+      { repository_id: '101', full_name: 'acme/app', headline },
+      { repository_id: '202', full_name: 'acme/web', headline },
+    ],
+  };
+  const page = loadConsole(['static/app.js', 'static/views.js', 'static/workbench.js', 'static/efficiency.js'], (method, path) => {
+    if (path === '/api/pr-metrics/cross-repo-snapshot?window=30d') return [200, snapshot];
+    const match = /^\/api\/repositories\/(\d+)\/pr-metrics\/export\?format=(json|csv)&window=30d$/.exec(path);
+    if (!match) throw new Error(`Unexpected request: ${method} ${path}`);
+    const [, repoId, format] = match;
+    return format === 'csv'
+      ? [200, { format: 'csv', filename: `pr-metrics-${repoId}-2026-12-19.csv`, content_type: 'text/csv; charset=utf-8', content: 'metric_id,label\r\n' }]
+      : [200, { format: 'json', filename: `pr-metrics-${repoId}-2026-12-19.json`, repository_id: repoId, window: { name: '30d' }, definitions: [], observability: {} }];
+  });
+  page.run(`
+    try { Object.defineProperty(Node.prototype, 'isConnected', { configurable: true, get() { return true; } }); } catch {}
+    me = { id: 'admin', role: 'super_admin' };
+    tab = 'efficiency'; renderVersion = 1; location.hash = '#/efficiency';
+  `);
+  await page.run('renderEfficiencyPage(1)');
+  await settle();
+  const controls = JSON.parse(JSON.stringify(page.run(`(() => {
+    const walk = (node, visit) => { if (!node) return; visit(node); for (const child of node.children || []) walk(child, visit); };
+    const cards = [];
+    walk($('console-page'), node => { if (node.dataset?.testid === 'efficiency-project-card') cards.push(node); });
+    const buttons = [], statuses = [];
+    for (const card of cards) {
+      walk(card, node => {
+        if (node.tagName === 'BUTTON' && node.dataset?.testid?.startsWith('efficiency-export-')) buttons.push(node);
+        if (node.dataset?.testid === 'efficiency-export-status') statuses.push(node);
+      });
+    }
+    window.__efficiencyExportControls = { buttons, statuses };
+    return cards.map(card => {
+      const local = [];
+      walk(card, node => { if (node.tagName === 'BUTTON' && node.dataset?.testid?.startsWith('efficiency-export-')) local.push(node); });
+      return {
+        projectId: card.dataset.projectId,
+        buttons: local.map(node => ({
+          testid: node.dataset.testid, format: node.dataset.format, repositoryId: node.dataset.repositoryId,
+          label: node.textContent, ariaLabel: node.getAttribute('aria-label'),
+        })),
+      };
+    });
+  })()`)));
+  assert.deepEqual(controls, [
+    { projectId: '101', buttons: [
+      { testid: 'efficiency-export-json', format: 'json', repositoryId: '101', label: '导出 JSON', ariaLabel: 'acme/app 导出 JSON' },
+      { testid: 'efficiency-export-csv', format: 'csv', repositoryId: '101', label: '导出 CSV', ariaLabel: 'acme/app 导出 CSV' },
+    ] },
+    { projectId: '202', buttons: [
+      { testid: 'efficiency-export-json', format: 'json', repositoryId: '202', label: '导出 JSON', ariaLabel: 'acme/web 导出 JSON' },
+      { testid: 'efficiency-export-csv', format: 'csv', repositoryId: '202', label: '导出 CSV', ariaLabel: 'acme/web 导出 CSV' },
+    ] },
+  ]);
+  const statuses = [];
+  for (let index = 0; index < 4; index++) {
+    page.run(`window.__efficiencyExportControls.buttons[${index}].click()`);
+    await settle();
+    statuses.push(page.run(`window.__efficiencyExportControls.statuses[${Math.floor(index / 2)}].textContent`));
+  }
+  assert.deepEqual(page.requests, [
+    'GET /api/pr-metrics/cross-repo-snapshot?window=30d',
+    'GET /api/repositories/101/pr-metrics/export?format=json&window=30d',
+    'GET /api/repositories/101/pr-metrics/export?format=csv&window=30d',
+    'GET /api/repositories/202/pr-metrics/export?format=json&window=30d',
+    'GET /api/repositories/202/pr-metrics/export?format=csv&window=30d',
+  ]);
+  assert.deepEqual(statuses, [
+    '已导出 pr-metrics-101-2026-12-19.json',
+    '已导出 pr-metrics-101-2026-12-19.csv',
+    '已导出 pr-metrics-202-2026-12-19.json',
+    '已导出 pr-metrics-202-2026-12-19.csv',
+  ]);
+});

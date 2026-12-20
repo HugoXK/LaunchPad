@@ -59,6 +59,31 @@ async function renderEfficiencyPage(request) {
       );
       body.append(strip);
 
+      // Reuse the authenticated export endpoint for the card's repository and the window the dashboard is showing;
+      // the API returns the file envelope (JSON payload or CSV content), so the browser downloads it as a blob.
+      const windowName = String(data?.window?.name || '30d');
+      const exportMetrics = async (row, format, status) => {
+        const repoId = String(row.repository_id);
+        status.textContent = '正在准备导出…';
+        try {
+          const exported = await api(`/api/repositories/${encodeURIComponent(repoId)}/pr-metrics/export?format=${format}&window=${encodeURIComponent(windowName)}`);
+          if (!alive()) return;
+          const filename = String(exported?.filename || `pr-metrics-${repoId}.${format}`);
+          const content = format === 'csv' ? String(exported?.content ?? '') : JSON.stringify(exported, null, 2);
+          const type = format === 'csv' ? String(exported?.content_type || 'text/csv; charset=utf-8') : 'application/json';
+          const address = URL.createObjectURL(new Blob([content], { type }));
+          const anchor = document.createElement('a');
+          anchor.href = address;
+          anchor.download = filename;
+          anchor.click();
+          setTimeout(() => URL.revokeObjectURL(address), 1000);
+          status.textContent = `已导出 ${filename}`;
+        } catch (err) {
+          if (!alive()) return;
+          status.textContent = `导出失败：${readErrorText(err)}`;
+        }
+      };
+
       const list = element('div', '', 'eff-project-list');
       for (const row of rows) {
         const card = element('article', '', 'eff-project-card');
@@ -70,7 +95,24 @@ async function renderEfficiencyPage(request) {
         const metricsLink = element('a', '交付指标 →', 'wb-section-link');
         metricsLink.href = `#/projects/${encodeURIComponent(String(row.repository_id))}/overview/delivery?window=30d`;
         metricsLink.dataset.testid = 'efficiency-project-delivery-link';
-        cardHead.append(name, metricsLink);
+        const actions = element('div', '', 'eff-project-actions');
+        actions.append(metricsLink);
+        const exportRow = element('div', '', 'eff-export-row');
+        const exportStatus = element('span', '', 'eff-export-status');
+        exportStatus.dataset.testid = 'efficiency-export-status';
+        exportStatus.setAttribute('role', 'status');
+        exportStatus.setAttribute('aria-live', 'polite');
+        for (const [format, caption] of [['json', '导出 JSON'], ['csv', '导出 CSV']]) {
+          const exportButton = button(caption, () => { void exportMetrics(row, format, exportStatus); }, 'btn-secondary');
+          exportButton.dataset.testid = `efficiency-export-${format}`;
+          exportButton.dataset.format = format;
+          exportButton.dataset.repositoryId = String(row.repository_id);
+          exportButton.setAttribute('aria-label', `${row.full_name || `项目 ${row.repository_id}`} ${caption}`);
+          exportRow.append(exportButton);
+        }
+        exportRow.append(exportStatus);
+        actions.append(exportRow);
+        cardHead.append(name, actions);
         card.append(cardHead);
         const headline = row.headline;
         if (headline?.window) {

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { harness, setup, account, repository, testPassword } from '../../fixtures/helpers.mjs';
 import { seed } from '../../fixtures/store.mjs';
 
@@ -176,6 +177,61 @@ test('#50 S2 快捷命令面板按权限过滤项目、任务与待处理事项'
     await page.locator('#command-palette-input').fill('fixture');
     await expect(results).toContainText('fixture/project-101');
     await expect(results).not.toContainText('fixture/project-202');
+    expect(errors).toEqual([]);
+  } finally { await h.stop(); }
+});
+
+
+// #42 A2: the efficiency dashboard offers explicit JSON/CSV export buttons per project. They call the existing
+// authenticated export endpoint with that card's repository id and the displayed 30d window, then download the
+// returned file envelope as a browser blob without adding a new API or bypassing repository authorization.
+test('#42 A2 效率看板按项目导出 JSON/CSV 并复用带鉴权的既有导出端点', async ({ page }) => {
+  test.setTimeout(60000);
+  const h = await harness();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    const { admin, password } = await setup(h), acc = await account(admin);
+    await repository(admin, acc.id, '101');
+    await repository(admin, acc.id, '202');
+    await signIn(page, h, password);
+    const fixture = snapshotFixture();
+    fixture.repositories.push({ ...fixture.repositories[0], repository_id: 202, full_name: 'fixture/project-202' });
+    await page.route('**/api/pr-metrics/cross-repo-snapshot*', route => route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify(fixture),
+    }));
+    await page.goto(h.admin + '/#/efficiency');
+    const efficiency = page.getByTestId('efficiency-page');
+    await expect(efficiency.getByTestId('efficiency-project-card')).toHaveCount(2);
+    const card101 = efficiency.locator('[data-testid="efficiency-project-card"][data-project-id="101"]');
+    const card202 = efficiency.locator('[data-testid="efficiency-project-card"][data-project-id="202"]');
+    await expect(card101.getByTestId('efficiency-export-json')).toHaveAttribute('aria-label', 'fixture/project-101 导出 JSON');
+    await expect(card202.getByTestId('efficiency-export-csv')).toHaveAttribute('aria-label', 'fixture/project-202 导出 CSV');
+
+    const jsonRequest = page.waitForRequest(request => request.url().includes('/api/repositories/101/pr-metrics/export?format=json&window=30d'));
+    const [jsonDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      card101.getByTestId('efficiency-export-json').click(),
+      jsonRequest,
+    ]);
+    expect(jsonDownload.suggestedFilename()).toMatch(/^pr-metrics-101-\d{4}-\d{2}-\d{2}\.json$/);
+    const json = JSON.parse(await readFile(await jsonDownload.path(), 'utf8'));
+    expect(json).toMatchObject({ format: 'json', repository_id: '101', window: { name: '30d' } });
+    expect(Array.isArray(json.definitions)).toBe(true);
+    expect(typeof json.observability).toBe('object');
+    await expect(card101.getByTestId('efficiency-export-status')).toHaveText(`已导出 ${jsonDownload.suggestedFilename()}`);
+
+    const csvRequest = page.waitForRequest(request => request.url().includes('/api/repositories/202/pr-metrics/export?format=csv&window=30d'));
+    const [csvDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      card202.getByTestId('efficiency-export-csv').click(),
+      csvRequest,
+    ]);
+    expect(csvDownload.suggestedFilename()).toMatch(/^pr-metrics-202-\d{4}-\d{2}-\d{2}\.csv$/);
+    const csv = await readFile(await csvDownload.path(), 'utf8');
+    expect(csv.startsWith('metric_id,label,category,unit,value,samples,definitions_version,window_from,window_to\r\n')).toBe(true);
+    expect(csv.trimEnd().split('\r\n').length).toBeGreaterThan(1);
+    await expect(card202.getByTestId('efficiency-export-status')).toHaveText(`已导出 ${csvDownload.suggestedFilename()}`);
     expect(errors).toEqual([]);
   } finally { await h.stop(); }
 });
