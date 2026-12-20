@@ -32,17 +32,17 @@ export async function fastAll(store: Store, text: string, ...params: unknown[]):
   const columnCount = columns.length;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i] as unknown as Record<string, unknown>;
-    const shaped: OldRow = {};
     for (let c = 0; c < columnCount; c++) {
       const column = columns[c]!;
       const value = row[column];
-      if (value === null || value === undefined) shaped[column] = null;
-      else if (typeof value === 'string' || typeof value === 'number') shaped[column] = value;
-      else if (typeof value === 'boolean') shaped[column] = value ? 1 : 0;
-      else if (value instanceof Date) shaped[column] = value.toISOString();
-      else shaped[column] = oldValue(value);
+      if (value === null || value === undefined) row[column] = null;
+      else if (typeof value === 'string' || typeof value === 'number') continue;
+      else if (typeof value === 'boolean') row[column] = value ? 1 : 0;
+      else if (value instanceof Date) row[column] = value.toISOString();
+      else if (typeof value === 'bigint' || value instanceof Uint8Array) continue;
+      else row[column] = oldValue(value);
     }
-    out[i] = shaped;
+    out[i] = row as unknown as OldRow;
   }
   return out;
 }
