@@ -345,7 +345,18 @@ test('PR delivery health metrics render across #/projects snapshot, single-proje
       expect(publicDeliveryText).not.toContain(secret);
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // Steady-state layout must really fit at 390px: both trend charts' legends stay visible, unclipped.
+    await expect.poll(() => page.evaluate(() => {
+      const root = document.querySelector('[data-testid="public-delivery-trend"]');
+      if (!root) return false;
+      return ['合入数', '合入 P50（小时）', '回退率（‰）', 'CI 首次通过率（%）'].every((text) => {
+        const node = [...root.querySelectorAll('*')].find((el) => el.children.length === 0 && el.textContent?.trim() === text);
+        if (!node) return false;
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.left >= -0.5 && rect.right <= innerWidth + 0.5;
+      });
+    })).toBe(true);
 
     expect(errors).toEqual([]);
   } finally {

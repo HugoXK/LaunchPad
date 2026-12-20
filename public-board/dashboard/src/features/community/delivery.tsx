@@ -504,12 +504,12 @@ function TrendSection({ trend }: { trend: DeliveryWeeklyPoint[] }) {
       subtitle='近 12 周聚合序列（UTC 周起点，仅含汇总计数与比率）'
       testId='public-delivery-trend'
     >
-      <div className='grid gap-6 lg:grid-cols-2'>
-        <div>
+      <div className='grid min-w-0 gap-6 lg:grid-cols-2'>
+        <div className='min-w-0'>
           <p className='mb-2 text-xs font-medium text-muted-foreground'>
             合入数与合入耗时 P50
           </p>
-          <div className='min-h-[220px]'>
+          <div className='min-h-[220px] min-w-0 overflow-hidden'>
             <TrendChart
               data={rows}
               xKey='week'
@@ -534,11 +534,11 @@ function TrendSection({ trend }: { trend: DeliveryWeeklyPoint[] }) {
             />
           </div>
         </div>
-        <div>
+        <div className='min-w-0'>
           <p className='mb-2 text-xs font-medium text-muted-foreground'>
             回退率与 CI 首次通过率
           </p>
-          <div className='min-h-[220px]'>
+          <div className='min-h-[220px] min-w-0 overflow-hidden'>
             <TrendChart
               data={rows}
               xKey='week'
