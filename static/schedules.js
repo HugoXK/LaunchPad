@@ -297,6 +297,9 @@ async function renderSchedules(panel, project) {
   if (typeof renderActionsScheduleGuard === 'function') {
     renderActionsScheduleGuard(panel, { project, read, command, busy: () => state.sending || !!state.envelope, invalidate: revoked, active: live });
   }
+  if (typeof renderDeliveryWeeklyReport === 'function') {
+    renderDeliveryWeeklyReport(panel, { project, read, command, busy: () => state.sending || !!state.envelope, invalidate: revoked, active: live });
+  }
   if (typeof renderEventTriggerEditor === 'function') {
     renderEventTriggerEditor(panel, { project, read, command, busy: () => state.sending || !!state.envelope, invalidate: revoked, active: live });
   }

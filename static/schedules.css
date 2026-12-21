@@ -14,7 +14,7 @@
 }
 .schedule-identity-fold, .subscription-advanced{margin:0}
 
-.schedule-panel > section.actions-schedule-guard-panel,.schedule-panel > section.event-trigger-panel{grid-template-columns:minmax(0,1fr);margin:24px 0;padding:20px;border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-surface);display:grid;gap:16px;min-width:0}
+.schedule-panel > section.actions-schedule-guard-panel,.schedule-panel > section.event-trigger-panel,.schedule-panel > section.delivery-weekly-report-panel{grid-template-columns:minmax(0,1fr);margin:24px 0;padding:20px;border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-surface);display:grid;gap:16px;min-width:0}
 .actions-schedule-guard-panel h3,.actions-schedule-guard-panel h4,.event-trigger-panel h3,.event-trigger-panel h4{margin:0 0 8px}
 .asg-top-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;min-width:0}
 .asg-card,.asg-form,.asg-workflow-card{padding:16px;border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-surface-alt);display:grid;gap:12px;min-width:0;align-content:start}
@@ -38,4 +38,15 @@
 .asg-snippet{margin:8px 0 0;padding:12px;border-radius:6px;border:1px solid var(--color-border);background:var(--color-surface);overflow-x:auto;white-space:pre-wrap;word-break:break-word;max-width:100%;font-size:12px}
 .asg-records{margin:0;padding:16px;border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-surface-alt);display:grid;gap:8px;min-width:0}
 @media(max-width:900px){.asg-top-grid{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:760px){.schedule-panel > section.actions-schedule-guard-panel,.schedule-panel > section.event-trigger-panel{padding:12px}.asg-card,.asg-form,.asg-workflow-card,.asg-records{padding:12px}}
+.delivery-weekly-report-panel h3,.delivery-weekly-report-panel h4{margin:0 0 8px}
+.dwr-card,.dwr-form,.dwr-records{padding:16px;border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-surface-alt);display:grid;gap:12px;min-width:0;align-content:start}
+.dwr-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start;min-width:0}
+.dwr-card dd,.dwr-card p,.dwr-record-line{overflow-wrap:anywhere;word-break:break-word}
+.dwr-check-row{display:grid;gap:4px;min-width:0}
+.dwr-check-label{display:flex;flex-direction:row;align-items:flex-start;gap:8px;cursor:pointer;font-weight:500;min-width:0}
+.dwr-check-label input[type=checkbox]{flex:none;width:auto;margin-top:3px}
+.dwr-alert{margin:0;padding:8px 12px;border-radius:6px;font-size:13px;border:1px solid var(--color-border);background:var(--color-surface);overflow-wrap:anywhere;word-break:break-word}
+.dwr-alert-danger{border-color:var(--color-danger-weak);background:var(--color-danger-bg);color:var(--color-danger)}
+.dwr-form .actions{display:flex;flex-wrap:wrap;gap:8px}
+@media(max-width:900px){.dwr-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){.schedule-panel > section.actions-schedule-guard-panel,.schedule-panel > section.event-trigger-panel,.schedule-panel > section.delivery-weekly-report-panel{padding:12px}.asg-card,.asg-form,.asg-workflow-card,.asg-records,.dwr-card,.dwr-form,.dwr-records{padding:12px}}

@@ -13,6 +13,7 @@ export const consoleAssets: Record<string, [string, string]> = {
   '/management.js': ['management.js', 'text/javascript'],
   '/schedules.js': ['schedules.js', 'text/javascript'],
   '/actions-schedule-guard.js': ['actions-schedule-guard.js', 'text/javascript'],
+  '/delivery-weekly-report.js': ['delivery-weekly-report.js', 'text/javascript'],
   '/event-triggers.js': ['event-triggers.js', 'text/javascript'],
   '/subscriptions.js': ['subscriptions.js', 'text/javascript'],
   '/subscriptions.css': ['subscriptions.css', 'text/css'],
