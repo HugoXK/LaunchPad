@@ -94,11 +94,12 @@ test('weekly report period key honors the configured timezone, weekday, cross-ye
   assert.equal(new Date(earlyMonday.occurrence_at).toISOString(), '2026-12-21T01:00:00.000Z');
   assert.equal(weeklyReportPeriod(Date.parse('2026-12-21T00:59:59Z'), shanghai).due, false);
   assert.equal(weeklyReportPeriod(Date.parse('2026-12-21T01:00:00Z'), shanghai).due, true);
-  // Friday 00:30 in Shanghai after the UTC year already turned is still the week of Monday 2026-12-28.
+  // Friday 00:30 in Shanghai after the UTC year already turned is still the week of Monday 2026-12-28,
+  // whose Monday 09:00 occurrence already passed, so it remains due for catch-up until the next Monday.
   const crossYear = weeklyReportPeriod(Date.parse('2026-12-31T16:30:00Z'), shanghai);
   assert.equal(crossYear.period_key, '2026-12-28');
-  assert.equal(crossYear.due, false);
-  assert.equal(new Date(crossYear.occurrence_at).toISOString(), '2027-01-04T01:00:00.000Z');
+  assert.equal(crossYear.due, true);
+  assert.equal(new Date(crossYear.occurrence_at).toISOString(), '2026-12-28T01:00:00.000Z');
   assert.equal(new Date(crossYear.next_occurrence_at).toISOString(), '2027-01-04T01:00:00.000Z');
   // Sunday report in New York: after spring-forward (2026-03-08) 09:00 local is 13:00Z, the previous week it was 14:00Z.
   const ny = { weekday: 7, send_time: '09:00', timezone: 'America/New_York' };

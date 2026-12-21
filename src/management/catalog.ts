@@ -290,8 +290,8 @@ export const commands: Record<string, { capability: string; arguments: Json; des
     arguments: obj({
       revision: { type: 'integer', minimum: 0 },
       enabled: bool,
-      chat_id: { ...str, maxLength: 200 },
-      binding_id: { ...str, maxLength: 200 },
+      chat_id: { type: 'string', maxLength: 200 },
+      binding_id: { type: 'string', maxLength: 200 },
       weekday: { type: 'integer', minimum: 1, maximum: 7 },
       send_time: { ...str, maxLength: 5 },
       timezone: { ...str, maxLength: 64 },
