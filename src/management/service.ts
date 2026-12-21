@@ -85,6 +85,15 @@ import {
   executeActionsScheduleGuardManagementCommand,
   runActionsScheduleGuardManagementQuery,
 } from '../actions/schedule-guard-management.js';
+import type { DeliveryWeeklyReportWorker } from '../pr-metrics/weekly-report-worker.js';
+import {
+  DELIVERY_WEEKLY_REPORT_MANAGEMENT_COMMAND_SET,
+  DELIVERY_WEEKLY_REPORT_MANAGEMENT_QUERY_SET,
+} from '../pr-metrics/weekly-report.js';
+import {
+  executeDeliveryWeeklyReportManagementCommand,
+  runDeliveryWeeklyReportManagementQuery,
+} from '../pr-metrics/weekly-report-management.js';
 import { boardScriptsRevision } from '../public-board/scripts.js';
 import {
   assertHumanBoardAdminActor,
@@ -136,6 +145,7 @@ export class ManagementService {
   /** Public board service for extension manifest sync and deterministic dry-run / publish runs (#1541). */
   boards?: PublicBoards;
   actionsScheduleGuard?: ActionsScheduleGuard;
+  deliveryWeeklyReportWorker?: DeliveryWeeklyReportWorker;
   /** Reconciles project environments after starting a repository through the management assistant or start requests. */
   reconcileProjects?: () => void;
   constructor(readonly store: Store, readonly rules: RuleService, readonly tasks: TaskCommands, readonly computer?:Manager, readonly githubUrl?:string) {}
@@ -528,6 +538,11 @@ export class ManagementService {
       await this.scope(actor,target.project_id,'tasks.read');
       return traceClean(await runActionsScheduleGuardManagementQuery(this.store,actor,operation,target.project_id,args,await this.revision({project_id:target.project_id})));
     }
+    if(DELIVERY_WEEKLY_REPORT_MANAGEMENT_QUERY_SET.has(operation)){
+      if(!target.project_id||target.project_id==='platform')fail(400,'project_target_required');
+      await this.scope(actor,target.project_id,'config.write');
+      return traceClean(await runDeliveryWeeklyReportManagementQuery(this.store,actor,operation,target.project_id,args,await this.revision({project_id:target.project_id}),this.deliveryWeeklyReportWorker));
+    }
     if(operation==='search_knowledge'){if(!target.project_id)fail(400,'project_target_required');if(!this.knowledgeSearch)fail(409,'knowledge_not_registered');return this.knowledgeSearch!(actor,target.project_id,args.query??'',offset,limit);}
     if(['read_knowledge','knowledge_versions'].includes(operation)){if(!target.project_id||typeof args.id!=='string')fail(400,'knowledge_target_required');if(!this.knowledgeRead)fail(409,'knowledge_not_registered');return this.knowledgeRead!(actor,target.project_id,args.id,args.revision,operation==='knowledge_versions',args.baseline);}
     if(operation==='list_tasks'){
@@ -792,6 +807,23 @@ export class ManagementService {
             command.target.project_id,
             command.arguments,
             this.actionsScheduleGuard,
+          );
+          await this.finish(id,'succeeded',repoRedactor.clean(result) as Json);
+        }catch(error){
+          await this.finish(id,'failed',repoRedactor.clean({error:error instanceof HttpError||error instanceof TaskError?error.code:'management_tool_failed',http_status:error instanceof HttpError?error.status:503,...(error instanceof HttpError&&error.field?{field:error.field}:{}),...(error instanceof HttpError&&error.detail?{detail:error.detail}:{})}) as Json);
+        }
+      }else if(DELIVERY_WEEKLY_REPORT_MANAGEMENT_COMMAND_SET.has(command.operation)){
+        await this.expectCurrent(command,checked);
+        await this.executing(id);
+        const repoRedactor=configuredRedactor(this.store,command.target.project_id);
+        try{
+          const result=await executeDeliveryWeeklyReportManagementCommand(
+            this.store,
+            actor,
+            command.operation,
+            command.target.project_id,
+            command.arguments,
+            this.deliveryWeeklyReportWorker,
           );
           await this.finish(id,'succeeded',repoRedactor.clean(result) as Json);
         }catch(error){

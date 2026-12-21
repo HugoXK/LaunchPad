@@ -32,6 +32,7 @@ import { approvalTighteningApi } from './approval/tightening/api.js';
 import { reviewPruningApi } from './review/pruning/api.js';
 import { overviewDashboardsApi } from './overview-dashboards/api.js';
 import type { PrMetricsBackfillWorker } from './pr-metrics/backfill.js';
+import { DeliveryWeeklyReportWorker, type DeliveryWeeklyReportWorkerOptions } from './pr-metrics/weekly-report-worker.js';
 import { costsApi } from './metrics/api.js';
 import { acceptWebhook } from './app/webhook.js';
 import { WebhookProcessor, type WebhookProcessorOptions } from './app/webhook-processor.js';
@@ -143,6 +144,8 @@ interface Options { store: Store; staticDirectory: string; secureCookies?: boole
   /** The long-lived reclaimer started with the control plane; readiness reads its counters, never a fresh instance (#771). */
   notesReclaimer?: NotesReclaimer;
   channels?: ChannelOptions; onChannels?: (service: ChannelService) => void;
+  /** Project delivery weekly report worker (#42 4b); the deployment entry starts and closes it. */
+  deliveryWeeklyReport?: DeliveryWeeklyReportWorkerOptions; onDeliveryWeeklyReport?: (worker: DeliveryWeeklyReportWorker) => void;
   schedules?: { clock?: () => number; automatic?: boolean }; onSchedules?: (scheduler: Scheduler) => void;
   consolidation?: { clock?: () => number; tickMs?: number; firstDelayMs?: number; automatic?: boolean; runner?: (ctx: ConsolidationRunContext) => Promise<ConsolidationSubmission> };
   onConsolidation?: (service: MemoryConsolidationService) => void;
@@ -282,6 +285,9 @@ export function createControlPlane(options: Options, security: { trustedProxies?
     github: () => githubLogin.identity, get origin() { return options.channels?.origin || githubLogin.origin || options.publicOrigin; } });
   const channelApi = new ChannelApi(channels), channelConnections = new ChannelConnections(channels);
   options.onChannels?.(channels);
+  const deliveryWeeklyReport = new DeliveryWeeklyReportWorker(store, channels, options.deliveryWeeklyReport);
+  sharedManagement.deliveryWeeklyReportWorker = deliveryWeeklyReport;
+  options.onDeliveryWeeklyReport?.(deliveryWeeklyReport);
   const schedules = new ScheduleService(store, sharedManagement, channels, options.schedules?.clock);
   registerScheduledChecks(schedules);
   registerManagedBoardScheduleHandler(schedules, { wakeEngine: () => options.engine?.tick() });
@@ -992,5 +998,5 @@ export function createControlPlane(options: Options, security: { trustedProxies?
     void cluster.hub.close();
     return close(error=>{void drained.then(()=>callback?.(error));});
   }) as typeof server.close;
-  return { server, sync, cluster, webhooks };
+  return { server, sync, cluster, webhooks, deliveryWeeklyReport };
 }

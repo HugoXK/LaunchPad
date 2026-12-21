@@ -248,7 +248,7 @@ const agentToolsAuto = new AgentToolsAutoInstaller(agentTools, {
     console.error(`[agent-tools] auto-install failed for ${product}@${version}: ${reason}`);
   },
 });
-const { server } = createControlPlane({ store, staticDirectory: resolve(import.meta.dirname, '../static'),
+const { server, deliveryWeeklyReport } = createControlPlane({ store, staticDirectory: resolve(import.meta.dirname, '../static'),
   secureCookies: process.env.BOT_COOKIE_SECURE === 'true', publicOrigin, publicBoardOrigin, projects, engine, installations, external, onboarding, integrations, releases, boards, actionsScheduleGuard, prMetricsBackfill,
   imageTag: process.env.BOT_IMAGE_TAG, githubUrl: process.env.BOT_GITHUB_API_URL, githubLogin, stalls, storage, agentTools, projectTools,
   cluster: manager, syncOptions: { tokens: syncTokens },
@@ -287,7 +287,7 @@ server.listen(8791, '0.0.0.0', () => {
     if (res.failed && !stopping && ++migrationAttempts < 10) setTimeout(() => { if (!stopping) void runLegacyMemoryMigration(); }, 30_000).unref();
   }).catch(error => console.error('[memory] legacy migration failed:', error));
   void runLegacyMemoryMigration();
-  storage.start();modelCatalog(store).start();retention.start();agentToolsAuto.start();projectTools.start();
+  storage.start();modelCatalog(store).start();retention.start();agentToolsAuto.start();projectTools.start();deliveryWeeklyReport.start();
 });
 // Bound HTTP draining and shutdown below compose.yaml stop_grace_period (100s) so deployments never hit Docker SIGKILL.
 // A plain stop first pauses running work at its safe points (#1463) for at most stopPauseMs, then shuts down as before;
@@ -310,7 +310,7 @@ function shutdown(forceExit: ReturnType<typeof setTimeout>) {
   forceConnections.unref?.();
   server.close(async () => {
     clearTimeout(forceConnections);
-    const settled = await Promise.allSettled([modelGatewayServer?.close(), projectTools.stop(), agentToolsAuto.stop(), storage.stop(), githubRefresh.close(), modelCatalog(store).close(), installations.close(), engine.close(), external.forwarder.close(), releases.close(), boards.close(), actionsFailures.close(), actionsScheduleGuard.close(), prMetricsBackfill.close(), approvalTightening.stop(), reviewPruning.stop(), pauseSaved, retention.stop(), store.trajectories.stopSweep()]);
+    const settled = await Promise.allSettled([modelGatewayServer?.close(), projectTools.stop(), agentToolsAuto.stop(), storage.stop(), githubRefresh.close(), modelCatalog(store).close(), installations.close(), engine.close(), external.forwarder.close(), releases.close(), boards.close(), actionsFailures.close(), actionsScheduleGuard.close(), deliveryWeeklyReport.close(), prMetricsBackfill.close(), approvalTightening.stop(), reviewPruning.stop(), pauseSaved, retention.stop(), store.trajectories.stopSweep()]);
     for (const entry of settled) if (entry.status === 'rejected') console.error('[bot] shutdown step failed:', entry.reason);
     try { await store.closeAsync(); } catch (error) { console.error('[bot] store close failed:', error); }
     try { await database.close(); } catch (error) { console.error("[bot] database close failed:", error); }

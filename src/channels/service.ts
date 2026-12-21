@@ -25,6 +25,7 @@ import { ChannelServiceSessions } from './service-session.js';
 import { ChannelTopicSummarizer } from './topic-summaries.js';
 import { ChannelSchedules } from './schedules.js';
 import { ChannelEventSubscriptions } from './event-subscriptions.js';
+import { deliveryWeeklyReportTargetError, getDeliveryWeeklyReportSettings } from '../pr-metrics/weekly-report-storage.js';
 import { currentRoleConfiguration } from '../roles/definition.js';
 import { assertManagedExecution, taskAuthorizationFence } from '../tasks/management.js';
 import type { Manager } from '../projects/service.js';
@@ -836,6 +837,20 @@ export class ChannelService {
   async post(chat: Row, message: string, key: string, source: string, protection: Json, replyTarget?: ResolvedReplyTarget): Promise<string> {
     await this.readSource(String(chat.connector_id));
     return this.queue(this.chatEvent(chat), card(message), key, source, protection, false, false, undefined, [], replyTarget);
+  }
+  /**
+   * Queues a project delivery weekly report (#42 4b) with its stable per-period idempotency key. A failed delivery
+   * for the same period is replaced on an explicit retry; an already sent or in-flight one is reused, never duplicated.
+   */
+  async postWeeklyReport(chat: Row, message: string, key: string, source: string, protection: Json): Promise<{ id: string; already_sent: boolean }> {
+    const existing = await channelGet(this.store, 'SELECT id,state FROM channel_outbox WHERE idempotency_key=?', key);
+    if (existing) {
+      if (existing.state === 'sent') return { id: String(existing.id), already_sent: true };
+      if (existing.state !== 'failed') return { id: String(existing.id), already_sent: false };
+      await channelRun(this.store, 'DELETE FROM channel_outbox WHERE id=? AND state=?', existing.id, 'failed');
+    }
+    const id = await this.post(chat, message, key, source, protection);
+    return { id, already_sent: false };
   }
   personalCardFence(chat: Row, principalId: string): string {
     return digest(JSON.stringify(['personal-card', chat.id, principalId, revision(this.store, principalId), chat.context_revision]));
@@ -1778,7 +1793,7 @@ export class ChannelService {
       }
       return;
     }
-    if(['employee','personal_conversation','personal_task','service_binding','service_binding_notice','service_task','channel_schedule','channel_event_subscription','onboarding_request','group_failure_alert'].includes(protection?.kind)){
+    if(['employee','personal_conversation','personal_task','service_binding','service_binding_notice','service_task','channel_schedule','channel_event_subscription','delivery_weekly_report','onboarding_request','group_failure_alert'].includes(protection?.kind)){
       if(protection.task_id&&['employee','personal_conversation','service_task'].includes(protection.kind))await this.checkManaged(String(protection.task_id));
       const guard=()=>{this.source(event);if(this.stopped)fail(409,'channel_stopped');};
       const verify=async()=>{
@@ -1809,6 +1824,16 @@ export class ChannelService {
         }
         if(protection.kind==='channel_schedule'){await this.schedules.guardDelivery(protection);return;}
         if(protection.kind==='channel_event_subscription'){await this.eventSubscriptions.guardDelivery(protection);return;}
+        // A project delivery weekly report (#42 4b): still the configured project, target group and revision, and the
+        // group binding still active, enabled and able to read this project. Any change drops the old report, never reroutes.
+        if(protection.kind==='delivery_weekly_report'){
+          const repoId=String(protection.repository_id??protection.project_id??'');
+          const settings=await getDeliveryWeeklyReportSettings(this.store,repoId);
+          if(!settings.enabled||settings.chat_id!==String(protection.chat_id)||settings.binding_id!==String(protection.binding_id)||settings.revision!==Number(protection.config_revision))fail(409,'delivery_weekly_report_config_changed');
+          const targetError=await deliveryWeeklyReportTargetError(this.store,repoId,String(protection.chat_id),String(protection.binding_id),this);
+          if(targetError)fail(409,targetError);
+          return;
+        }
         if(protection.kind==='personal_task'){await this.personalTaskAllowed(protection);return;}
         if(protection.kind==='service_task'){
           const binding=await this.serviceBindings.get(protection.chat_id);
@@ -1853,7 +1878,7 @@ export class ChannelService {
         await channelTransaction(this.store,async()=>{
         await this.ledger.merge(chat,{message_id:remote,sender_id:c.bot_open_id,sender_tenant:c.installation_tenant,sender_type:'app',message_type:part.message_type??'interactive',content,raw_content:JSON.stringify(part.content),created_at:Date.now(),updated_at:Date.now(),parent_id:parentId,root_id:rootId,thread_id:threadId,deleted:false},'live');
         const fence=protection.source_fence??await this.serviceBindings.fence(chat.id);
-        await channelRun(this.store, 'INSERT INTO channel_message_scopes(chat_id,message_id,project_id,fence) VALUES(?,?,?,?) ON CONFLICT(chat_id,message_id) DO UPDATE SET project_id=excluded.project_id,fence=excluded.fence',chat.id,remote,['service_binding','service_task','channel_schedule','channel_event_subscription'].includes(protection.kind)?bindingScope(protection.binding_id):protection.project_id,fence);
+        await channelRun(this.store, 'INSERT INTO channel_message_scopes(chat_id,message_id,project_id,fence) VALUES(?,?,?,?) ON CONFLICT(chat_id,message_id) DO UPDATE SET project_id=excluded.project_id,fence=excluded.fence',chat.id,remote,['service_binding','service_task','channel_schedule','channel_event_subscription','delivery_weekly_report'].includes(protection.kind)?bindingScope(protection.binding_id):protection.project_id,fence);
         });
       },verify);
       // A private timer or event subscription result is a personal reply: it is not part of any group's context.
