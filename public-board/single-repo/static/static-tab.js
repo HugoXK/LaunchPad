@@ -162,7 +162,7 @@
     return `<div class="ext-app-banner-slot">${bannersHtml}</div>`
       + `<div class="ext-app-bar">`
       + `<div class="ext-app-title"><h2>${esc(extMeta.title)}</h2><span class="badge info">${esc(modeLabel)}</span>${collectedMeta ? `<span class="muted small">${esc(collectedMeta)}</span>` : ''}</div>`
-      + `<div class="ext-app-actions"><button type="button" class="btn small" data-ext-app-reload="${esc(extMeta.slug)}">重新加载</button>${openLinkHtml}</div>`
+      + `<div class="ext-app-actions">${openLinkHtml}</div>`
       + `</div>`
       + `<div class="ext-app-frame-wrap">`
       + `<div class="ext-app-loading" data-ext-app-loading="${esc(extMeta.slug)}"><span class="spinner"></span>正在载入静态页面…</div>`

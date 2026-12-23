@@ -131,7 +131,7 @@ test('GSBStaticTab mounts same-origin iframe only on independent origin and fail
   );
   assert.match(mountedHtml, /board_output_secret_blocked/, 'stale rejection banner stays visible above healthy static tab');
   assert.match(mountedHtml, /静态站 · SPA/);
-  assert.match(mountedHtml, /data-ext-app-reload="prod-metrics"/);
+  assert.doesNotMatch(mountedHtml, /data-ext-app-reload/);
   assert.match(mountedHtml, /data-ext-app-open="prod-metrics"/);
   assert.match(mountedHtml, /href="\.\/apps\/prod-metrics\/\?rev=2&amp;ts=1700000000000#errors"/);
   assert.match(mountedHtml, /<iframe class="ext-app-frame" data-ext-app-frame="prod-metrics"/);

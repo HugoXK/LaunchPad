@@ -1533,6 +1533,12 @@
   }
   async function refresh() {
     if (STATE.status?.refreshing) return;
+    // 「刷新视图」覆盖当前可见内容：当前页签是自定义静态站标签时顺带重建它的 iframe（reloadNonce + 1）。
+    const activeExt = manifestExtensions().find((e) => e.slug === STATE.tab);
+    if (activeExt) {
+      const st = extStateOf(activeExt.slug);
+      st.reloadNonce = (st.reloadNonce || 0) + 1;
+    }
     STATE.status = { refreshing: true }; renderShell();
     await load({ force: true });
   }
@@ -1580,17 +1586,6 @@
     }
     const act = ev.target.closest('[data-action="refresh"]');
     if (act) { ev.preventDefault(); refresh(); return; }
-    const extAppReload = ev.target.closest('[data-ext-app-reload]');
-    if (extAppReload) {
-      const slug = extAppReload.dataset.extAppReload;
-      const extMeta = manifestExtensions().find((e) => e.slug === slug);
-      if (extMeta) {
-        const st = extStateOf(slug);
-        st.reloadNonce = (st.reloadNonce || 0) + 1;
-        renderSingleExtension(extMeta);
-      }
-      return;
-    }
   });
   document.addEventListener('input', (ev) => {
     const el = ev.target.closest('[data-filter]');

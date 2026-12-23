@@ -272,7 +272,7 @@ test('custom static-site tabs support zero-intrusive ResizeObserver auto-height,
 
     await page.getByRole('button', { name: '刷新视图' }).click();
     await expect(spaFrame.locator('#metrics')).toHaveText('gateway p99=42ms');
-    expect(await spaFrameEl.getAttribute('data-live-stamp')).toBe('keep-alive-1');
+    await expect.poll(() => spaFrameEl.getAttribute('data-live-stamp')).toBeNull();
 
     for (const [width, height] of [[1440, 900], [390, 844]]) {
       await page.setViewportSize({ width, height });
@@ -281,10 +281,8 @@ test('custom static-site tabs support zero-intrusive ResizeObserver auto-height,
     }
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    // Explicit reload replaces the iframe cleanly.
-    await page.locator('[data-ext-app-reload="prod-metrics"]').click();
-    await expect(spaFrame.locator('#metrics')).toHaveText('gateway p99=42ms');
-    expect(await spaFrameEl.getAttribute('data-live-stamp')).toBeNull();
+    // The tab title bar no longer carries its own reload button: 「刷新视图」 already rebuilt the visible custom tab.
+    await expect(page.locator('[data-ext-app-reload]')).toHaveCount(0);
 
     // Switching back from a custom extension tab to a built-in tab lazily loads snapshot.json?v=...
     await page.locator('#tabs a[data-tab="overview"]').click();
