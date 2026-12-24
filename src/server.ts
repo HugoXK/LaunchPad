@@ -616,7 +616,11 @@ export function createControlPlane(options: Options, security: { trustedProxies?
     // JSON body read and away from the request length limits a turn's answer is not subject to (#56).
     const resourceTranscribe = method === 'POST' ? /^\/api\/management\/resources\/([a-zA-Z0-9_-]{2,120})\/transcribe$/.exec(path) : null;
     const resourceTranscript = method === 'GET' ? /^\/api\/management\/resources\/([a-zA-Z0-9_-]{2,120})\/transcript$/.exec(path) : null;
-    if (resourceUpload || resourceRead && (method === 'GET' || method === 'DELETE') || resourceTranscribe || resourceTranscript) {
+    // A document's preview is a page of its own, not an API answer: served before the JSON body read with the
+    // headers a sandboxed iframe needs (#56, section 3.4).
+    const resourceHtml = method === 'GET' ? /^\/api\/management\/resources\/([a-zA-Z0-9_-]{2,120})\/html$/.exec(path) : null;
+    const resourceHtmlText = method === 'GET' ? /^\/api\/management\/resources\/([a-zA-Z0-9_-]{2,120})\/text$/.exec(path) : null;
+    if (resourceUpload || resourceRead && (method === 'GET' || method === 'DELETE') || resourceTranscribe || resourceTranscript || resourceHtml || resourceHtmlText) {
       if (!user) return fail(401, 'login_required');
       if (githubIdentity && await githubIdentity.renewIfLapsed(user.id)) user = actor(store, req);
       const managementActor = resolveActor(store, sessionToken(req), { channel: 'web' });
@@ -644,6 +648,24 @@ export function createControlPlane(options: Options, security: { trustedProxies?
         }
         if (resourceTranscript) {
           respond(res, 200, await managementApi.resourceTranscript(managementActor, resourceTranscript[1]!));
+          return;
+        }
+        if (resourceHtml) {
+          // The preview's own three layers: the sanitizer that built it, the sandbox CSP that frames it, and the
+          // opaque iframe the console puts around it. No script, no outside fetch, no form, no navigation (#56).
+          const { html } = await managementApi.resourceHtmlPreview(managementActor, resourceHtml[1]!);
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html),
+            'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
+            'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer',
+            'Cross-Origin-Resource-Policy': 'same-origin',
+          });
+          res.end(html);
+          return;
+        }
+        if (resourceHtmlText) {
+          const offset = Math.max(0, Number(url.searchParams.get('offset') ?? 0) || 0);
+          respond(res, 200, await managementApi.resourceHtmlText(managementActor, resourceHtmlText[1]!, offset));
           return;
         }
         if (method === 'GET') {

@@ -1,5 +1,5 @@
 export const consoleTurn = {
-  githubWrite: true, timer: false, media: false, incoming: false, schedules: false, groupTimers: false,
+  githubWrite: true, timer: false, media: false, attachments: false, artifacts: false, incoming: false, schedules: false, groupTimers: false,
   cardTurn: false, replyTarget: false, computerOffered: false, sshTargets: [], secretProjects: [],
   projectTools: false, skills: [], nativeServiceSkills: false, feedbackEnabled: false,
 };

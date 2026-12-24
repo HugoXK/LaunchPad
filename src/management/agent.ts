@@ -50,7 +50,7 @@ import { formatReplyTargetObservation, replyTargetTool, replyTargetToolName, typ
 import { sameRepositoryName } from './repository-name.js';
 import { managementTurnStates, messageEvents, messagesChanged, setMessageState } from './repo.js';
 import { conversationDeleted, purgeConversationRows, settleConversationPurge, tombstoneConversation } from './purge.js';
-import { attachmentToolNames, attachmentTools, attachmentsOf, bindResources, hasBoundResources, ManagementAttachmentTurn, withAttachments } from './resources.js';
+import { attachmentArtifactTool, attachmentToolNames, attachmentTools, attachmentsOf, bindResources, hasBoundResources, ManagementAttachmentTurn, withAttachments } from './resources.js';
 import { speechTranscriptionService } from './transcription.js';
 import { oldRow, oldRows } from '../tasks/repo/shape.js';
 import type { Queryable } from '../db/database.js';
@@ -861,6 +861,10 @@ export class ManagementAgent {
     // Console image attachments (#56): a turn may show its model what the person bound to a message of this conversation.
     const attachmentTurn=new ManagementAttachmentTurn(this.store,conversation,actor.principal_id,()=>{assertCurrent(actor);conversationNow();},()=>modelImageInput);
     const attachmentsOffered=await hasBoundResources(this.store.pg.sql,conversation,actor.principal_id);
+    // A document of its own answer (#56): a turn that may answer may answer with a page, bound to the message it
+    // answers. What the assistant wrote is previewed through the same sanitizer as a person's upload — never trusted
+    // because the assistant wrote it.
+    const artifactOffered=!readOnly&&!backgroundTurn;
     // The harness takes the images a tool queued for the next model request: a Feishu turn's and a console message's alike.
     const toolImages=(media||attachmentsOffered)?{takeToolImages:(name:string,observation:unknown)=>[...(media?.takeToolImages(name,observation)??[]),...(attachmentsOffered?attachmentTurn.takeToolImages(name,observation):[])]}:undefined;
     const schedules=readOnly?undefined:await this.conversationSchedules?.(actor,conversation);
@@ -923,7 +927,7 @@ export class ManagementAgent {
     // Web page reading whenever the deployment has a reader, on the same terms as search.
     const readService=webReadService();
     const webRead=!readOnly&&readService?new WebReadTurn({service:readService,owner:'person:'+actor.principal_id,signal,redact:value=>publicContent(value,configuredRedactor(this.store))}):null;
-    const rawTools=[readToolResult,...managementTools,...offeredProjectToolTools,...(permitsManagement(permissions(),'project.update',true)?[startRepositoryTool]:[]),...(deciding?[startRequestsTool]:[]),...(schedules?[conversationScheduleTool]:[]),...(groupTimers?[groupScheduleTool]:[]),...(subscriptions?[managementConversationSubscriptionTool]:[]),...(readOnly&&eventScriptAssist?[eventFilterScriptAssistTool]:[]),...ownTaskTools,...serviceRepositoryTools,...(canCheckout()?[checkoutRepositoryTool]:[]),...(nativeServiceSkills||!activeReadSkillTool?[]:[activeReadSkillTool]),...(cardTurn?[makeFeishuCardTool(!!replyTarget)]:[]),...(personalMergeTurn?[preparePersonalPrMergeTool]:[]),...(replyTarget?[replyTargetTool]:[]),...(permitsTool(permissions(),'github_write')?[scopedGithubWriteTool]:[]),...(computerOffered?assistantComputerTools:[]),...(media?mediaTools.filter(t=>computerOffered||!computerMediaTools.has(t.function.name)):[]),...(attachmentsOffered?attachmentTools:[]),...(feedbackEnabled?[submitFeedbackTool]:[]),...(webSearch?[webSearchTool]:[]),...(webRead?[webReadTool]:[]),...(backgroundTurn?[]:[replyTarget?feishuSendMessageTool:sendMessageTool])];
+    const rawTools=[readToolResult,...managementTools,...offeredProjectToolTools,...(permitsManagement(permissions(),'project.update',true)?[startRepositoryTool]:[]),...(deciding?[startRequestsTool]:[]),...(schedules?[conversationScheduleTool]:[]),...(groupTimers?[groupScheduleTool]:[]),...(subscriptions?[managementConversationSubscriptionTool]:[]),...(readOnly&&eventScriptAssist?[eventFilterScriptAssistTool]:[]),...ownTaskTools,...serviceRepositoryTools,...(canCheckout()?[checkoutRepositoryTool]:[]),...(nativeServiceSkills||!activeReadSkillTool?[]:[activeReadSkillTool]),...(cardTurn?[makeFeishuCardTool(!!replyTarget)]:[]),...(personalMergeTurn?[preparePersonalPrMergeTool]:[]),...(replyTarget?[replyTargetTool]:[]),...(permitsTool(permissions(),'github_write')?[scopedGithubWriteTool]:[]),...(computerOffered?assistantComputerTools:[]),...(media?mediaTools.filter(t=>computerOffered||!computerMediaTools.has(t.function.name)):[]),...(attachmentsOffered?attachmentTools:[]),...(artifactOffered?[attachmentArtifactTool]:[]),...(feedbackEnabled?[submitFeedbackTool]:[]),...(webSearch?[webSearchTool]:[]),...(webRead?[webReadTool]:[]),...(backgroundTurn?[]:[replyTarget?feishuSendMessageTool:sendMessageTool])];
     const tools=readOnly?rawTools.filter(t=>READ_ONLY_MANAGEMENT_SUBSCRIPTION_TOOLS.has(t.function.name)):rawTools;
     // Only a timer or event subscription turn may end silently, and only through stay_silent (#489); own tasks never get the tool.
     const turnTools=backgroundTurn?[...tools,staySilentTool]:tools;let silence:string|undefined;
@@ -1027,6 +1031,7 @@ export class ManagementAgent {
         else if(name==='read_tool_result')result=await resultFiles.read(args);
         else if(media&&mediaTools.some(t=>t.function.name===name))result=await media.execute(name,args);
         else if(attachmentToolNames.has(name)){if(!attachmentsOffered)fail(403,'tool_not_allowed');result=await attachmentTurn.execute(name,args);}
+        else if(name==='create_html_artifact'){if(!artifactOffered)fail(403,'tool_not_allowed');validate(attachmentArtifactTool.function.parameters,args);result=await attachmentTurn.writeArtifact(String(args.html??''),String(args.filename??''),id);}
         else if(serviceRepositoryTools.some(t=>t.function.name===name))result=await repositories.execute(name,args);
         else if(name===checkoutRepositoryName){if(!canCheckout())fail(403,'tool_not_allowed');result=await executeCheckoutRepository({store:this.store,redactor,guard,resolveRepository:resolveAuthorizedRepository,scopes:()=>githubReadScopes(permissions()),computer,gitCache:this.service.gitCache,apiUrl:this.service.githubUrl},args);if(args&&typeof args==='object'&&(args.pull_request||args.pr||args.ref||args.branch))untrustedCheckout=true;}
         else if(name==='github_write'){if(!permitsTool(permissions(),'github_write'))fail(403,'tool_not_allowed');result=await write(args);}
@@ -1121,7 +1126,7 @@ export class ManagementAgent {
         const secretProjects=readOnly?[]:managementSecretsProjects();
         baseSystem = managementSystemPrompt({
           githubWrite: !readOnly && permitsTool(permissions(), 'github_write'),
-          timer, eventSubscription, media: !!media, attachments: attachmentsOffered, incoming: !!incoming, schedules: !!schedules, groupTimers: !!groupTimers, subscriptions: !!subscriptions,
+          timer, eventSubscription, media: !!media, attachments: attachmentsOffered, artifacts: artifactOffered, incoming: !!incoming, schedules: !!schedules, groupTimers: !!groupTimers, subscriptions: !!subscriptions,
           cardTurn: !!cardTurn, replyTarget: !!replyTarget,
           computerOffered: !readOnly && computerOffered, sshTargets, secretProjects, projectTools: !readOnly && offeredProjectToolTools.length > 0,
           skills: resolvedSkills.skills, nativeServiceSkills, feedbackEnabled, administratorPrompt,
