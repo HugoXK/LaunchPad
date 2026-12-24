@@ -1161,9 +1161,17 @@ export class ManagementAgent {
           adapter:async(services)=>{
             // An own task works its question through on the same driver, in a session of its own (#312). It never
             // inherits private profile context, but keeps the fixed default presentation policy (zh-CN, standard).
-            const defaultOwnPresentation = defaultPresentationInstruction();
+            // Its system never names the artifact tool: the prompt's promise is the tool list's, and an own task
+            // returns only its conclusion — no channel would show the person the page it describes (#56).
+            const ownSystem = managementSystemPrompt({
+              githubWrite: !readOnly && permitsTool(permissions(), 'github_write'),
+              timer, eventSubscription, media: !!media, attachments: attachmentsOffered, artifacts: false, incoming: !!incoming, schedules: !!schedules, groupTimers: !!groupTimers, subscriptions: !!subscriptions,
+              cardTurn: !!cardTurn, replyTarget: !!replyTarget,
+              computerOffered: !readOnly && computerOffered, sshTargets, secretProjects, projectTools: !readOnly && offeredProjectToolTools.length > 0,
+              skills: resolvedSkills.skills, nativeServiceSkills, feedbackEnabled, administratorPrompt,
+            }) + '\n\n' + defaultPresentationInstruction();
             ownHost={owner:{service_role_id:managementAssistant,kind:'management',owner_id:conversation,principal_id:actor.principal_id,fence:String(actor.authorization_revision)},
-              system:baseSystem+'\n\n'+defaultOwnPresentation,tools:()=>tools.filter(t=>t.function.name!==feishuCardToolName&&t.function.name!==replyTargetToolName&&t.function.name!==PREPARE_PERSONAL_PR_MERGE_TOOL_NAME&&t.function.name!==eventFilterScriptAssistName&&t.function.name!==attachmentArtifactTool.function.name),execute,check:guard,redact:value=>redactor.text(value),
+              system:ownSystem,tools:()=>tools.filter(t=>t.function.name!==feishuCardToolName&&t.function.name!==replyTargetToolName&&t.function.name!==PREPARE_PERSONAL_PR_MERGE_TOOL_NAME&&t.function.name!==eventFilterScriptAssistName&&t.function.name!==attachmentArtifactTool.function.name),execute,check:guard,redact:value=>redactor.text(value),
               run:async input=>serviceHarnessTurn({...turnSpec,system:input.system,prompt:input.prompt,tools:input.tools,guard:input.check,
                 ...(!readOnly&&computerOffered?{
                   assistantSsh:{...managementSshProvider,subject:managementSshProvider.subject+':own:'+input.scope,verify:input.check,live:()=>managementSshProvider.live()&&!ownTaskStopped(this.store,input.scope)},

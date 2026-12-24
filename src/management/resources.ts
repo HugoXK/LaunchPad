@@ -657,7 +657,7 @@ export const attachmentTools = [
       offset: { type: 'integer', description: 'Where the page to read starts, in characters: 0 for the first page, the next_offset the last page returned.' } }, ['resource_id']),
 ];
 export const attachmentArtifactTool = fn('create_html_artifact', 'Save an HTML document as this conversation\'s own artifact, shown to the person with your answer and downloadable as a file. The document must be complete and self-contained HTML: structure, tables, headings and text, with only the inline styles the preview keeps. A preview never runs scripts, loads outside content, or follows links: do not include script, iframe, form, external src or href, or CSS that fetches. The document is bound to this turn\'s message, lives with its conversation and is shown to the person only.',
-  { html: { type: 'string', description: 'The complete HTML document to save, as UTF-8 text, at most 2 MiB.' },
+  { html: { type: 'string', description: 'The complete HTML document to save, as UTF-8 text, at most 1984 KiB (the model response limit minus wrapper headroom).' },
     filename: { type: 'string', description: 'A short display name for the document, ending in .html; never a path.' } }, ['html', 'filename']);
 export const attachmentToolNames = new Set(attachmentTools.map(tool => tool.function.name));
 

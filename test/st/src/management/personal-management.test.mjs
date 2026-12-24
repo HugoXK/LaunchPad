@@ -302,8 +302,11 @@ test('the management assistant works a side question in its own task with the us
   assert.equal(result.state,'completed');assert.match(result.conclusion,/可访问的项目有 \d+ 个/);
   assert.match(first.history.events.find(e=>e.type==='reply').data.text,/结论：可访问的项目有/);
   // Inside the own task: the same management tools, no own-task tools, a context of its own; on a harness the turn ends
-  // with finish (serviceHarnessTurn gives an own task no steering).
+  // with finish (serviceHarnessTurn gives an own task no steering). The own task's system never promises the artifact
+  // tool its list does not carry: the prompt and the tool list name the same abilities (#56).
   assert.deepEqual(ownBodies[0].tools.map(t=>t.function.name),['read_tool_result','management_query','management_command','project_tools_list','project_tools_publish','project_tools_rollback','start_repository','github_read','github_search','read_job_log','list_open_pull_requests','read_skill','github_write','submit_feedback','finish']);
+  assert.ok(ownBodies[0].messages[0].content.includes('create_html_artifact') === false);
+  assert.ok(ownBodies[0].tools.some(t=>t.function.name==='create_html_artifact') === false);
   assert.equal(JSON.parse(ownBodies[0].messages[1].content).instruction,'数一数我能访问几个项目');
   const row=copyGet(f.h.store, 'SELECT * FROM service_role_own_tasks');
   assert.equal(row.owner_kind,'management');assert.equal(row.owner_id,first.conversation);assert.equal(row.service_role_id,'management-assistant');
