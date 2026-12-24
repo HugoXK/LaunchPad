@@ -4,7 +4,7 @@ import { assertCurrent } from '../identity/authorization.js';
 import { fail, fields, HttpError, randomId, type Json } from '../core/security.js';
 import { ManagementService } from './service.js';
 import { ManagementAgent } from './agent.js';
-import { createResource, deleteResource, readResourceBytes } from './resources.js';
+import { createResource, deleteResource, readResourceBytes, resourceTranscript, transcribeResource } from './resources.js';
 import { retiredApi } from '../app/retired.js';
 import { readManagerPrompt } from '../dispatch/settings.js';
 import { managerView } from '../dispatch/api.js';
@@ -70,7 +70,7 @@ export class ManagementApi {
     return fail(404,'management_endpoint_not_found');
   }
   /**
-   * The console's image attachments (#56). Their routes carry the image itself (an upload) or answer with it, so
+   * The console's attachments (#56). Their routes carry the attachment itself (an upload) or answer with it, so
    * src/server.ts answers them before the generic JSON body read; the session, Origin and CSRF checks still decide who
    * may ask, and each one reads only what its own principal uploaded.
    */
@@ -85,6 +85,16 @@ export class ManagementApi {
   async removeResource(actor: ActorContext, id: string): Promise<void> {
     assertCurrent(actor);
     return deleteResource(this.service.store, actor.principal_id, id);
+  }
+  /** One owner-initiated attempt to transcribe one voice recording; the request carries the whole attempt (#56). */
+  async transcribeResource(actor: ActorContext, id: string): Promise<Json> {
+    assertCurrent(actor);
+    return transcribeResource(this.service.store, actor.principal_id, id);
+  }
+  /** A recording's transcript: its state, and its text when it is ready. */
+  async resourceTranscript(actor: ActorContext, id: string): Promise<Json> {
+    assertCurrent(actor);
+    return resourceTranscript(this.service.store, actor.principal_id, id);
   }
   async stream(actor:ActorContext,url:URL,res:ServerResponse):Promise<void>{
     const match=/^\/api\/management\/conversations\/([a-f0-9]+)\/events$/.exec(url.pathname);if(!match)fail(404,'not_found');

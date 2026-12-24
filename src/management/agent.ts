@@ -51,6 +51,7 @@ import { sameRepositoryName } from './repository-name.js';
 import { managementTurnStates, messageEvents, messagesChanged, setMessageState } from './repo.js';
 import { conversationDeleted, purgeConversationRows, settleConversationPurge, tombstoneConversation } from './purge.js';
 import { attachmentToolNames, attachmentTools, attachmentsOf, bindResources, hasBoundResources, ManagementAttachmentTurn, withAttachments } from './resources.js';
+import { speechTranscriptionService } from './transcription.js';
 import { oldRow, oldRows } from '../tasks/repo/shape.js';
 import type { Queryable } from '../db/database.js';
 import {
@@ -262,7 +263,9 @@ export class ManagementAgent {
       const scope=String(row.scope);
       if(!scopes.has(scope))scopes.set(scope,this.scoped(actor,scope));
       await scopes.get(scope);await this.sourceGuard?.(actor,String(row.id));conversations.push(row);}catch{}}
-    return {conversations};
+    // Whether the deployment runs a speech transcription service (#56): the console offers the button only when it
+    // does, and the flag says nothing else — the service's address and credentials stay on the server.
+    return {conversations,transcription_configured:speechTranscriptionService()!==null};
   }
   async history(actor:ActorContext,id:string,after=0):Promise<Json>{
     const {actor:scoped,row}=await this.conversation(actor,id);
@@ -279,7 +282,7 @@ export class ManagementAgent {
           WHERE m.conversation_id=${id} AND m.authorization_revision=${current} AND e.sequence>${after} ORDER BY e.sequence LIMIT 100`),
         conversation:await conversationView(sql,id,current),
         // What each message binds, from the same snapshot (#56).
-        attachments:await attachmentsOf(sql,messages.map(m=>String(m.id))),
+        attachments:await attachmentsOf(this.store,sql,messages.map(m=>String(m.id))),
       };
     },{isolation:'repeatable read',readOnly:true});
     return {conversation_id:id,scope:row.scope,conversation,title_pending:this.titling.get(id)===scoped.authorization_revision,
@@ -304,7 +307,7 @@ export class ManagementAgent {
         WHERE message_id=ANY(${messageIds}) ORDER BY sequence`):[];
       // The conversation's activity is read in the same snapshot as its messages, so the two agree.
       return {latest:Number(latestRow?.latest_sequence??0),rawMessages,rawEvents,conversation:await conversationView(sql,id,current),
-        attachments:await attachmentsOf(sql,messageIds)};
+        attachments:await attachmentsOf(this.store,sql,messageIds)};
     },{isolation:'repeatable read',readOnly:true});
     const {rawMessages,rawEvents,conversation}=page;
     const hasOlder=rawMessages.length>limit;
@@ -465,7 +468,7 @@ export class ManagementAgent {
       AND authorization_revision=${revision[0]!} AND id<>${message} ORDER BY seq DESC LIMIT 20`).reverse();
     const ids=previous.map(m=>String(m.id)),sources=[conversation,'console:conversation:'+conversation];
     // What this message and each earlier round bind, by id and display name: the model reads the bytes through the tool.
-    const attachments=await attachmentsOf(sql,[...ids,message]);
+    const attachments=await attachmentsOf(this.store,sql,[...ids,message]);
     // Each earlier round's progress messages and last reply, and the commands it started, in three reads.
     const events=ids.length?oldRows(await sql`SELECT DISTINCT ON (message_id,type,CASE WHEN type='message' THEN sequence END) message_id,type,data FROM management_events
       WHERE message_id=ANY(${ids}) AND type IN ('message','reply') ORDER BY message_id,type,CASE WHEN type='message' THEN sequence END,sequence DESC`):[];
@@ -520,7 +523,8 @@ export class ManagementAgent {
     validate(obj({source_message:{...str,maxLength:240},content:{...str,maxLength:16000,minLength:0},board_context:boardContextSchema,query:managementTools[0]!.function.parameters,command:managementTools[1]!.function.parameters,
       attachments:{type:'array',items:{type:'string',minLength:1,maxLength:120}}},['source_message']),input);
     if([input.content,input.query,input.command].filter(v=>v!==undefined).length!==1)fail(400,'one_management_input_required');
-    // A message carries words, a query or a command; only a message that binds console images may carry no words at all.
+    // A message carries words, a query or a command; only a message that binds console attachments may carry no words
+    // at all, and a voice-only one of those still needs a ready transcript (checked where the attachments are bound).
     if(input.content!==undefined&&!String(input.content).trim()&&!(Array.isArray(input.attachments)&&input.attachments.length))fail(400,'one_management_input_required');
     const {actor,row}=await this.conversation(base,conversationId);
     if(input.board_context!==undefined){
@@ -559,7 +563,10 @@ export class ManagementAgent {
         VALUES(${id},${conversationId},${String(input.source_message)},${JSON.stringify(input)},${deferred?'queued':'pending'},${actor.authorization_revision},${time},${time},${inputHash},${originKind})
         ON CONFLICT (conversation_id,source_message) DO NOTHING RETURNING id`;
       // What the message binds is bound in the message's own transaction: a refusal takes the message with it (#56).
-      if(rows.length)await bindResources(tx,actor.principal_id,conversationId,String(rows[0]!.id),Array.isArray(input.attachments)?input.attachments as string[]:[]);
+      // The words that carry the message are its own input — its text, or the query or command it was sent as: a
+      // message of an operation and a recording is a message even before the recording's transcript is ready.
+      if(rows.length)await bindResources(tx,actor.principal_id,conversationId,String(rows[0]!.id),Array.isArray(input.attachments)?input.attachments as string[]:[],
+        Boolean(String(input.content??'').trim())||input.query!==undefined||input.command!==undefined);
       return rows;
     });
     if(!inserted.length)return (await replay())!;

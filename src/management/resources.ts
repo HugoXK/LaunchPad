@@ -1,4 +1,4 @@
-// Web console image attachments of the management assistant (#56, sections 3.1 and 3.2).
+// Web console attachments of the management assistant (#56, sections 3.1 to 3.3): images and voice.
 //
 // An upload is accepted, checked and sealed before it is a row; sending a message binds the ids it names to that message
 // in the message's own transaction (src/management/agent.ts). The bytes live in sealed files under management-resources/
@@ -13,10 +13,12 @@ import type { Queryable } from '../db/database.js';
 import { fail, fields, HttpError, randomId, text, type Json } from '../core/security.js';
 import { imageRequestLimit } from '../agent/tool-context.js';
 import type { ToolImageBlock } from '../agent/runtime.js';
+import { audioDuration, audioDurationLimit, audioIsWhole, audioMimes, audioResourceBytes, detectedAudioMime, messageAudioLimit } from './audio.js';
+import { beginTranscription, endTranscription, speechTranscriptionService, transcribeAudio } from './transcription.js';
 
 /** One image, whatever the request says it is: 10 MiB of bytes. */
 export const resourceBytes = 10 * 1024 * 1024;
-/** One message: at most 8 images, 30 MiB in all. */
+/** One message: at most 8 attachments, 30 MiB in all, of which at most two may be voice. */
 export const messageImageLimit = 8;
 export const messageBytesLimit = 30 * 1024 * 1024;
 /** An upload that is never sent is swept after a day. */
@@ -181,10 +183,10 @@ export function imageDimensions(data: Buffer, mime: string): { width: number; he
 }
 
 /** The display name of an upload: NFC, no path or control characters, at most 120 code points. Never used for a path. */
-export function displayName(name: string): string {
+export function displayName(name: string, fallback = 'image'): string {
   const cleaned = String(name ?? '').normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}/\\]/gu, '_').replace(/^\.+/, '_').trim();
   const chars = Array.from(cleaned).slice(0, 120).join('').trim();
-  return chars || 'image';
+  return chars || fallback;
 }
 
 /**
@@ -219,29 +221,59 @@ function declaredMime(req: IncomingMessage): string {
 }
 
 /**
- * Accepts one image for a conversation: the body is read up to the cap, its type is decided by its bytes, and the sealed
- * file is written before the row is inserted in a transaction that checks the conversation is still the person's and live.
- * A refusal removes the file it wrote; nothing of the bytes or of the file name is logged.
+ * Accepts one attachment for a conversation: the body is read up to the cap, its kind and type are decided by its
+ * bytes, and the sealed file is written before the row is inserted in a transaction that checks the conversation is
+ * still the person's and live. A refusal removes the file it wrote; nothing of the bytes or of the file name is
+ * logged. An upload the request calls a picture is capped as one while it streams, so an oversized one is refused
+ * before its body ends; one that calls itself something else is read up to the voice cap and then judged — and
+ * refused — by what its bytes are.
  */
 export async function createResource(store: Store, principal: string, conversation: string,
   options: { req: IncomingMessage; filename: string }): Promise<Json> {
   const { req } = options;
+  const declared = declaredMime(req);
+  const cap = declared.startsWith('image/') ? resourceBytes : audioResourceBytes;
   const declaredLength = Number(req.headers['content-length']);
-  if (Number.isFinite(declaredLength) && declaredLength > resourceBytes) return fail(413, 'attachment_too_large');
-  const data = await readCapped(req, resourceBytes);
+  if (Number.isFinite(declaredLength) && declaredLength > cap) return fail(413, 'attachment_too_large');
+  const data = await readCapped(req, cap);
   if (!data) return fail(413, 'attachment_too_large');
   if (!data.length) return fail(400, 'attachment_invalid', undefined, { reason: 'empty' });
-  const mime = detectedImageMime(data);
+  const mime = detectedImageMime(data) ?? detectedAudioMime(data);
   if (!mime) return fail(415, 'attachment_unsupported_type');
-  if (!imageIsWhole(data, mime)) return fail(400, 'attachment_invalid', undefined, { reason: 'incomplete' });
-  const size = imageDimensions(data, mime);
-  if (!size || !size.width || !size.height) return fail(400, 'attachment_invalid', undefined, { reason: 'unreadable_dimensions' });
-  if (size.width > imageSideLimit || size.height > imageSideLimit || size.width * size.height > imagePixelLimit) {
-    return fail(413, 'attachment_too_large', undefined, { reason: 'dimensions', width: size.width, height: size.height });
+  const kind = imageMimes.has(mime) ? 'image' : 'audio';
+  let duration: number | null = null;
+  if (kind === 'image') {
+    if (!imageIsWhole(data, mime)) return fail(400, 'attachment_invalid', undefined, { reason: 'incomplete' });
+    const size = imageDimensions(data, mime);
+    if (!size || !size.width || !size.height) return fail(400, 'attachment_invalid', undefined, { reason: 'unreadable_dimensions' });
+    if (size.width > imageSideLimit || size.height > imageSideLimit || size.width * size.height > imagePixelLimit) {
+      return fail(413, 'attachment_too_large', undefined, { reason: 'dimensions', width: size.width, height: size.height });
+    }
+    if (data.length > resourceBytes) return fail(413, 'attachment_too_large');
+  } else {
+    if (!audioIsWhole(data, mime)) return fail(400, 'attachment_invalid', undefined, { reason: 'incomplete' });
+    duration = audioDuration(data, mime);
+    // A duration the container does not say is not a duration: the limit on how long a message may speak cannot be
+    // judged against a number nobody has, so an unsized recording is refused rather than kept.
+    if (duration === null || duration <= 0) return fail(400, 'attachment_invalid', undefined, { reason: 'unreadable_duration' });
+    if (duration > audioDurationLimit) return fail(400, 'attachment_invalid', undefined, { reason: 'duration', seconds: Math.round(duration) });
+    if (data.length > audioResourceBytes) return fail(413, 'attachment_too_large');
   }
-  const declared = declaredMime(req);
   if (declared && declared !== mime) return fail(400, 'attachment_invalid', undefined, { reason: 'declared_mismatch' });
-  const filename = displayName(options.filename), id = randomId();
+  return insertResource(store, principal, conversation, {
+    data, id: randomId(), kind, mime,
+    filename: displayName(options.filename, kind === 'audio' ? 'audio' : 'image'),
+    // One decimal place is as precise as a container's own times are; the model and the console read it as metadata.
+    metadata: kind === 'audio' ? JSON.stringify({ duration: Math.round(duration! * 10) / 10 }) : '{}',
+    ...(kind === 'audio' ? { duration: duration! } : {}),
+  });
+}
+
+/** Writes the sealed file and the row of an upload every check has accepted; a refusal after the write removes the
+ * file again, so nothing without a row is ever kept. */
+async function insertResource(store: Store, principal: string, conversation: string,
+  upload: { data: Buffer; id: string; kind: string; mime: string; filename: string; metadata: string; duration?: number }): Promise<Json> {
+  const { data, id, kind, mime, filename, metadata, duration } = upload;
   writeResource(store, id, data);
   try {
     await store.pg.transaction(async sql => {
@@ -260,13 +292,14 @@ export async function createResource(store: Store, principal: string, conversati
         : Number(stored?.total ?? 0) + data.length > storedLimit ? 'stored' : null;
       if (over) return fail(413, 'attachment_quota_exceeded', undefined, { reason: over });
       await sql`INSERT INTO management_resources(id,conversation_id,principal_id,tenant_id,origin,kind,filename,mime,bytes,sha256,state,metadata,expires_at)
-        VALUES(${id},${conversation},${principal},${String(conversationRow.tenant_id ?? '')},'user_upload','image',${filename},${mime},${data.length},${sha256(data)},'ready','{}'::jsonb,now()+make_interval(secs => ${unboundLifetimeMs / 1000}::double precision))`;
+        VALUES(${id},${conversation},${principal},${String(conversationRow.tenant_id ?? '')},'user_upload',${kind},${filename},${mime},${data.length},${sha256(data)},'ready',${metadata}::text::jsonb,now()+make_interval(secs => ${unboundLifetimeMs / 1000}::double precision))`;
     });
   } catch (error) {
     try { removeResourceFile(store, id); } catch { /* Best-effort cleanup of the file no row points at. */ }
     throw error;
   }
-  return { resource_id: id, kind: 'image', mime, filename, bytes: data.length, state: 'ready' };
+  return { resource_id: id, kind, mime, filename, bytes: data.length, state: 'ready', transcript_state: 'none',
+    ...(kind === 'audio' && duration !== undefined ? { duration: Math.round(duration * 10) / 10 } : {}) };
 }
 
 /** The resource row a person may read: theirs, in a conversation that is not deleted, and not an expired upload. */
@@ -278,14 +311,15 @@ async function ownedResource(sql: Queryable, principal: string, id: string, lock
   return row;
 }
 
-/** The bytes of a resource its owner may read, with the type its bytes carry. */
+/** The bytes of a resource its owner may read, with the type its bytes carry. A recording is served inline like a
+ * picture: the console's player plays it from the same endpoint, with the whole body and no ranges. */
 export async function readResourceBytes(store: Store, principal: string, id: string): Promise<{ data: Buffer; mime: string; name: string; inline: boolean }> {
   const row = await ownedResource(store.pg.sql, principal, id);
   if (!row) return fail(404, 'attachment_not_found');
   const data = readResource(store, id);
   if (!data || sha256(data) !== String(row.sha256)) return fail(409, 'attachment_integrity');
-  const mime = detectedImageMime(data) ?? String(row.mime);
-  return { data, mime, name: String(row.filename), inline: imageMimes.has(mime) };
+  const mime = detectedImageMime(data) ?? detectedAudioMime(data) ?? String(row.mime);
+  return { data, mime, name: String(row.filename), inline: imageMimes.has(mime) || audioMimes.has(mime) };
 }
 
 /** Removes an upload that was never sent; a bound resource goes with its message and its conversation. */
@@ -301,44 +335,87 @@ export async function deleteResource(store: Store, principal: string, id: string
 
 /**
  * Binds the resources a message names to that message, in the message's own transaction: only what the person uploaded
- * for this conversation, only what no message bound yet, and at most 8 images and 30 MiB in all. A refusal rolls the
- * message back with it.
+ * for this conversation, only what no message bound yet, and at most 8 attachments, 30 MiB and two voice recordings in
+ * all. A refusal rolls the message back with it.
  */
-export async function bindResources(sql: Queryable, principal: string, conversation: string, message: string, ids: readonly string[]): Promise<void> {
+export async function bindResources(sql: Queryable, principal: string, conversation: string, message: string,
+  ids: readonly string[], words: boolean): Promise<void> {
   const unique = [...new Set(ids)];
   if (!unique.length) return;
   if (unique.length > messageImageLimit) return fail(400, 'attachment_too_many');
   // Locked in id order, so two messages binding overlapping sets cannot deadlock.
-  const rows = await sql`SELECT id,principal_id,conversation_id,message_id,state,bytes,(message_id IS NULL AND expires_at<=now()) AS expired
+  const rows = await sql`SELECT id,principal_id,conversation_id,message_id,state,bytes,kind,transcript_state,(message_id IS NULL AND expires_at<=now()) AS expired
     FROM management_resources WHERE id=ANY(${unique}::text[]) ORDER BY id FOR UPDATE`;
   if (rows.length !== unique.length) return fail(404, 'attachment_not_found');
-  let bytes = 0;
+  let bytes = 0, recordings = 0;
   for (const row of rows) {
     // An upload the sweep has not reached yet but whose time is over is gone as far as a reader is concerned.
     if (String(row.principal_id) !== principal || String(row.conversation_id) !== conversation || row.state !== 'ready' || row.expired) return fail(404, 'attachment_not_found');
     if (row.message_id) return fail(409, 'attachment_already_bound');
     bytes += Number(row.bytes);
+    if (String(row.kind) === 'audio') recordings++;
   }
+  if (recordings > messageAudioLimit) return fail(400, 'attachment_too_many', undefined, { reason: 'recordings' });
   if (bytes > messageBytesLimit) return fail(400, 'attachment_too_many');
+  // A message of words, of pictures, or of both is a message. Voice is one only when its transcript is ready: audio
+  // itself is nothing the model can read, so a message of nothing but unsounded voice is not a message (#56).
+  if (!words && recordings === rows.length && !rows.every(row => String(row.transcript_state) === 'ready')) {
+    return fail(400, 'one_management_input_required', undefined, { reason: 'audio_without_transcript' });
+  }
   await sql`UPDATE management_resources SET message_id=${message},updated_at=now() WHERE id=ANY(${unique}::text[]) AND message_id IS NULL`;
 }
 
-/** Whether the conversation holds an image a turn may show its model. */
+/** Whether the conversation holds an attachment a turn may offer its model. */
 export async function hasBoundResources(sql: Queryable, conversation: string, principal: string): Promise<boolean> {
   return (await sql`SELECT 1 FROM management_resources WHERE conversation_id=${conversation} AND principal_id=${principal} AND message_id IS NOT NULL LIMIT 1`).length > 0;
 }
 
-/** What a message binds, for the console and for the model: the id, the display name, the type and the size. */
-export async function attachmentsOf(sql: Queryable, messageIds: readonly string[]): Promise<Map<string, Json[]>> {
+/** What a message binds, for the console and for the model: the id, the display name, the kind, the type and the
+ * size — and for a voice recording, how long it is, whether its transcript is ready, and the transcript itself when
+ * it is. The model reads that text and never the audio. */
+export async function attachmentsOf(store: Store, sql: Queryable, messageIds: readonly string[]): Promise<Map<string, Json[]>> {
   const result = new Map<string, Json[]>();
   if (!messageIds.length) return result;
-  const rows = await sql`SELECT id,message_id,filename,mime,bytes FROM management_resources WHERE message_id=ANY(${[...messageIds]}::text[]) ORDER BY created_at,id`;
+  const rows = await sql`SELECT id,message_id,filename,mime,bytes,kind,metadata,transcript_state,transcript_sealed
+    FROM management_resources WHERE message_id=ANY(${[...messageIds]}::text[]) ORDER BY created_at,id`;
   for (const row of rows) {
     const key = String(row.message_id), list = result.get(key) ?? [];
-    list.push({ resource_id: String(row.id), name: String(row.filename), mime: String(row.mime), bytes: Number(row.bytes) });
+    const entry: Record<string, unknown> = { resource_id: String(row.id), kind: String(row.kind), name: String(row.filename), mime: String(row.mime), bytes: Number(row.bytes) };
+    if (String(row.kind) === 'audio') {
+      const metadata = rowMetadata(row);
+      entry.duration = Number(metadata.duration ?? 0);
+      entry.transcript_state = String(row.transcript_state);
+      if (String(row.transcript_state) === 'ready') {
+        const transcript = openTranscript(store, String(row.id), row.transcript_sealed === null ? null : String(row.transcript_sealed));
+        // A transcript that cannot be opened is a state the row must not claim: the answer says failed, never a
+        // ready recording whose words were lost.
+        entry.transcript_state = transcript === null ? 'failed' : 'ready';
+        if (transcript !== null) entry.transcript = transcript;
+      }
+    }
+    list.push(entry as Json);
     result.set(key, list);
   }
   return result;
+}
+
+/** The metadata a row carries, whichever form the driver returned it in: a jsonb column may come back parsed. */
+function rowMetadata(row: Row): { duration?: unknown; transcription_error?: unknown } {
+  const value = row.metadata;
+  if (value === null || value === undefined || typeof value === 'string') {
+    try { return JSON.parse(String(value ?? '{}')) as { duration?: unknown; transcription_error?: unknown }; }
+    catch { return {}; }
+  }
+  return typeof value === 'object' ? value as { duration?: unknown; transcription_error?: unknown } : {};
+}
+
+/** The sealed transcript of a resource, or null when its text cannot be opened. */
+function openTranscript(store: Store, id: string, sealed: string | null): string | null {
+  if (!sealed) return null;
+  try {
+    const value = store.secrets.open(sealed, 'management-resource-transcript:' + id) as { text?: unknown };
+    return typeof value?.text === 'string' ? value.text : null;
+  } catch { return null; }
 }
 
 /** A message of a history read with its parsed input and, when it has any, the images it binds. */
@@ -402,6 +479,79 @@ export async function sweepExpiredManagementResources(store: Store): Promise<{ c
   return result;
 }
 
+/**
+ * Starts one transcription of one recording the owner asks for (#56). The request itself carries the whole attempt:
+ * the row is marked pending first, so a crash leaves a state the next attempt takes over instead of a transcript
+ * nobody asked for, and the answer carries the state the attempt ended in. The transcript is sealed under the
+ * resource's own id before the row says ready, and a conversation that went away while the service worked keeps no
+ * late result.
+ */
+export async function transcribeResource(store: Store, principal: string, id: string): Promise<Json> {
+  const service = speechTranscriptionService();
+  if (!service) return fail(409, 'transcription_unavailable');
+  // One transcription per person at a time: the guard is the process's own, and the row's pending state backs it up.
+  if (!beginTranscription(principal)) return fail(409, 'transcription_in_progress');
+  try {
+    const started = await store.pg.transaction(async sql => {
+      const current = await ownedResource(sql, principal, id, ' FOR UPDATE OF r');
+      if (!current) return fail(404, 'attachment_not_found');
+      if (String(current.kind) !== 'audio') return fail(400, 'transcription_not_audio');
+      // A transcript that is already there is not asked for again: the design never repeats a paid call.
+      if (String(current.transcript_state) === 'ready') return { state: 'ready' };
+      // A pending row younger than the service's own timeout plus a margin is a request still working; one older
+      // than that is a crash's leftover, and this attempt takes it over.
+      const [working] = await sql`SELECT 1 FROM management_resources WHERE id=${id} AND transcript_state='pending' AND updated_at>now()-make_interval(secs => 90::double precision)`;
+      if (working) return fail(409, 'transcription_in_progress');
+      await sql`UPDATE management_resources SET transcript_state='pending',updated_at=now() WHERE id=${id}`;
+      return { row: current };
+    });
+    if (!('row' in started)) return started;
+    const row = started.row!;
+    const data = readResource(store, id);
+    if (!data || sha256(data) !== String(row.sha256)) {
+      await settleTranscription(store, principal, id, { error: 'transcription_service_error', detail: 'The recording\'s sealed bytes could not be read.' });
+      return fail(409, 'attachment_integrity');
+    }
+    const answer = await transcribeAudio(service, { data, mime: String(row.mime), filename: String(row.filename) });
+    return await settleTranscription(store, principal, id, answer);
+  } finally { endTranscription(principal); }
+}
+
+/** Lands one attempt's answer on its row, behind the live-resource fence: a row that went away, or a recording whose
+ * conversation was deleted while the service worked, keeps no late result. */
+async function settleTranscription(store: Store, principal: string, id: string, answer: { text: string } | { error: string; detail: string }): Promise<Json> {
+  return await store.pg.transaction(async sql => {
+    const current = await ownedResource(sql, principal, id);
+    if (!current || String(current.kind) !== 'audio') return { state: 'failed' };
+    if ('text' in answer) {
+      await sql`UPDATE management_resources SET transcript_state='ready',
+        transcript_sealed=${store.secrets.seal({ text: answer.text }, 'management-resource-transcript:' + id)},
+        metadata=metadata-'transcription_error',updated_at=now() WHERE id=${id}`;
+      return { state: 'ready' };
+    }
+    await sql`UPDATE management_resources SET transcript_state='failed',
+      metadata=jsonb_set(metadata,'{transcription_error}',${JSON.stringify(answer.detail.slice(0, 200))}::text::jsonb),updated_at=now() WHERE id=${id}`;
+    return { state: 'failed', error: answer.error, detail: answer.detail.slice(0, 200) };
+  });
+}
+
+/** The transcript of a recording: its state, and its text when it is ready — with the reason the last attempt
+ * failed, so a refusal is something the person can read and retry, not a state they must guess about. */
+export async function resourceTranscript(store: Store, principal: string, id: string): Promise<Json> {
+  const row = await ownedResource(store.pg.sql, principal, id);
+  if (!row) return fail(404, 'attachment_not_found');
+  if (String(row.kind) !== 'audio') return fail(400, 'transcription_not_audio');
+  const state = String(row.transcript_state);
+  if (state === 'failed') {
+    const metadata = rowMetadata(row);
+    return { state, ...(typeof metadata.transcription_error === 'string' ? { error: metadata.transcription_error.slice(0, 200) } : {}) };
+  }
+  if (state !== 'ready') return { state };
+  const text = openTranscript(store, id, row.transcript_sealed === null ? null : String(row.transcript_sealed));
+  if (text === null) return { state: 'failed', error: 'The transcript could not be read.' };
+  return { state, text };
+}
+
 export const attachmentTools = [
   fn('view_management_image', 'Send an image the person attached to a message of this conversation to this turn\'s model. The request context\'s attachments list gives each image\'s resource_id and name; a history round\'s attachments list gives the ones of an earlier message. Requires a model that supports image input: never claim to have seen the image when the model does not support images or the request is rejected. Never invent a resource_id and never accept a path or a URL.',
     { resource_id: { type: 'string', description: 'Opaque resource_id from the request context\'s attachments; never a path, a URL or a host file.' } }, ['resource_id']),
@@ -429,6 +579,12 @@ export class ManagementAttachmentTurn {
     await this.guard();
     if (!row) return { error: 'attachment_not_found', resource_id: id };
     const facts = { resource_id: id, name: String(row.filename), mime: String(row.mime), size: Number(row.bytes) };
+    // Audio never reaches a model: what it can read of a recording is the transcript the attachments list carries
+    // (#56), so the tool says so instead of pretending an audio file is an image.
+    if (String(row.kind) === 'audio') {
+      return { ...facts, error: 'model_audio_input_unsupported',
+        detail: 'Audio is never sent to the model. The attachments list of the request context carries the recording\'s transcript when its transcript_state is ready; read it there. When the transcript is not ready, say so in plain Chinese instead of guessing what was said.' };
+    }
     if (!this.imageInput()) {
       return { ...facts, error: 'model_image_input_unsupported',
         detail: 'The configured model is marked as not supporting image input (image_input=false). Do not claim to have inspected this image. Tell the user that the current model cannot view images directly and that an administrator can switch to an image-capable model or update image_input in model capabilities.' };
