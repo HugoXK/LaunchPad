@@ -608,11 +608,15 @@ export function createControlPlane(options: Options, security: { trustedProxies?
       }, managementActor.principal_id, digest(sessionToken(req)));
       return;
     }
-    // Console image attachments (#56): an upload's body is the image itself and a read answers with the bytes, so both
+    // Console attachments (#56): an upload's body is the attachment itself and a read answers with the bytes, so both
     // are answered before the generic JSON body read; the session, Origin and CSRF checks above still decide who may ask.
     const resourceUpload = method === 'POST' ? /^\/api\/management\/conversations\/([a-f0-9]+)\/resources$/.exec(path) : null;
     const resourceRead = /^\/api\/management\/resources\/([a-zA-Z0-9_-]{2,120})$/.exec(path);
-    if (resourceUpload || resourceRead && (method === 'GET' || method === 'DELETE')) {
+    // A transcription carries no body and holds its service's own timeout, so it is answered here too, before the
+    // JSON body read and away from the request length limits a turn's answer is not subject to (#56).
+    const resourceTranscribe = method === 'POST' ? /^\/api\/management\/resources\/([a-zA-Z0-9_-]{2,120})\/transcribe$/.exec(path) : null;
+    const resourceTranscript = method === 'GET' ? /^\/api\/management\/resources\/([a-zA-Z0-9_-]{2,120})\/transcript$/.exec(path) : null;
+    if (resourceUpload || resourceRead && (method === 'GET' || method === 'DELETE') || resourceTranscribe || resourceTranscript) {
       if (!user) return fail(401, 'login_required');
       if (githubIdentity && await githubIdentity.renewIfLapsed(user.id)) user = actor(store, req);
       const managementActor = resolveActor(store, sessionToken(req), { channel: 'web' });
@@ -623,13 +627,23 @@ export function createControlPlane(options: Options, security: { trustedProxies?
           req.setTimeout(0); res.setTimeout(0);
           try { respond(res, 201, await managementApi.uploadResource(managementActor, resourceUpload[1]!, filename, req)); }
           catch (error) {
-            // The body passed the 10 MiB cap and was left unread: the answer goes out now and the rest is dropped. A
+            // The body passed the cap and was left unread: the answer goes out now and the rest is dropped. A
             // refusal that read the whole body (an image too large in pixels) carries its reason in `detail`, and
             // dropping is then a no-op.
             if (!(error instanceof HttpError && error.code === 'attachment_too_large')) throw error;
             respond(res, 413, { error: error.code, ...(error.detail ? { detail: error.detail } : {}) });
             dropRestOfBody(req, res);
           }
+          return;
+        }
+        if (resourceTranscribe) {
+          // The service's own contract allows a minute; the sockets wait for the attempt, not for a body.
+          req.setTimeout(0); res.setTimeout(0);
+          respond(res, 202, await managementApi.transcribeResource(managementActor, resourceTranscribe[1]!));
+          return;
+        }
+        if (resourceTranscript) {
+          respond(res, 200, await managementApi.resourceTranscript(managementActor, resourceTranscript[1]!));
           return;
         }
         if (method === 'GET') {

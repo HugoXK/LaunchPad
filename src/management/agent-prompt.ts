@@ -18,7 +18,8 @@ interface ManagementPromptContext {
   timer: boolean;
   eventSubscription?: boolean;
   media: boolean;
-  /** The conversation holds console image attachments (#56), so this turn may show one to its model. */
+  /** The conversation holds console attachments (#56): images a turn may show its model, and voice whose ready
+   * transcript the request context carries. */
   attachments: boolean;
   incoming: boolean;
   schedules: boolean;
@@ -105,7 +106,7 @@ export function managementSystemPrompt({
       : '')
     + (media ? '\nThis Feishu message may contain real attachments: call list_message_resources, then read_message_resource or view_message_image to inspect them. If an image is unsupported in format or rejected for size/resolution/context limits, use import_message_resource and your assistant computer (Python Pillow or ImageMagick) to resize, compress, crop or convert it, then call view_workspace_image to inspect the processed image. Other binary inputs also need import_message_resource and computer tools. Use attach_message_resource, attach_workspace_file or create_reply_file to send actual attachments with your final answer. Never invent paths or resource IDs or claim unsupported or omitted inputs were inspected; selecting an attachment is not delivery.' : '')
     // #56: console image attachments are named in the request context; the model reads the bytes through the tool.
-    + (attachments ? '\nA message of this conversation may carry images the person attached in the web console. The request context\'s attachments list gives each image of the current message by resource_id and name, and each history round\'s attachments list gives the ones of that earlier message. Call view_management_image with a resource_id to send that image to this turn\'s model before you describe, compare or judge it; an image you did not view is one you have not seen. Never invent a resource_id and never claim to have inspected an image the tool refused (for example because the configured model cannot take images): say so in plain Chinese instead.' : '')
+    + (attachments ? '\nA message of this conversation may carry images or voice the person attached in the web console. The request context\'s attachments list gives each attachment of the current message by resource_id, kind and name, and each history round\'s attachments list gives the ones of an earlier message. An image is only seen through view_management_image: call it with a resource_id before you describe, compare or judge one; an image you did not view is one you have not seen. A voice recording never reaches you as audio: when its transcript_state is ready, its transcript text sits next to it in the same list — read that, and never guess or summarize what a recording without a ready transcript says; say so in plain Chinese instead. Never invent a resource_id and never claim to have inspected an attachment the tool refused (for example because the configured model cannot take images): say so in plain Chinese instead.' : '')
     + (cardTurn ? '\n' + feishuCardPrompt(nativeServiceSkills, replyTarget, skills.some(s => s.slug === 'feishu-cards')) : '')
     + (replyTarget ? '\n' + replyTargetInstructions : '')
     + (feedbackEnabled ? '\n\n' + feedbackGuidance : '')
