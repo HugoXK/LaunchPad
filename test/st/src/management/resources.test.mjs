@@ -174,7 +174,7 @@ test('an uploaded image is sealed under its id, read back by its owner, and boun
   const [bound] = await rows(f, id);
   assert.equal(bound.message_id, sent.value.id);
   const history = (await admin(`/api/management/conversations/${id}/events`)).value.messages.find(message => message.id === sent.value.id);
-  assert.deepEqual(history.attachments, [{ resource_id: resource, name: '截图 01.png', mime: 'image/png', bytes: image.length }]);
+  assert.deepEqual(history.attachments, [{ resource_id: resource, kind: 'image', name: '截图 01.png', mime: 'image/png', bytes: image.length }]);
   assert.deepEqual(history.input, { source_message: 'with-image', content: '这张图里有什么？', attachments: [resource] });
   // The type is decided by the bytes: a PNG called a JPEG, with nothing declared, is a PNG.
   const disguised = await upload(f, admin, id, image, { filename: 'photo.jpg', type: 'application/octet-stream' });
@@ -591,7 +591,7 @@ test('a turn shows its model the picture a message was sent with, through the to
   // The first request tells the model what the message carries and offers the one tool that shows it.
   const context = JSON.parse(seen[0].messages[1].content);
   assert.equal(context.request, '这张图里有什么？');
-  assert.deepEqual(context.attachments, [{ resource_id: resource, name: 'diagram.png', mime: 'image/png', bytes: image.length }]);
+  assert.deepEqual(context.attachments, [{ resource_id: resource, kind: 'image', name: 'diagram.png', mime: 'image/png', bytes: image.length }]);
   assert.ok(seen[0].tools.some(tool => tool.function.name === 'view_management_image'));
   assert.match(seen[0].messages[0].content, /view_management_image/);
   assert.equal(JSON.stringify(seen[0]).includes(base64), false);
@@ -618,7 +618,7 @@ test('a turn shows its model the picture a message was sent with, through the to
   await settled(admin, id, later.value.id);
   const followUp = JSON.parse(seen.at(-1).messages[1].content);
   assert.equal(followUp.attachments, undefined);
-  assert.deepEqual(followUp.history.at(-1).attachments, [{ resource_id: resource, name: 'diagram.png', mime: 'image/png', bytes: image.length }]);
+  assert.deepEqual(followUp.history.at(-1).attachments, [{ resource_id: resource, kind: 'image', name: 'diagram.png', mime: 'image/png', bytes: image.length }]);
 
   // A model that cannot take images is told so instead of being shown one.
   const model = (await admin('/api/models/' + f.assistantModel.id)).value.model;

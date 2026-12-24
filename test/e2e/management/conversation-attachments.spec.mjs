@@ -1,4 +1,6 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, chromium } from '@playwright/test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { rmSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { managementFixture } from '../../fixtures/management-fixture.mjs';
@@ -42,7 +44,7 @@ test('a picture is attached, previewed, removed before sending, and shown with i
     await switchConsoleProject(page, '101');
     const feed = page.getByRole('log', { name: '管理会话记录' });
     const message = page.getByLabel('管理消息', { exact: true }), send = page.getByRole('button', { name: '发送', exact: true });
-    const attach = page.getByRole('button', { name: '添加图片', exact: true }), list = page.locator('.management-attachments');
+    const attach = page.getByRole('button', { name: '添加附件', exact: true }), list = page.locator('.management-attachments');
     const choose = async files => {
       const chooser = page.waitForEvent('filechooser');
       await attach.click();
@@ -54,7 +56,7 @@ test('a picture is attached, previewed, removed before sending, and shown with i
     // stand in the way of the message box.
     await choose([file('diagram.svg', 'image/svg+xml', svg)]);
     await expect(list.locator('.management-attachment')).toHaveAttribute('data-state', 'failed');
-    await expect(list.getByRole('alert')).toHaveText('只支持 PNG、JPEG、WebP 图片，未添加。');
+    await expect(list.getByRole('alert')).toHaveText('只支持 PNG、JPEG、WebP 图片或 WebM/Opus、Ogg/Opus、MP4/AAC、MP3、WAV 录音，未添加。');
     await expect(page.getByRole('button', { name: '重试上传 diagram.svg', exact: true })).toBeVisible();
     await expect(send).toBeEnabled();
     expect(await rows()).toBe(0);
@@ -116,4 +118,91 @@ test('a picture is attached, previewed, removed before sending, and shown with i
     expect(await rows()).toBe(1);
     expect(errors).toEqual([]);
   } finally { await f.close(); rmSync(f.h.directory, { recursive: true, force: true }); }
+});
+
+// #56: voice. A browser with a fake microphone records a real WebM/Opus file; what the server accepts, what a
+// transcription keeps and what the model receives are covered by test/st/src/management/resources-audio.test.mjs.
+// This spec covers the person's own journey: the recorder, the transcript button, the words it lands in, and a
+// voice-only message that goes through because its transcript is ready.
+test('a recording is transcribed into words, sent as the words it carries, and shown with its message after a reload', async () => {
+  test.setTimeout(120000);
+  // MediaRecorder needs a real audio device, so this test launches its own Chromium with the fake one.
+  const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
+  const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  // The deployment's transcription service, answered by a stub the control plane can call.
+  const service = createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ text: '这是这段录音转写出来的文字。' }));
+  });
+  service.listen(0, '127.0.0.1');
+  await once(service, 'listening');
+  process.env.BOT_SPEECH_TRANSCRIBE_URL = `http://127.0.0.1:${service.address().port}`;
+  const f = await managementFixture();
+  f.modelState.respond = (body, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '录音已收到，转写我读过了。' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+  };
+  try {
+    await page.goto(f.h.admin + '/#/management');
+    await page.getByLabel('用户名', { exact: true }).fill('administrator');
+    await page.getByLabel('密码', { exact: true }).fill(f.password);
+    await page.getByRole('button', { name: '登录', exact: true }).click();
+    await switchConsoleProject(page, '101');
+    const feed = page.getByRole('log', { name: '管理会话记录' });
+    const message = page.getByLabel('管理消息', { exact: true }), send = page.getByRole('button', { name: '发送', exact: true });
+    const list = page.locator('.management-attachments');
+
+    // One recording: the person starts it, sees it running, and stops it.
+    const record = page.getByRole('button', { name: '开始录音', exact: true });
+    await expect(record).toBeEnabled();
+    await record.click();
+    await expect(list.locator('.management-attachment[data-state=recording]')).toBeVisible();
+    await expect(list).toContainText('已录音 0 秒');
+    await page.waitForTimeout(1500);
+    await page.getByRole('button', { name: '停止录音', exact: true }).click();
+    // The stopped recording uploads as its own file and plays back from the person's own read of it.
+    await expect(list.locator('.management-attachment[data-state=ready]')).toHaveCount(1);
+    await expect(list.locator('audio.management-attachment-audio')).toBeVisible();
+    await expect(list.locator('.management-attachment-name')).toContainText('录音-');
+    await expect(list.locator('.management-attachment-name')).toContainText(/· \d+ 分 \d+ 秒/);
+
+    // A voice-only message without a ready transcript does not send: the composer says so before the round trip.
+    await expect(send).toBeDisabled();
+    await expect(send).toHaveAttribute('title', '仅含语音的消息需要先完成转写，或同时输入文字。');
+
+    // The transcript button lands the words next to the recording, and fills the composer with them.
+    await page.getByRole('button', { name: '转写录音并发送原文到语音转写服务', exact: true }).click();
+    await expect(list.locator('.management-attachment-transcript')).toHaveText('这是这段录音转写出来的文字。');
+    await page.getByRole('button', { name: '把转写文本填入输入框，发送前可修改', exact: true }).click();
+    await expect(message).toHaveValue('这是这段录音转写出来的文字。');
+
+    // The words are the person's to edit: emptying them leaves a voice-only message that now goes through.
+    await message.fill('');
+    await expect(send).toBeEnabled();
+    await send.click();
+    const sent = feed.locator('.management-turn-attachments');
+    await expect(sent.locator('.management-turn-attachment-audio audio')).toHaveCount(1);
+    await expect(sent.locator('.management-turn-attachment-audio .management-attachment-transcript')).toHaveText('这是这段录音转写出来的文字。');
+    await expect(sent.locator('.management-turn-attachment-duration')).toContainText(/分/);
+    await expect(feed.locator('.management-turn-state')).toHaveText('已完成');
+    await expect(feed).toContainText('录音已收到，转写我读过了。');
+    await expect(list).toBeHidden();
+
+    // After a reload the same message still shows its recording and the words it carried.
+    await page.reload();
+    await expect(page.locator('.management-scope-name')).toHaveAttribute('data-scope', 'project:101');
+    await switchConsoleProject(page, '101');
+    await expect(feed.locator('.management-turn-attachment-audio audio')).toHaveCount(1);
+    await expect(feed.locator('.management-turn-attachment-audio .management-attachment-transcript')).toHaveText('这是这段录音转写出来的文字。');
+    expect(errors).toEqual([]);
+  } finally {
+    delete process.env.BOT_SPEECH_TRANSCRIBE_URL;
+    await f.close(); rmSync(f.h.directory, { recursive: true, force: true });
+    await new Promise(resolve => { service.close(resolve); service.closeAllConnections(); });
+    await context.close(); await browser.close();
+  }
 });

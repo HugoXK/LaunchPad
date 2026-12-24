@@ -517,23 +517,23 @@ test('stopping paused and queued management turns updates turn state, advances a
 
   const initialBadges = JSON.parse(page.run(`JSON.stringify(panel.querySelectorAll('.management-turn-state').map(n => n.textContent))`));
   assert.deepEqual(initialBadges, ['系统更新中，更新后自动继续', '系统更新中，更新后自动继续']);
-  assert.equal(page.run(`panel.querySelectorAll('.management-input .actions button')[1].hidden`), false, 'stop button visible while paused/queued');
+  assert.equal(page.run(`Array.from(panel.querySelectorAll('.management-input .actions button')).find(b => b.textContent === '停止').hidden`), false, 'stop button visible while paused/queued');
 
   // First click stops the paused turn; active advances immediately to the queued turn while stream stays open.
-  page.run(`panel.querySelectorAll('.management-input .actions button')[1].click()`);
+  page.run(`Array.from(panel.querySelectorAll('.management-input .actions button')).find(b => b.textContent === '停止').click()`);
   await waitUntil(page, `panel.querySelectorAll('.management-turn-state')[0].textContent === '已停止'`, 'first paused turn stopped');
   assert.deepEqual(stoppedCalls, ['m-paused']);
   assert.equal(page.run(`panel.querySelectorAll('.management-turn-state')[0].dataset.state`), 'stopped');
   assert.equal(page.run(`panel.querySelectorAll('.management-turn-state')[1].textContent`), '系统更新中，更新后自动继续');
-  assert.equal(page.run(`panel.querySelectorAll('.management-input .actions button')[1].hidden`), false, 'stop button remains visible for queued turn');
+  assert.equal(page.run(`Array.from(panel.querySelectorAll('.management-input .actions button')).find(b => b.textContent === '停止').hidden`), false, 'stop button remains visible for queued turn');
 
   // Second click stops the remaining queued turn; once both stop, stream closes and UI returns to ready.
-  page.run(`panel.querySelectorAll('.management-input .actions button')[1].click()`);
+  page.run(`Array.from(panel.querySelectorAll('.management-input .actions button')).find(b => b.textContent === '停止').click()`);
   await waitUntil(page, `panel.querySelector('.management-status').textContent.startsWith('就绪')`, 'conversation ready after both stopped');
   assert.deepEqual(stoppedCalls, ['m-paused', 'm-queued']);
   const finalBadges = JSON.parse(page.run(`JSON.stringify(panel.querySelectorAll('.management-turn-state').map(n => [n.textContent, n.dataset.state]))`));
   assert.deepEqual(finalBadges, [['已停止', 'stopped'], ['已停止', 'stopped']]);
-  assert.equal(page.run(`panel.querySelectorAll('.management-input .actions button')[1].hidden`), true, 'stop button hides after all turns stop');
+  assert.equal(page.run(`Array.from(panel.querySelectorAll('.management-input .actions button')).find(b => b.textContent === '停止').hidden`), true, 'stop button hides after all turns stop');
   assert.equal(page.run(`panel.querySelector('.management-send').disabled`), false, 'send button re-enabled after stop');
   const notices = JSON.parse(page.run(`JSON.stringify(panel.querySelectorAll('.management-run-notice').map(n => n.textContent))`));
   assert.equal(notices.length, 2);
@@ -571,7 +571,7 @@ test('an orphan paused turn settled to interrupted via management_resume_unclaim
   assert.equal(page.run(`panel.querySelector('.management-turn-state').textContent`), '运行中断');
   assert.equal(page.run(`panel.querySelector('.management-turn-state').dataset.state`), 'interrupted');
   assert.match(page.run(`panel.querySelector('.management-run-notice').textContent`), /management_resume_unclaimed/);
-  assert.equal(page.run(`panel.querySelectorAll('.management-input .actions button')[1].hidden`), true);
+  assert.equal(page.run(`Array.from(panel.querySelectorAll('.management-input .actions button')).find(b => b.textContent === '停止').hidden`), true);
   assert.equal(page.run(`panel.querySelector('.management-send').disabled`), false);
   await (await page.run('view')).dispose();
 });
