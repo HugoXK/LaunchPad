@@ -213,7 +213,7 @@ test.describe('admin-area', () => {
       try {
         await member.setViewportSize({ width: 1440, height: 900 });
         await login(member, h, 'admin-area-member', memberPassword);
-        await expect(member.locator('.console-settings-nav a')).toHaveText(['Agent API 与 Skill', '个人设置', '系统设置']);
+        await expect(member.locator('.console-settings-nav a')).toHaveText(['Agent API 与 Skill', '个人本机执行器', '个人设置', '系统设置']);
         await expect(member.locator('#console-sidebar').getByRole('button', { name: '仓库事件', exact: true })).toHaveCount(0);
         await member.locator('.console-settings-nav').getByRole('link', { name: '系统设置', exact: true }).click();
         await expect(member).toHaveURL(/#\/settings\/access$/);
@@ -278,7 +278,7 @@ test.describe('primary-nav', () => {
 
       await page.setViewportSize({ width: 1440, height: 900 });
       await login(page, h, 'nav-member', password);
-      expect(await visiblePrimaryCaptions(page)).toEqual(['工作台', '项目', '助手', '效率', '飞书会话', 'Agent API 与 Skill', '个人设置', '系统设置']);
+      expect(await visiblePrimaryCaptions(page)).toEqual(['工作台', '项目', '助手', '效率', '飞书会话', 'Agent API 与 Skill', '个人本机执行器', '个人设置', '系统设置']);
       for (const name of ['更多功能', '存储', '全局设置']) await expect(page.locator('#console-sidebar').getByRole('link', { name, exact: true })).toHaveCount(0);
       await expect(page.locator('#console-sidebar').getByRole('button', { name: '仓库事件', exact: true })).toHaveCount(0);
       await expect(page.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(1440);
@@ -311,7 +311,7 @@ test.describe('primary-nav', () => {
       await switchConsoleProject(page, '');
       await page.setViewportSize({ width: 768, height: 900 });
       await expect(page.locator('#console-sidebar')).toBeVisible();
-      expect(await visiblePrimaryCaptions(page)).toEqual(['工作台', '项目', '助手', '效率', '飞书会话', 'Agent API 与 Skill', '个人设置', '系统设置']);
+      expect(await visiblePrimaryCaptions(page)).toEqual(['工作台', '项目', '助手', '效率', '飞书会话', 'Agent API 与 Skill', '个人本机执行器', '个人设置', '系统设置']);
       await expect(page.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(768);
 
       await page.setViewportSize({ width: 390, height: 844 });
