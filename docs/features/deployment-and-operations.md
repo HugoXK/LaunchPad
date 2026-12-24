@@ -168,7 +168,7 @@ BOT_BUILD_CONTEXT=. docker compose --project-directory . -f docker/compose.yaml 
 
 管理控制台的语音消息（见 [管理助手与飞书渠道](assistants-and-channels.md)）由一个部署级可选服务转写成文字；模型永远收不到音频字节，只读转写文本。这个服务不在 Compose 里自带——部署管理员自己选择并部署（本地 Whisper 兼容服务、局域网自建或第三方均可），再把地址配给控制面：
 
-- **启用**：`.env` 写 `BOT_SPEECH_TRANSCRIBE_URL=https://…`（或 `docker compose up -d` 重新拉起）；需要鉴权时另配 `BOT_SPEECH_TRANSCRIBE_TOKEN_FILE` 指向令牌文件。留空或不配置即关闭：控制台录音旁会说明「该部署未配置语音转写」，语音只能与文字一起发送。
+- **启用**：`.env` 写 `BOT_SPEECH_TRANSCRIBE_URL=https://…`（标准 Compose 会把这两个变量透传给 `bot`），然后 `docker compose up -d` 重新拉起；需要鉴权时另配 `BOT_SPEECH_TRANSCRIBE_TOKEN_FILE` 指向令牌文件——令牌文件不由标准 Compose 生成或挂载，需用部署覆盖文件把宿主机上的只读文件挂进 `bot` 容器（如 `docker-compose.override.yaml` 里给 `bot` 增加 `- ./stt-token:/run/keys/stt-token:ro` 并设 `BOT_SPEECH_TRANSCRIBE_TOKEN_FILE=/run/keys/stt-token`）。留空或不配置即关闭：控制台录音旁会说明「该部署未配置语音转写」，语音只能与文字一起发送。
 - **HTTP 契约**：控制面收到属主的转写请求后，把录音的原始字节以 `multipart/form-data`（字段名 `file`，带文件名与 MIME）`POST` 到该地址，超时 60 秒；成功应答 `200` 且 JSON 形如 `{"text": "…"}`（截断在 32 KiB）。非 2xx、坏 JSON 或超时都记为一次失败，属主可在界面上重试。
 - **数据边界**：转写期间，录音字节会发给这个服务；转写文本回来后以密文存在控制面数据库，随录音一起被读取权限与删除策略约束。选第三方服务前先确认其数据处理条款。语音转写只由本人逐条主动发起，控制面同一时刻每人至多一条在途。
 - **网络位置**：服务地址只要是控制面容器可达即可（Compose 网络内、宿主机或公网）；不需要开放入站端口给其他组件。

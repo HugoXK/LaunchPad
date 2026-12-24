@@ -220,6 +220,18 @@ function declaredMime(req: IncomingMessage): string {
   return raw === 'application/octet-stream' ? '' : raw;
 }
 
+/** What a browser or an operating system names a file of the type its bytes have already decided it is: the
+ * container's own aliases. The bytes stay the judge of what a recording is; a declared type is refused only when it
+ * is neither the detected type nor one of its known aliases — a `.webm` a browser calls `video/webm` is the same
+ * WebM/Opus a recorder writes, not a lie about the bytes. */
+const declaredMimeAliases: Readonly<Record<string, ReadonlySet<string>>> = {
+  'audio/webm': new Set(['video/webm']),
+  'audio/ogg': new Set(['audio/opus', 'application/ogg']),
+  'audio/mp4': new Set(['audio/m4a', 'audio/x-m4a', 'audio/aac']),
+  'audio/mpeg': new Set(['audio/mp3']),
+  'audio/wav': new Set(['audio/x-wav', 'audio/wave', 'audio/vnd.wave']),
+};
+
 /**
  * Accepts one attachment for a conversation: the body is read up to the cap, its kind and type are decided by its
  * bytes, and the sealed file is written before the row is inserted in a transaction that checks the conversation is
@@ -259,7 +271,9 @@ export async function createResource(store: Store, principal: string, conversati
     if (duration > audioDurationLimit) return fail(400, 'attachment_invalid', undefined, { reason: 'duration', seconds: Math.round(duration) });
     if (data.length > audioResourceBytes) return fail(413, 'attachment_too_large');
   }
-  if (declared && declared !== mime) return fail(400, 'attachment_invalid', undefined, { reason: 'declared_mismatch' });
+  if (declared && declared !== mime && !declaredMimeAliases[mime]?.has(declared)) {
+    return fail(400, 'attachment_invalid', undefined, { reason: 'declared_mismatch' });
+  }
   return insertResource(store, principal, conversation, {
     data, id: randomId(), kind, mime,
     filename: displayName(options.filename, kind === 'audio' ? 'audio' : 'image'),

@@ -162,7 +162,8 @@ test('a recording is transcribed into words, sent as the words it carries, and s
     await record.click();
     await expect(list.locator('.management-attachment[data-state=recording]')).toBeVisible();
     await expect(list).toContainText('已录音 0 秒');
-    await page.waitForTimeout(1500);
+    // The recorder's own clock says when it has a second of sound: that is the state the stop needs, not a guess.
+    await expect(list).toContainText('已录音 1 秒');
     await page.getByRole('button', { name: '停止录音', exact: true }).click();
     // The stopped recording uploads as its own file and plays back from the person's own read of it.
     await expect(list.locator('.management-attachment[data-state=ready]')).toHaveCount(1);

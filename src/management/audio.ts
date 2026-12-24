@@ -17,11 +17,15 @@ const oggSignature = Buffer.from('OggS', 'latin1');
 const clusterId = Buffer.from([0x1f, 0x43, 0xb6, 0x75]);
 const timecodeId = Buffer.from([0xe7]);
 const simpleBlockId = Buffer.from([0xa3]);
+const docTypeId = Buffer.from([0x42, 0x82]);
+const trackEntryId = Buffer.from([0xae]);
+const trackTypeId = Buffer.from([0x83]);
+const codecIdId = Buffer.from([0x86]);
 const segmentId = Buffer.from([0x18, 0x53, 0x80, 0x67]);
 const infoId = Buffer.from([0x15, 0x49, 0xa9, 0x66]);
+const tracksId = Buffer.from([0x16, 0x54, 0xae, 0x6b]);
 const timestampScaleId = Buffer.from([0x2a, 0xd7, 0xb1]);
 const durationId = Buffer.from([0x44, 0x89]);
-const aOpus = Buffer.from('A_OPUS', 'latin1');
 const opusHead = Buffer.from('OpusHead', 'latin1');
 
 /** The length of an EBML variable-length integer: where its first one-bit sits, so `1xxxxxxx` is one byte and
@@ -60,10 +64,7 @@ function readElement(data: Buffer, offset: number): { id: Buffer; payload: numbe
  */
 export function detectedAudioMime(data: Buffer): string | null {
   if (data.length < 16) return null;
-  if (data.subarray(0, 4).equals(ebmlSignature)) {
-    // WebM with an Opus track: the codec is named in the track entry, which every recorder writes near the start.
-    return data.subarray(0, Math.min(data.length, 64 * 1024)).includes(aOpus) ? 'audio/webm' : null;
-  }
+  if (data.subarray(0, 4).equals(ebmlSignature)) return webmIsOpusAudio(data) ? 'audio/webm' : null;
   if (data.subarray(0, 4).equals(oggSignature)) {
     return data.subarray(0, Math.min(data.length, 64 * 1024)).includes(opusHead) ? 'audio/ogg' : null;
   }
@@ -79,6 +80,60 @@ function mp4IsAudio(data: Buffer): boolean {
   if (brand === 'M4A ' || brand === 'M4B ') return true;
   if (!['isom', 'iso2', 'mp41', 'mp42', 'dash'].includes(brand)) return false;
   return data.includes(Buffer.from('soun', 'latin1')) && !data.includes(Buffer.from('vide', 'latin1'));
+}
+
+/** Whether a WebM's own header and its own tracks say it is a recording: the DocType must name `webm` — a Matroska
+ * of the same shape is a different container this slice did not choose — and every track entry must be a sound
+ * track, one of them Opus. A picture track is a refusal whatever else the container carries, and its blocks never
+ * reach the duration, which counts the blocks of a container this call has already called all sound. */
+function webmIsOpusAudio(data: Buffer): boolean {
+  const header = readElement(data, 0);
+  if (!header || header.size === null) return false;
+  let docType = '';
+  const headerEnd = Math.min(data.length, header.payload + header.size);
+  for (let offset = header.payload; offset < headerEnd;) {
+    const element = readElement(data, offset);
+    if (!element || element.size === null || element.payload + element.size > headerEnd) return false;
+    if (element.id.equals(docTypeId)) docType = data.subarray(element.payload, element.payload + element.size).toString('latin1');
+    offset = element.payload + element.size;
+  }
+  if (docType !== 'webm') return false;
+  const segment = readElement(data, header.payload + header.size);
+  if (!segment || !segment.id.equals(segmentId)) return false;
+  const end = segment.size === null ? data.length : Math.min(data.length, segment.payload + segment.size);
+  let audio = false;
+  for (let offset = segment.payload; offset < end;) {
+    const element = readElement(data, offset);
+    if (!element || element.size === null) return false;
+    if (element.id.equals(tracksId)) {
+      // The tracks come before any sound; the first Tracks element is the muxer's own statement of them.
+      const tracksEnd = Math.min(end, element.payload + element.size);
+      for (let inner = element.payload; inner < tracksEnd;) {
+        const entry = readElement(data, inner);
+        if (!entry || entry.size === null) return false;
+        if (entry.id.equals(trackEntryId)) {
+          const entryEnd = Math.min(tracksEnd, entry.payload + entry.size);
+          let type: number | null = null, codec = '';
+          for (let field = entry.payload; field < entryEnd;) {
+            const item = readElement(data, field);
+            if (!item || item.size === null) return false;
+            if (item.id.equals(trackTypeId)) type = readUintBE(data, item.payload, item.size);
+            else if (item.id.equals(codecIdId)) codec = data.subarray(item.payload, item.payload + item.size).toString('latin1');
+            field = item.payload + item.size;
+          }
+          // Track type 1 is a picture and 2 is sound: a track entry that is not a sound track, or that does not say
+          // which it is, is a container this slice does not accept as a recording.
+          if (type !== 2) return false;
+          if (codec === 'A_OPUS') audio = true;
+        }
+        inner = entry.payload + entry.size;
+      }
+      return audio;
+    }
+    if (element.id.equals(clusterId)) return false; // sound without a track to belong to is not a recording
+    offset = element.payload + element.size;
+  }
+  return false;
 }
 
 /** Where an MP3's first frame starts: behind the tag a file may open with, or -1 when there is no frame sync. */
