@@ -13,8 +13,12 @@ export const htmlResourceBytes = 5 * 1024 * 1024;
 /** What the assistant may write as one artifact. Bounded by the model response limit, because the document travels
  * as a single tool-call argument inside a response the gateway caps — but not equal to it: the argument is a JSON
  * string (escaping expands it) wrapped in the tool-call envelope, so a document exactly at the response limit would
- * break the stream before the tool ever ran. The headroom covers the envelope for any payload under the cap (#56). */
+ * break the stream before the tool ever ran. This raw-byte cap advertises one number; the binding check is the
+ * serialized-argument check in `createHtmlArtifact`, which also refuses documents whose escaping would push the
+ * argument past the response limit (#56). */
 export const htmlArtifactBytes = modelResponseLimit - 64 * 1024;
+/** Framing around the JSON-escaped argument — the tool-call envelope and response framing — the cap keeps free. */
+export const htmlArtifactEnvelopeBytes = 4 * 1024;
 /** One message: at most two HTML documents, within the eight attachments and 30 MiB a message may carry. */
 export const messageHtmlLimit = 2;
 /** What the model may read of a document's original text in one call: one page, sixteen kilobytes. */

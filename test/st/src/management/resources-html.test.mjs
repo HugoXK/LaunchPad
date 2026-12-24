@@ -276,6 +276,14 @@ test('the model may read only a document this conversation bound, and an artifac
     error => error.code === 'attachment_too_large');
   assert.ok(htmlArtifactBytes < modelResponseLimit);
   assert.ok(htmlArtifactBytes + 2048 < modelResponseLimit);
+  // Escaping is the other half of the promise: raw bytes under the cap can still serialize past the response limit
+  // (a newline doubles, a control character becomes \uXXXX), and such a document is refused at the tool boundary —
+  // where the answer can say why — instead of breaking the stream after the model wrote the whole page.
+  const escapeHeavy = '\n'.repeat(htmlArtifactBytes - 64 * 1024);
+  assert.ok(Buffer.byteLength(escapeHeavy) < htmlArtifactBytes);
+  await assert.rejects(
+    createHtmlArtifact(h.store, 'principal', 'conversation', 'message', { html: escapeHeavy, filename: 'newlines.html' }),
+    error => error.code === 'attachment_too_large');
 });
 
 test('an assistant artifact is born bound to its turn, sealed like an upload, and swept with its conversation', async t => {

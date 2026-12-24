@@ -14,7 +14,8 @@ import { fail, fields, HttpError, randomId, text, type Json } from '../core/secu
 import { imageRequestLimit } from '../agent/tool-context.js';
 import type { ToolImageBlock } from '../agent/runtime.js';
 import { audioDuration, audioDurationLimit, audioIsWhole, audioMimes, audioResourceBytes, detectedAudioMime, messageAudioLimit } from './audio.js';
-import { decodeHtmlSource, htmlArtifactBytes, htmlResourceBytes, htmlReadLimit, messageHtmlLimit, sanitizeManagementHtml } from './html.js';
+import { modelResponseLimit } from '../agent/model-stream.js';
+import { decodeHtmlSource, htmlArtifactBytes, htmlArtifactEnvelopeBytes, htmlResourceBytes, htmlReadLimit, messageHtmlLimit, sanitizeManagementHtml } from './html.js';
 import { beginTranscription, endTranscription, speechTranscriptionService, transcribeAudio } from './transcription.js';
 
 /** One image, whatever the request says it is: 10 MiB of bytes. */
@@ -487,6 +488,12 @@ export async function createHtmlArtifact(store: Store, principal: string, conver
   // An artifact travels as one model response's tool argument, so its own cap is the model response limit, not a
   // person's upload cap: a promise the gateway cannot keep would fail late as model_response_too_large (#56).
   if (data.length > htmlArtifactBytes) return fail(413, 'attachment_too_large', undefined, { reason: 'artifact' });
+  // The raw cap alone cannot promise the response fits: the argument is the JSON-escaped string inside the tool-call
+  // envelope, and escaping grows the text — a newline doubles, a control character becomes \uXXXX, a non-BMP
+  // character becomes a surrogate pair. Refuse at the tool boundary, where the answer can say why, instead of
+  // breaking the stream after the model wrote the whole document (#56).
+  const serializedBytes = Buffer.byteLength(JSON.stringify(String(options.html)), 'utf8');
+  if (serializedBytes + htmlArtifactEnvelopeBytes > modelResponseLimit) return fail(413, 'attachment_too_large', undefined, { reason: 'artifact' });
   const source = decodeHtmlSource(data);
   if (source === null) return fail(400, 'attachment_invalid', undefined, { reason: 'not_utf8' });
   return insertResource(store, principal, conversation, {
@@ -657,7 +664,7 @@ export const attachmentTools = [
       offset: { type: 'integer', description: 'Where the page to read starts, in characters: 0 for the first page, the next_offset the last page returned.' } }, ['resource_id']),
 ];
 export const attachmentArtifactTool = fn('create_html_artifact', 'Save an HTML document as this conversation\'s own artifact, shown to the person with your answer and downloadable as a file. The document must be complete and self-contained HTML: structure, tables, headings and text, with only the inline styles the preview keeps. A preview never runs scripts, loads outside content, or follows links: do not include script, iframe, form, external src or href, or CSS that fetches. The document is bound to this turn\'s message, lives with its conversation and is shown to the person only.',
-  { html: { type: 'string', description: 'The complete HTML document to save, as UTF-8 text, at most 1984 KiB (the model response limit minus wrapper headroom).' },
+  { html: { type: 'string', description: 'The complete HTML document to save, as UTF-8 text, at most 1.9 MiB: it travels as one argument inside a single model response, so text that needs heavy JSON escaping must be smaller.' },
     filename: { type: 'string', description: 'A short display name for the document, ending in .html; never a path.' } }, ['html', 'filename']);
 export const attachmentToolNames = new Set(attachmentTools.map(tool => tool.function.name));
 
