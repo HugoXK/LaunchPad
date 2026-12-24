@@ -35,6 +35,14 @@ class FakeElement {
     }
   }
   replaceChildren(...nodes) { for (const child of [...this.children]) child.remove(); this.append(...nodes); }
+  // The DOM's own insert: the node moves to just before the reference child, or to the end when there is none.
+  insertBefore(node, reference) {
+    if (node === reference) return node;
+    node.remove(); node.parentElement = this;
+    const at = reference ? this.children.indexOf(reference) : -1;
+    if (at < 0) this.children.push(node); else this.children.splice(at, 0, node);
+    return node;
+  }
   createTHead() { const head = new this.constructor('thead'); this.prepend(head); return head; }
   add(option) { this.append(option); }
   prepend(...nodes) { const previous=[...this.children]; this.replaceChildren(...nodes, ...previous); }

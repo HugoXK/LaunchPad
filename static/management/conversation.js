@@ -679,7 +679,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
       state: record?.state ?? 'pending', stage: '正在连接助手', startedAt: record?.created_at ?? new Date().toISOString(), finishedAt: record?.updated_at, notice: null,
       // #56: the user message node, rebuilt when a late-arriving attachment (an assistant artifact) joins the record.
       user: null, attachmentCount: 0, refreshUser: null };
-    if (request) { item.append(renderUserMessage(record, value)); }
+    if (request) { item.insertBefore(renderUserMessage(record, value), item.firstChild); }
     if (value.user) value.refreshUser = () => {
       const current = value.user;
       if (!current?.isConnected) return;

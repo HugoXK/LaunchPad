@@ -1,7 +1,10 @@
 import { stop } from './common.js';
 
 export const modelIdleMs = 90000;
-const responseLimit = 2 * 1024 * 1024;
+/** What one model response may carry, streamed or whole: every promise a tool makes about its own argument size is
+ * bounded by this, because the argument travels inside a response (#56). */
+export const modelResponseLimit = 2 * 1024 * 1024;
+const responseLimit = modelResponseLimit;
 
 /** What one streamed chunk added: text, reasoning, or part of a tool call. */
 export interface ModelDelta { content?: string; reasoning?: string; tool?: { index: number; name: string; arguments: string } }

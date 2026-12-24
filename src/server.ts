@@ -702,6 +702,9 @@ export function createControlPlane(options: Options, security: { trustedProxies?
           res.writeHead(200, {
             'Content-Type': mime, 'Content-Length': data.length,
             'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${fallback}"; filename*=UTF-8''${encoded}`,
+            // A resource served to a browser is inert whatever it is: the sandbox CSP holds even when the
+            // disposition is ignored (#56 F12). The preview route carries its own, tighter policy.
+            'Content-Security-Policy': "sandbox; default-src 'none'",
             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin',
           });

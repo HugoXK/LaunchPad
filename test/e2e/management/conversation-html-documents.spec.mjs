@@ -57,6 +57,14 @@ test('a document is attached, previewed in a sandbox, and shown with its message
     await expect(turnFrame.getByRole('heading', { name: '交付周报' })).toBeVisible();
     await expect(feed).toContainText('文档读过了：语音已完成。');
     await expect(list).toBeHidden();
+    // The turn reads the person's message first and the assistant's answer after it: the article's own child order
+    // is the order a person reads them in, whichever order the code rebuilt them.
+    const turn = feed.locator('.management-turn').last();
+    await expect(turn.locator('.management-user')).toBeVisible();
+    expect(await turn.evaluate(article => {
+      const user = article.querySelector('.management-user'), assistant = article.querySelector('.management-assistant');
+      return !!(user && assistant && user.compareDocumentPosition(assistant) & Node.DOCUMENT_POSITION_FOLLOWING);
+    })).toBe(true);
 
     // After a reload the same message still shows its document, and its script is still only text.
     await page.reload();
