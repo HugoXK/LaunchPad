@@ -861,10 +861,11 @@ export class ManagementAgent {
     // Console image attachments (#56): a turn may show its model what the person bound to a message of this conversation.
     const attachmentTurn=new ManagementAttachmentTurn(this.store,conversation,actor.principal_id,()=>{assertCurrent(actor);conversationNow();},()=>modelImageInput);
     const attachmentsOffered=await hasBoundResources(this.store.pg.sql,conversation,actor.principal_id);
-    // A document of its own answer (#56): a turn that may answer may answer with a page, bound to the message it
-    // answers. What the assistant wrote is previewed through the same sanitizer as a person's upload — never trusted
-    // because the assistant wrote it.
-    const artifactOffered=!readOnly&&!backgroundTurn;
+    // A document of its own answer (#56): an interactive web console turn may answer with a page, bound to the
+    // message it answers. What the assistant wrote is previewed through the same sanitizer as a person's upload —
+    // never trusted because the assistant wrote it. A Feishu turn, a timer or an own task never shows the person the
+    // document, so the tool is not offered there: no channel that cannot deliver the page may promise it.
+    const artifactOffered=!readOnly&&!backgroundTurn&&(originKind==='web_private'||originKind==='project_private');
     // The harness takes the images a tool queued for the next model request: a Feishu turn's and a console message's alike.
     const toolImages=(media||attachmentsOffered)?{takeToolImages:(name:string,observation:unknown)=>[...(media?.takeToolImages(name,observation)??[]),...(attachmentsOffered?attachmentTurn.takeToolImages(name,observation):[])]}:undefined;
     const schedules=readOnly?undefined:await this.conversationSchedules?.(actor,conversation);
@@ -1162,7 +1163,7 @@ export class ManagementAgent {
             // inherits private profile context, but keeps the fixed default presentation policy (zh-CN, standard).
             const defaultOwnPresentation = defaultPresentationInstruction();
             ownHost={owner:{service_role_id:managementAssistant,kind:'management',owner_id:conversation,principal_id:actor.principal_id,fence:String(actor.authorization_revision)},
-              system:baseSystem+'\n\n'+defaultOwnPresentation,tools:()=>tools.filter(t=>t.function.name!==feishuCardToolName&&t.function.name!==replyTargetToolName&&t.function.name!==PREPARE_PERSONAL_PR_MERGE_TOOL_NAME&&t.function.name!==eventFilterScriptAssistName),execute,check:guard,redact:value=>redactor.text(value),
+              system:baseSystem+'\n\n'+defaultOwnPresentation,tools:()=>tools.filter(t=>t.function.name!==feishuCardToolName&&t.function.name!==replyTargetToolName&&t.function.name!==PREPARE_PERSONAL_PR_MERGE_TOOL_NAME&&t.function.name!==eventFilterScriptAssistName&&t.function.name!==attachmentArtifactTool.function.name),execute,check:guard,redact:value=>redactor.text(value),
               run:async input=>serviceHarnessTurn({...turnSpec,system:input.system,prompt:input.prompt,tools:input.tools,guard:input.check,
                 ...(!readOnly&&computerOffered?{
                   assistantSsh:{...managementSshProvider,subject:managementSshProvider.subject+':own:'+input.scope,verify:input.check,live:()=>managementSshProvider.live()&&!ownTaskStopped(this.store,input.scope)},

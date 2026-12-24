@@ -9,6 +9,9 @@ import { detectedImageMime, imageDimensions, imagePixelLimit, imageSideLimit } f
 
 /** One HTML document, whatever the request says it is: 5 MiB of bytes. */
 export const htmlResourceBytes = 5 * 1024 * 1024;
+/** What the assistant may write as one artifact: the model response limit, because the document travels as a single
+ * tool-call argument and a response the gateway caps at 2 MiB cannot honestly promise more (#56). */
+export const htmlArtifactBytes = 2 * 1024 * 1024;
 /** One message: at most two HTML documents, within the eight attachments and 30 MiB a message may carry. */
 export const messageHtmlLimit = 2;
 /** What the model may read of a document's original text in one call: one page, sixteen kilobytes. */
@@ -113,9 +116,33 @@ function sanitizeStyleAttribute(value: string): string | null {
 function escapeText(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+/** What a text node costs the output once escaped: `&`, `<` and `>` each print as five or four characters. The
+ * output limit counts what the preview really serves, not the raw text behind it. */
+function escapedLength(text: string): number {
+  let total = 0;
+  for (const character of text) total += character === '&' || character === '<' ? 5 : character === '>' ? 4 : 1;
+  return total;
+}
 /** An attribute's value as the preview writes it: text's three, plus the one that would close the quotes. */
 function escapeAttribute(value: string): string {
   return escapeText(value).replace(/"/g, '&quot;');
+}
+
+/** The named references a document may write for a single character; anything else names nothing and stays as text. */
+const namedReferences = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', '\''], ['nbsp', '\u00a0']]);
+/**
+ * The character references the parser reads: the names above and numeric forms, decoded once so the serializer's own
+ * escaping is the only one. A reference that names nothing, a bare `&`, or a malformed number stays the text it was —
+ * the serializer escapes it, and it prints as it was written.
+ */
+function decodeCharacterReferences(text: string): string {
+  if (!text.includes('&')) return text;
+  return text.replace(/&([a-zA-Z][a-zA-Z0-9]{0,30});?|&#([0-9]{1,7});?|&#x([0-9a-fA-F]{1,6});?/g, (whole, name: string, decimal: string, hex: string) => {
+    if (name) return namedReferences.get(name) ?? whole;
+    const code = Number(decimal ?? (hex !== undefined ? '0x' + hex : NaN));
+    if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return whole;
+    try { return String.fromCodePoint(code); } catch { return whole; }
+  });
 }
 
 function isLetter(code: number): boolean { return (code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a); }
@@ -158,14 +185,14 @@ export function sanitizeManagementHtml(source: string): { html: string } | { rea
     if (nodes > nodeLimit || output > outputLimit) return { reason: 'too_large' };
     const openMark = source.indexOf('<', at);
     if (openMark < 0) {
-      const text = source.slice(at);
-      if (++nodes > nodeLimit || (output += text.length) > outputLimit) return { reason: 'too_large' };
+      const text = decodeCharacterReferences(source.slice(at));
+      if (++nodes > nodeLimit || (output += escapedLength(text)) > outputLimit) return { reason: 'too_large' };
       out.push(escapeText(text));
       break;
     }
     if (openMark > at) {
-      const text = source.slice(at, openMark);
-      nodes++; output += text.length;
+      const text = decodeCharacterReferences(source.slice(at, openMark));
+      nodes++; output += escapedLength(text);
       out.push(escapeText(text));
     }
     at = openMark;
@@ -210,11 +237,17 @@ export function sanitizeManagementHtml(source: string): { html: string } | { rea
     while (cursor < length && isTagChar(source.charCodeAt(cursor))) cursor++;
     const name = source.slice(at + 1, cursor).toLowerCase();
     const attributes: Record<string, string> = {};
+    let selfClosed = false;
     for (;;) {
       while (cursor < length && isWhitespace(source.charCodeAt(cursor))) cursor++;
       if (cursor >= length) break;
       if (source[cursor] === '>') { cursor++; break; }
-      if (source[cursor] === '/') { cursor++; continue; }
+      if (source[cursor] === '/') {
+        cursor++;
+        // `<svg/>` opens and closes in one tag: the source's own shorthand for an element with nothing inside.
+        if (source[cursor] === '>') selfClosed = true;
+        continue;
+      }
       const nameStart = cursor;
       while (cursor < length && !isWhitespace(source.charCodeAt(cursor)) && source[cursor] !== '='
         && source[cursor] !== '>' && source[cursor] !== '/') cursor++;
@@ -237,7 +270,7 @@ export function sanitizeManagementHtml(source: string): { html: string } | { rea
           value = source.slice(valueStart, cursor);
         }
       }
-      if (!(attributeName in attributes)) attributes[attributeName] = value;
+      if (!(attributeName in attributes)) attributes[attributeName] = decodeCharacterReferences(value);
     }
     at = cursor;
 
@@ -246,7 +279,7 @@ export function sanitizeManagementHtml(source: string): { html: string } | { rea
     if (rawTextElements.has(name)) {
       const close = closeTagAt(name, at);
       const end = close < 0 ? length : close;
-      if (name === 'title' && title === null) title = source.slice(at, end).slice(0, 200);
+      if (name === 'title' && title === null) title = decodeCharacterReferences(source.slice(at, end)).slice(0, 200);
       at = end;
       continue;
     }
@@ -257,7 +290,9 @@ export function sanitizeManagementHtml(source: string): { html: string } | { rea
     // A dropped subtree: the element and everything the source placed inside it, counted by the nesting of its own
     // name, so an `<svg>` inside a dropped `<svg>` does not close the outer one. Unclosed, it takes the rest — a
     // real parser would read everything after as content of that world, and the preview keeps none of it either.
+    // A self-closing `<svg/>` or `<math/>` is empty by its own syntax: the rest of the document is not its content.
     if (subtreeElements.has(name)) {
+      if (selfClosed) continue;
       let depth = 1, scan = at;
       for (;;) {
         const close = closeTagAt(name, scan);
@@ -272,9 +307,11 @@ export function sanitizeManagementHtml(source: string): { html: string } | { rea
           }
         }
         if (reopenAt >= 0 && (close < 0 || reopenAt < close)) {
-          depth++;
-          scan = lowered.indexOf('>', reopenAt) + 1;
-          if (scan === 0) { at = length; break; }
+          // A nested `<svg/>` is an empty element, not a level the close tag has to climb back through.
+          const reopenEnd = lowered.indexOf('>', reopenAt);
+          if (reopenEnd < 0) { at = length; break; }
+          if (lowered[reopenEnd - 1] !== '/') depth++;
+          scan = reopenEnd + 1;
           continue;
         }
         if (close < 0) { at = length; break; }

@@ -8,7 +8,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { managementFixture, settled } from '../../../fixtures/management-fixture.mjs';
 import { managementResourcePath, sweepExpiredManagementResources } from '../../../../dist/management/resources.js';
-import { decodeHtmlSource, htmlResourceBytes, htmlReadLimit, messageHtmlLimit, sanitizeManagementHtml } from '../../../../dist/management/html.js';
+import { decodeHtmlSource, htmlArtifactBytes, htmlResourceBytes, htmlReadLimit, messageHtmlLimit, sanitizeManagementHtml } from '../../../../dist/management/html.js';
+import { modelResponseLimit } from '../../../../dist/agent/model-stream.js';
+import { createHtmlArtifact } from '../../../../dist/management/resources.js';
 
 const MiB = 1024 * 1024;
 // The smallest picture whose bytes the data: URL check reads: a 1×1 PNG.
@@ -54,6 +56,23 @@ test('a document is decoded strictly and the preview keeps only what the allowli
   // Unbalanced source stays balanced in the preview, and text never becomes markup.
   assert.equal(preview('<div><p>text</div>').html.includes('<div><p>text</p></div>'), true);
   assert.equal(preview('a < b').html.includes('a &lt; b'), true);
+  // Character references are decoded once and escaped once: `A &amp; B` prints as `A & B`, not as `A &amp;amp; B`.
+  assert.equal(preview('<p>A &amp; B</p>').html.includes('A &amp; B'), true);
+  assert.equal(preview('<p>A &amp; B</p>').html.includes('&amp;amp;'), false);
+  assert.equal(preview('<p>&lt;b&gt;text&lt;/b&gt;</p>').html.includes('&lt;b&gt;text&lt;/b&gt;'), true);
+  assert.equal(preview('<p>&lt;b&gt;text&lt;/b&gt;</p>').html.includes('&amp;lt;b&amp;gt;'), false);
+  assert.equal(preview('<img alt="A &amp; B">').html.includes('alt="A &amp; B"'), true);
+  assert.equal(preview('<p>&#65;&#x42;C</p>').html.includes('ABC'), true);
+  assert.equal(preview('<html><head><title>A &amp; B</title></head><body><p>x</p></body></html>').html.includes('<title>A &amp; B</title>'), true);
+  // A reference that names nothing stays the text it was: it never becomes markup and never double-escapes.
+  assert.equal(preview('<p>&notanentity; &amp</p>').html.includes('&amp;notanentity;'), true);
+  assert.equal(preview('<p>&notanentity;</p>').html.includes('<notanentity'), false);
+  // A self-closing dropped subtree is empty by its own syntax: the rest of the document is not its content.
+  assert.equal(preview('<p>before</p><svg/><p>after</p>').html.includes('<p>after</p>'), true);
+  assert.equal(preview('<p>before</p><math mode="inline"/><p>after</p>').html.includes('<p>after</p>'), true);
+  assert.equal(preview('<svg><svg/><circle r="1"/></svg><p>after</p>').html.includes('<p>after</p>'), true);
+  // The output limit counts what the preview really serves: escaped text, not the raw text behind it.
+  assert.deepEqual(sanitizeManagementHtml('&'.repeat(7 * 1024 * 1024)), { reason: 'too_large' });
   // Limits fail closed: too many nodes or too much output refuses, leaving the download.
   assert.deepEqual(sanitizeManagementHtml('<p>y</p>'.repeat(30_000)), { reason: 'too_many_nodes' });
   assert.deepEqual(sanitizeManagementHtml('x'.repeat(7 * 1024 * 1024)), { reason: 'too_large' });
@@ -113,6 +132,9 @@ test('a document is uploaded as its own kind, sealed under its id, and previewed
   const download = await fetch(`${f.h.admin}/api/management/resources/${uploaded.value.resource_id}`, { headers: { Cookie: admin.cookie() } });
   assert.equal(download.status, 200);
   assert.match(download.headers.get('content-disposition'), /^attachment;/);
+  // Whatever a browser does with the bytes, the sandbox policy rides with them: a served resource is inert even
+  // when a disposition is ignored or replayed inline.
+  assert.match(download.headers.get('content-security-policy'), /^sandbox; default-src 'none'/);
   assert.equal((await download.text()).includes('alert(1)'), true);
 });
 
@@ -178,13 +200,83 @@ test('the model reads a document page by page and never its bytes, and an artifa
   assert.ok(!('text' in seenContext.attachments[0]));
   assert.ok(seenTools.includes('read_management_html'));
   assert.ok(readCalls >= 1);
-  // The bounded read tool answers through the API too: pages of 16 KiB, next_offset until the end.
+  // The bounded read tool answers through the API too: pages of 16 KiB, next_offset until the end, and the last
+  // page clears it, so a model following the contract stops instead of paging an empty tail forever.
   const page = await admin(`/api/management/resources/${uploaded.value.resource_id}/text`, 'GET');
   assert.equal(page.status, 200);
   assert.equal(page.value.offset, 0);
   assert.equal(page.value.bytes, long.length);
   assert.ok(page.value.text.length <= 16 * 1024 + 10);
   assert.ok(typeof page.value.next_offset === 'number');
+  let last = page.value;
+  while (last.next_offset !== null) {
+    const next = await admin(`/api/management/resources/${uploaded.value.resource_id}/text?offset=${last.next_offset}`, 'GET');
+    assert.equal(next.status, 200);
+    last = next.value;
+  }
+  assert.equal(last.next_offset, null);
+  assert.equal(last.offset + last.text.length, long.length);
+});
+
+test('the model may read only a document this conversation bound, and an artifact is capped at the model response', async t => {
+  const f = await managementFixture(t), { h, admin } = f;
+  const [first, second] = [await conversation(admin), await conversation(admin)];
+  const bound = await upload(f, admin, first, Buffer.from('<p>bound doc</p>', 'utf8'));
+  const unbound = await upload(f, admin, second, Buffer.from('<p>other conversation upload</p>', 'utf8'));
+  const unsent = await upload(f, admin, first, Buffer.from('<p>never sent anywhere</p>', 'utf8'));
+  assert.equal(bound.status, 201);
+  assert.equal(unbound.status, 201);
+  assert.equal(unsent.status, 201);
+  const sent = await send(admin, first, { source_message: 's1', content: '读文档', attachments: [bound.value.resource_id] });
+  assert.equal(sent.status, 201);
+  await settled(admin, first, sent.value.id);
+  // The person's own read of an upload is theirs whether or not it was sent: the /text endpoint answers the owner.
+  const own = await admin(`/api/management/resources/${bound.value.resource_id}/text`, 'GET');
+  assert.equal(own.status, 200);
+  // The model's read is not the person's: through the tool, only what a message of this conversation bound.
+  const toolReads = [];
+  f.modelState.respond = (body, res) => {
+    const context = JSON.parse(body.messages[1].content);
+    // Only this turn's own tool calls: an earlier round's reads are history, not this request's answer.
+    const readCalls = body.messages.flatMap(message => message.tool_calls ?? []).filter(call => call.function.name === 'read_management_html');
+    if (context.request.includes('再读一次') && readCalls.length === 0) {
+      // Two ids the tool must refuse: another conversation's document, and this conversation's upload that was
+      // never bound to a message.
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [
+        { id: 'call-0', type: 'function', function: { name: 'read_management_html', arguments: JSON.stringify({ resource_id: unbound.value.resource_id, offset: 0 }) } },
+        { id: 'call-1', type: 'function', function: { name: 'read_management_html', arguments: JSON.stringify({ resource_id: unsent.value.resource_id, offset: 0 }) } },
+      ] } }] }));
+      return;
+    }
+    if (readCalls.length > 0 && toolReads.length === 0) {
+      toolReads.push(true);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '读过了。' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '好的。' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+  };
+  const asked = await send(admin, first, { source_message: 's2', content: '再读一次那份文档' });
+  assert.equal(asked.status, 201);
+  await settled(admin, first, asked.value.id);
+  // The tool refused both ids: another conversation's document and this conversation's unsent upload. The turn
+  // answered without either document's text.
+  assert.equal(toolReads.length, 1);
+  const reads = (await h.store.pg.sql`SELECT data FROM management_events WHERE type='tool_result' ORDER BY sequence`)
+    .map(row => JSON.parse(String(row.data))).filter(event => event.name === 'read_management_html');
+  assert.equal(reads.length, 2);
+  for (const read of reads) assert.equal(read.result.error, 'attachment_not_found');
+  // An artifact is capped at what a model response can carry, because its HTML travels as one tool-call
+  // argument: an oversized one is refused before it is stored, and the cap stays tied to the response limit —
+  // a promise the gateway would break late is never made. The argument is checked before any store access, so
+  // the refusal is what a turn's tool result would answer with, thrown here for the direct call.
+  await assert.rejects(
+    createHtmlArtifact(h.store, 'principal', 'conversation', 'message', { html: 'x'.repeat(htmlArtifactBytes + 1), filename: 'big.html' }),
+    error => error.code === 'attachment_too_large');
+  assert.ok(htmlArtifactBytes <= modelResponseLimit);
+  assert.ok(htmlArtifactBytes < htmlResourceBytes);
 });
 
 test('an assistant artifact is born bound to its turn, sealed like an upload, and swept with its conversation', async t => {

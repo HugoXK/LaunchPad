@@ -14,7 +14,7 @@ import { fail, fields, HttpError, randomId, text, type Json } from '../core/secu
 import { imageRequestLimit } from '../agent/tool-context.js';
 import type { ToolImageBlock } from '../agent/runtime.js';
 import { audioDuration, audioDurationLimit, audioIsWhole, audioMimes, audioResourceBytes, detectedAudioMime, messageAudioLimit } from './audio.js';
-import { decodeHtmlSource, htmlResourceBytes, htmlReadLimit, messageHtmlLimit, sanitizeManagementHtml } from './html.js';
+import { decodeHtmlSource, htmlArtifactBytes, htmlResourceBytes, htmlReadLimit, messageHtmlLimit, sanitizeManagementHtml } from './html.js';
 import { beginTranscription, endTranscription, speechTranscriptionService, transcribeAudio } from './transcription.js';
 
 /** One image, whatever the request says it is: 10 MiB of bytes. */
@@ -381,7 +381,8 @@ export async function readResourceHtmlText(store: Store, principal: string, id: 
   const source = decodeHtmlSource(data);
   if (source === null) return fail(400, 'attachment_invalid', undefined, { reason: 'not_utf8' });
   if (offset < 0 || offset > source.length) return fail(400, 'attachment_invalid', undefined, { reason: 'offset' });
-  return { resource_id: id, name: String(row.filename), bytes: source.length, offset, next_offset: Math.min(source.length, offset + htmlReadLimit) || null,
+  // The last page clears next_offset, so a model following the contract stops instead of paging an empty tail.
+  return { resource_id: id, name: String(row.filename), bytes: source.length, offset, next_offset: offset + htmlReadLimit < source.length ? offset + htmlReadLimit : null,
     text: source.slice(offset, offset + htmlReadLimit) };
 }
 
@@ -483,7 +484,9 @@ export async function createHtmlArtifact(store: Store, principal: string, conver
   options: { html: string; filename: string }): Promise<Json> {
   const data = Buffer.from(String(options.html), 'utf8');
   if (!data.length) return fail(400, 'attachment_invalid', undefined, { reason: 'empty' });
-  if (data.length > htmlResourceBytes) return fail(413, 'attachment_too_large');
+  // An artifact travels as one model response's tool argument, so its own cap is the model response limit, not a
+  // person's upload cap: a promise the gateway cannot keep would fail late as model_response_too_large (#56).
+  if (data.length > htmlArtifactBytes) return fail(413, 'attachment_too_large', undefined, { reason: 'artifact' });
   const source = decodeHtmlSource(data);
   if (source === null) return fail(400, 'attachment_invalid', undefined, { reason: 'not_utf8' });
   return insertResource(store, principal, conversation, {
@@ -654,7 +657,7 @@ export const attachmentTools = [
       offset: { type: 'integer', description: 'Where the page to read starts, in characters: 0 for the first page, the next_offset the last page returned.' } }, ['resource_id']),
 ];
 export const attachmentArtifactTool = fn('create_html_artifact', 'Save an HTML document as this conversation\'s own artifact, shown to the person with your answer and downloadable as a file. The document must be complete and self-contained HTML: structure, tables, headings and text, with only the inline styles the preview keeps. A preview never runs scripts, loads outside content, or follows links: do not include script, iframe, form, external src or href, or CSS that fetches. The document is bound to this turn\'s message, lives with its conversation and is shown to the person only.',
-  { html: { type: 'string', description: 'The complete HTML document to save, as UTF-8 text, at most 5 MiB.' },
+  { html: { type: 'string', description: 'The complete HTML document to save, as UTF-8 text, at most 2 MiB.' },
     filename: { type: 'string', description: 'A short display name for the document, ending in .html; never a path.' } }, ['html', 'filename']);
 export const attachmentToolNames = new Set(attachmentTools.map(tool => tool.function.name));
 
@@ -675,10 +678,12 @@ export class ManagementAttachmentTurn {
     await this.guard();
     const id = text(args.resource_id, 120);
     // A document's own text, one page of it, as data the model may quote: never the bytes to run and never a path.
+    // The lookup is scoped the way view_management_image's is: only what a message of this conversation bound, never
+    // an upload that was not sent and never another conversation's document of the same person (#56).
     if (name === 'read_management_html') {
       const offset = Number(args.offset ?? 0);
       if (!Number.isInteger(offset) || offset < 0) return fail(400, 'offset_invalid');
-      return await readResourceHtmlText(this.store, this.principal, id, offset);
+      return await this.readDocumentPage(id, offset);
     }
     const [row] = await this.store.pg.sql`SELECT * FROM management_resources
       WHERE id=${id} AND conversation_id=${this.conversation} AND principal_id=${this.principal} AND message_id IS NOT NULL AND state='ready'`;
@@ -718,6 +723,16 @@ export class ManagementAttachmentTurn {
     await this.guard();
     const name = text(filename, 160);
     return await createHtmlArtifact(this.store, this.principal, this.conversation, message, { html: String(html ?? ''), filename: name });
+  }
+
+  /** One page of a document the model may read: only a document a message of this conversation bound. The person's
+   * own /text read of their uploads is wider (an owner may read an unsent upload); the model's is not (#56). */
+  private async readDocumentPage(id: string, offset: number): Promise<Json> {
+    const [row] = await this.store.pg.sql`SELECT id FROM management_resources
+      WHERE id=${id} AND conversation_id=${this.conversation} AND principal_id=${this.principal} AND message_id IS NOT NULL AND state='ready'`;
+    await this.guard();
+    if (!row) return { error: 'attachment_not_found', resource_id: id };
+    return await readResourceHtmlText(this.store, this.principal, id, offset);
   }
 
   /** Extracts a queued image for the harness tool call; the receipt keeps only what the tool returned. */
