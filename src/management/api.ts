@@ -4,7 +4,7 @@ import { assertCurrent } from '../identity/authorization.js';
 import { fail, fields, HttpError, randomId, type Json } from '../core/security.js';
 import { ManagementService } from './service.js';
 import { ManagementAgent } from './agent.js';
-import { createResource, deleteResource, readResourceBytes, resourceTranscript, transcribeResource } from './resources.js';
+import { createResource, deleteResource, readResourceBytes, readResourceHtmlPreview, readResourceHtmlText, resourceTranscript, transcribeResource } from './resources.js';
 import { retiredApi } from '../app/retired.js';
 import { readManagerPrompt } from '../dispatch/settings.js';
 import { managerView } from '../dispatch/api.js';
@@ -95,6 +95,16 @@ export class ManagementApi {
   async resourceTranscript(actor: ActorContext, id: string): Promise<Json> {
     assertCurrent(actor);
     return resourceTranscript(this.service.store, actor.principal_id, id);
+  }
+  /** A document's preview: the page the sanitizer rebuilt from the original's own bytes (#56, section 3.4). */
+  async resourceHtmlPreview(actor: ActorContext, id: string): Promise<{ html: string; name: string }> {
+    assertCurrent(actor);
+    return readResourceHtmlPreview(this.service.store, actor.principal_id, id);
+  }
+  /** A document's own text, one bounded page of it, as data the console's model context quotes. */
+  async resourceHtmlText(actor: ActorContext, id: string, offset: number): Promise<Json> {
+    assertCurrent(actor);
+    return readResourceHtmlText(this.service.store, actor.principal_id, id, offset);
   }
   async stream(actor:ActorContext,url:URL,res:ServerResponse):Promise<void>{
     const match=/^\/api\/management\/conversations\/([a-f0-9]+)\/events$/.exec(url.pathname);if(!match)fail(404,'not_found');
