@@ -6,12 +6,15 @@
 // document whose shape it cannot keep is one the preview refuses, leaving the download.
 
 import { detectedImageMime, imageDimensions, imagePixelLimit, imageSideLimit } from './resources.js';
+import { modelResponseLimit } from '../agent/model-stream.js';
 
 /** One HTML document, whatever the request says it is: 5 MiB of bytes. */
 export const htmlResourceBytes = 5 * 1024 * 1024;
-/** What the assistant may write as one artifact: the model response limit, because the document travels as a single
- * tool-call argument and a response the gateway caps at 2 MiB cannot honestly promise more (#56). */
-export const htmlArtifactBytes = 2 * 1024 * 1024;
+/** What the assistant may write as one artifact. Bounded by the model response limit, because the document travels
+ * as a single tool-call argument inside a response the gateway caps — but not equal to it: the argument is a JSON
+ * string (escaping expands it) wrapped in the tool-call envelope, so a document exactly at the response limit would
+ * break the stream before the tool ever ran. The headroom covers the envelope for any payload under the cap (#56). */
+export const htmlArtifactBytes = modelResponseLimit - 64 * 1024;
 /** One message: at most two HTML documents, within the eight attachments and 30 MiB a message may carry. */
 export const messageHtmlLimit = 2;
 /** What the model may read of a document's original text in one call: one page, sixteen kilobytes. */

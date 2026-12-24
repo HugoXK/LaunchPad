@@ -268,15 +268,14 @@ test('the model may read only a document this conversation bound, and an artifac
     .map(row => JSON.parse(String(row.data))).filter(event => event.name === 'read_management_html');
   assert.equal(reads.length, 2);
   for (const read of reads) assert.equal(read.result.error, 'attachment_not_found');
-  // An artifact is capped at what a model response can carry, because its HTML travels as one tool-call
-  // argument: an oversized one is refused before it is stored, and the cap stays tied to the response limit —
-  // a promise the gateway would break late is never made. The argument is checked before any store access, so
-  // the refusal is what a turn's tool result would answer with, thrown here for the direct call.
+  // An artifact is capped below what a model response can carry, because its HTML travels as one JSON-escaped
+  // tool-call argument inside the response envelope: an oversized one is refused before it is stored, and the cap
+  // keeps headroom for the wrapper so a response under the limit never breaks the stream before the tool runs.
   await assert.rejects(
     createHtmlArtifact(h.store, 'principal', 'conversation', 'message', { html: 'x'.repeat(htmlArtifactBytes + 1), filename: 'big.html' }),
     error => error.code === 'attachment_too_large');
-  assert.ok(htmlArtifactBytes <= modelResponseLimit);
-  assert.ok(htmlArtifactBytes < htmlResourceBytes);
+  assert.ok(htmlArtifactBytes < modelResponseLimit);
+  assert.ok(htmlArtifactBytes + 2048 < modelResponseLimit);
 });
 
 test('an assistant artifact is born bound to its turn, sealed like an upload, and swept with its conversation', async t => {
