@@ -82,9 +82,9 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
   // #56: console image attachments. A picture is uploaded the moment it is chosen, shown as a thumbnail, and sent by id
   // with the message; the server decides what it accepts, so every refusal is shown next to the file it refused.
   const attachmentList = document.createElement('ul');
-  attachmentList.className = 'management-attachments'; attachmentList.setAttribute('aria-label', '已添加的图片与录音'); attachmentList.hidden = true;
+  attachmentList.className = 'management-attachments'; attachmentList.setAttribute('aria-label', '已添加的图片、录音与文档'); attachmentList.hidden = true;
   const picker = document.createElement('input');
-  picker.type = 'file'; picker.accept = 'image/png,image/jpeg,image/webp,audio/webm,video/webm,audio/ogg,audio/opus,audio/mp4,audio/m4a,audio/x-m4a,audio/aac,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,.webm,.ogg,.opus,.m4a,.mp3,.wav'; picker.multiple = true; picker.hidden = true;
+  picker.type = 'file'; picker.accept = 'image/png,image/jpeg,image/webp,audio/webm,video/webm,audio/ogg,audio/opus,audio/mp4,audio/m4a,audio/x-m4a,audio/aac,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,.webm,.ogg,.opus,.m4a,.mp3,.wav,text/html,.html,.htm'; picker.multiple = true; picker.hidden = true;
   picker.className = 'management-attachment-picker'; picker.tabIndex = -1; picker.setAttribute('aria-hidden', 'true');
   const attach = button('添加附件', () => picker.click(), 'quiet management-attach');
   attach.setAttribute('aria-label', '添加附件'); attach.disabled = true;
@@ -165,13 +165,13 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
   const attachmentFailures = {
     attachment_too_large: '图片超过 10 MiB、录音超过 25 MiB 上限，未添加。',
     attachment_too_large_dimensions: '图片像素尺寸超过上限（4000 万像素、长边 12000 像素），未添加。',
-    attachment_unsupported_type: '只支持 PNG、JPEG、WebP 图片或 WebM/Opus、Ogg/Opus、MP4/AAC、MP3、WAV 录音，未添加。',
+    attachment_unsupported_type: '只支持 PNG、JPEG、WebP 图片、WebM/Opus、Ogg/Opus、MP4/AAC、MP3、WAV 录音或 HTML 文档，未添加。',
     attachment_invalid: '文件不完整、已损坏或与声明的类型不一致，未添加。',
     attachment_invalid_dimensions: '读不出图片的像素尺寸，文件可能已损坏，未添加。',
     attachment_invalid_duration: '读不出录音的时长，文件可能已损坏，未添加。',
     attachment_invalid_length: '录音超过 10 分钟上限，未添加。',
     attachment_quota_exceeded: '附件存储额度已满，请先发送或移除已添加的附件。',
-    attachment_too_many: '一条消息最多 8 个附件（录音最多 2 条）、合计 30 MiB，未添加。',
+    attachment_too_many: '一条消息最多 8 个附件（录音、文档各最多 2 个）、合计 30 MiB，未添加。',
     attachment_not_found: '附件已失效，请重新添加。',
     attachment_already_bound: '这个附件已经随另一条消息发送。',
     attachment_bound: '这个附件已经随消息发送，不能移除。',
@@ -251,6 +251,14 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
         const player = document.createElement('audio'); player.className = 'management-attachment-audio'; player.controls = true;
         player.preload = 'metadata'; player.src = url; player.setAttribute('aria-label', '试听 ' + entry.name);
         item.append(player);
+      } else if (url && entry.kind === 'html') {
+        // A document is a preview, never a page: the server's sandboxed read of it, in an iframe the console owns.
+        const preview = document.createElement('iframe'); preview.className = 'management-attachment-html';
+        // The frame is opaque on top of the endpoint's own sandbox: no scripts, no forms, no navigation, no same-origin.
+        preview.setAttribute('sandbox', ''); preview.setAttribute('title', '预览 ' + entry.name);
+        preview.src = url + '/html'; preview.loading = 'lazy';
+        preview.setAttribute('referrerpolicy', 'no-referrer');
+        item.append(preview);
       } else if (url) {
         const thumb = document.createElement('img'); thumb.className = 'management-attachment-thumb'; thumb.src = url; thumb.alt = entry.name; thumb.loading = 'lazy'; thumb.decoding = 'async';
         item.append(thumb);
@@ -290,7 +298,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
         }
       }
       const remove = button('移除', () => { void removeAttachment(entry); }, 'quiet management-attachment-remove');
-      remove.setAttribute('aria-label', '移除' + (entry.kind === 'audio' ? '录音 ' : '图片 ') + entry.name); body.append(remove);
+      remove.setAttribute('aria-label', '移除' + (entry.kind === 'audio' ? '录音 ' : entry.kind === 'html' ? '文档 ' : '图片 ') + entry.name); body.append(remove);
       item.append(body);
       return item;
     }));
@@ -314,10 +322,11 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
     const entry = again ?? { key: ++attachmentKey, name: file.name || '附件', size: file.size, state: 'uploading', file };
     if (again) { entry.state = 'uploading'; entry.error = null; } else attachments.push(entry);
     // The same limits the server binds a message by, told before an upload is started: eight attachments, two of
-    // them recordings. A recording still in the composer counts with the ones that already finished.
+    // them recordings, two of them documents. A recording still in the composer counts with the ones that finished.
     const pending = attachments.filter(item => item.state !== 'failed');
     const audio = pending.filter(item => item.kind === 'audio' || (item.file?.type || '').startsWith('audio/'));
-    if (!again && (pending.length > 8 || audio.length > 2)) {
+    const html = pending.filter(item => item.kind === 'html' || /\.(html?|htm)$/i.test(item.file?.name || ''));
+    if (!again && (pending.length > 8 || audio.length > 2 || html.length > 2)) {
       entry.state = 'failed'; entry.error = attachmentFailures.attachment_too_many; renderAttachments(); return;
     }
     renderAttachments();
@@ -337,7 +346,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
         return;
       }
       entry.state = 'ready'; entry.resource_id = value.resource_id; entry.name = value.filename || entry.name; entry.size = Number(value.bytes ?? file.size); entry.mime = value.mime;
-      entry.kind = value.kind === 'audio' ? 'audio' : 'image';
+      entry.kind = value.kind === 'audio' ? 'audio' : value.kind === 'html' ? 'html' : 'image';
       entry.duration = value.kind === 'audio' ? Number(value.duration ?? entry.duration ?? 0) || null : null;
       entry.transcriptState = value.kind === 'audio' ? String(value.transcript_state ?? 'none') === 'ready' ? 'ready' : 'idle' : null;
     } catch (err) {
@@ -579,50 +588,74 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
     pendingPreview = close; slot.replaceChildren(drawn.box); drawn.box.scrollIntoView({ block: 'nearest' });
     return drawn;
   }
+  /** The user message of a turn: the words it was sent with and the attachments bound to it. #56: an artifact the
+   * assistant writes lands on the same message while the turn runs, so the poll that sees it rebuilds this block and
+   * the document appears with the turn it belongs to. */
+  const renderUserMessage = (record, value) => {
+    const request = record?.input;
+    const userMessage = element('div', '', 'management-user');
+    const text = request.content ?? managementOperationLabels[request.query?.operation ?? request.command?.operation] ?? request.query?.operation ?? request.command?.operation ?? '管理请求';
+    userMessage.append(element('strong', '你'));
+    if (text) userMessage.append(element('p', text));
+    // The attachments this message was sent with, by id. The console shows what the server keeps and never puts
+    // bytes it was given into the page: a picture is an <img>, a recording an <audio> and a document a sandboxed
+    // frame, each whose address is the owner's own read of that resource; a ready transcript is quoted as the words
+    // the person confirmed.
+    const bound = Array.isArray(record?.attachments) ? record.attachments : [];
+    const images = bound.flatMap(image => {
+      const url = resourceUrl(image?.resource_id);
+      return url && image?.kind === 'image' ? [{ url, name: String(image.name ?? '图片') }] : [];
+    });
+    const recordings = bound.flatMap(audio => {
+      const url = resourceUrl(audio?.resource_id);
+      return url && audio?.kind === 'audio' ? [{ url, name: String(audio.name ?? '录音'), duration: Number(audio.duration ?? 0),
+        transcript: audio?.transcript_state === 'ready' && typeof audio.transcript === 'string' ? audio.transcript : null }] : [];
+    });
+    const documents = bound.flatMap(item => {
+      const url = resourceUrl(item?.resource_id);
+      return url && item?.kind === 'html' ? [{ url, name: String(item.name ?? '文档'), origin: item.origin === 'assistant_artifact' ? 'assistant_artifact' : 'user_upload' }] : [];
+    });
+    if (images.length || recordings.length || documents.length) {
+      const list = document.createElement('ul');
+      list.className = 'management-turn-attachments'; list.setAttribute('aria-label', '这条消息的附件');
+      for (const image of images) {
+        const entry = document.createElement('li'), link = document.createElement('a'), thumb = document.createElement('img');
+        link.href = image.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.setAttribute('aria-label', '查看原图 ' + image.name);
+        thumb.className = 'management-turn-attachment'; thumb.src = image.url; thumb.alt = image.name; thumb.loading = 'lazy'; thumb.decoding = 'async';
+        link.append(thumb); entry.append(link); list.append(entry);
+      }
+      for (const audio of recordings) {
+        const entry = document.createElement('li'); entry.className = 'management-turn-attachment-audio';
+        const player = document.createElement('audio'); player.controls = true; player.preload = 'metadata'; player.src = audio.url;
+        player.setAttribute('aria-label', '播放录音 ' + audio.name);
+        entry.append(player);
+        if (audio.duration > 0) entry.append(element('span', durationText(audio.duration), 'management-turn-attachment-duration'));
+        if (audio.transcript) entry.append(element('blockquote', audio.transcript, 'management-attachment-transcript'));
+        list.append(entry);
+      }
+      for (const page of documents) {
+        // A document of the round is a preview and a download: the sandboxed read the server rebuilt, and the
+        // original bytes for the person alone. What the assistant wrote says so by its own name.
+        const entry = document.createElement('li'), frame = document.createElement('iframe');
+        entry.className = 'management-turn-attachment-html';
+        frame.className = 'management-attachment-html';
+        // The frame is opaque on top of the endpoint's own sandbox: no scripts, no forms, no navigation, no same-origin.
+        frame.setAttribute('sandbox', ''); frame.setAttribute('title', '预览 ' + page.name);
+        frame.src = page.url + '/html'; frame.loading = 'lazy'; frame.setAttribute('referrerpolicy', 'no-referrer');
+        const caption = element('span', (page.origin === 'assistant_artifact' ? '助手生成的文档 · ' : '') + page.name, 'management-attachment-name');
+        const link = document.createElement('a'); link.className = 'management-attachment-download'; link.href = page.url; link.download = page.name;
+        link.textContent = '下载'; link.setAttribute('aria-label', '下载 ' + page.name);
+        entry.append(frame, caption, link); list.append(entry);
+      }
+      userMessage.append(list);
+    }
+    if (value) { value.user = userMessage; value.attachmentCount = images.length + recordings.length + documents.length; }
+    return userMessage;
+  };
   const turn = (id, container = turnsList) => {
     if (turns.has(id)) return turns.get(id);
     welcome.hidden = true; syncRecommendationVisibility();
     const record = messages.get(id), item = element('article', '', 'management-turn'), request = record?.input;
-    if (request) {
-      const userMessage = element('div', '', 'management-user');
-      const text = request.content ?? managementOperationLabels[request.query?.operation ?? request.command?.operation] ?? request.query?.operation ?? request.command?.operation ?? '管理请求';
-      userMessage.append(element('strong', '你'));
-      if (text) userMessage.append(element('p', text));
-      // #56: the attachments this message was sent with, by id. The console shows what the server keeps and never
-      // puts bytes it was given into the page: a picture is an <img> and a recording an <audio>, each whose address
-      // is the owner's own read of that resource; a ready transcript is quoted as the words the person confirmed.
-      const bound = Array.isArray(record?.attachments) ? record.attachments : [];
-      const images = bound.flatMap(image => {
-        const url = resourceUrl(image?.resource_id);
-        return url && image?.kind !== 'audio' ? [{ url, name: String(image.name ?? '图片') }] : [];
-      });
-      const recordings = bound.flatMap(audio => {
-        const url = resourceUrl(audio?.resource_id);
-        return url && audio?.kind === 'audio' ? [{ url, name: String(audio.name ?? '录音'), duration: Number(audio.duration ?? 0),
-          transcript: audio?.transcript_state === 'ready' && typeof audio.transcript === 'string' ? audio.transcript : null }] : [];
-      });
-      if (images.length || recordings.length) {
-        const list = document.createElement('ul');
-        list.className = 'management-turn-attachments'; list.setAttribute('aria-label', '这条消息的附件');
-        for (const image of images) {
-          const entry = document.createElement('li'), link = document.createElement('a'), thumb = document.createElement('img');
-          link.href = image.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.setAttribute('aria-label', '查看原图 ' + image.name);
-          thumb.className = 'management-turn-attachment'; thumb.src = image.url; thumb.alt = image.name; thumb.loading = 'lazy'; thumb.decoding = 'async';
-          link.append(thumb); entry.append(link); list.append(entry);
-        }
-        for (const audio of recordings) {
-          const entry = document.createElement('li'); entry.className = 'management-turn-attachment-audio';
-          const player = document.createElement('audio'); player.controls = true; player.preload = 'metadata'; player.src = audio.url;
-          player.setAttribute('aria-label', '播放录音 ' + audio.name);
-          entry.append(player);
-          if (audio.duration > 0) entry.append(element('span', durationText(audio.duration), 'management-turn-attachment-duration'));
-          if (audio.transcript) entry.append(element('blockquote', audio.transcript, 'management-attachment-transcript'));
-          list.append(entry);
-        }
-        userMessage.append(list);
-      }
-      item.append(userMessage);
-    }
     const assistant = element('div', '', 'management-assistant'), avatar = element('span', '', 'management-avatar'); avatar.setAttribute('aria-hidden', 'true');
     const content = element('div', '', 'management-assistant-content'), meta = element('div', '', 'management-assistant-meta');
     const badge = element('span', '', 'management-turn-state'), elapsed = element('span', '', 'management-elapsed'), activity = element('span', '', 'management-activity');
@@ -643,7 +676,16 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
     progress.hidden = true; progress.open = true; progress.append(progressSummary, stepsBody);
     const replies = element('div', '', 'management-replies'); content.append(meta, progress, replies); assistant.append(avatar, content); item.append(assistant); container.append(item);
     const value = { item, replies, badge, elapsed, activity, lastActivity: NaN, copy, answers: [], progress, progressSummary, stepsBody, steps: [], notes: 0, provisional: null,
-      state: record?.state ?? 'pending', stage: '正在连接助手', startedAt: record?.created_at ?? new Date().toISOString(), finishedAt: record?.updated_at, notice: null };
+      state: record?.state ?? 'pending', stage: '正在连接助手', startedAt: record?.created_at ?? new Date().toISOString(), finishedAt: record?.updated_at, notice: null,
+      // #56: the user message node, rebuilt when a late-arriving attachment (an assistant artifact) joins the record.
+      user: null, attachmentCount: 0, refreshUser: null };
+    if (request) { item.append(renderUserMessage(record, value)); }
+    if (value.user) value.refreshUser = () => {
+      const current = value.user;
+      if (!current?.isConnected) return;
+      const rebuilt = renderUserMessage(messages.get(id), value);
+      current.replaceWith(rebuilt);
+    };
     turns.set(id, value); paintTurn(value); return value;
   };
   function paintTurn(value) {
@@ -1031,7 +1073,15 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
     const batchNodes = [], batchMarkdown = new Set(), batchIds = new Set(), addedMessages = [];
     const collector = { append(node) { batchNodes.push(node); } };
     for (const msg of pageMessages || []) {
-      if (turns.has(msg.id)) continue;
+      if (turns.has(msg.id)) {
+        // #56: a message whose turn is already drawn still refreshes the record the turn reads — a turn that began
+        // before the assistant's artifact landed shows it once the page carries it home.
+        const existing = turns.get(msg.id);
+        if (existing?.refreshUser && (Array.isArray(msg.attachments) ? msg.attachments.length : 0) > (existing.attachmentCount ?? 0)) {
+          messages.set(msg.id, msg); existing.refreshUser();
+        }
+        continue;
+      }
       messages.set(msg.id, msg);
       batchIds.add(msg.id);
       addedMessages.push(msg);
@@ -1128,7 +1178,13 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
             const eventMessageIds = new Set((page.events || []).filter(row => row.sequence > cursor).map(row => row.message_id));
             const relevantMessages = pageMessages.filter(msg =>
               turns.has(msg.id) || eventMessageIds.has(msg.id) || unfinished(msg.state) || (!hasOlder && !turns.size));
-            for (const message of relevantMessages) messages.set(message.id, message);
+            for (const message of relevantMessages) {
+              messages.set(message.id, message);
+              // #56: a message that gained an attachment since its turn was drawn (an assistant artifact born bound
+              // to it) redraws the user message it carries, not only the answer the assistant wrote.
+              const existing = turns.get(message.id);
+              if (existing?.refreshUser && (Array.isArray(message.attachments) ? message.attachments.length : 0) > (existing.attachmentCount ?? 0)) existing.refreshUser();
+            }
             for (const row of page.events || []) event(row);
             pending = pageMessages.find(message => unfinished(message.state)) ?? null;
             titlePending = !!page.title_pending;

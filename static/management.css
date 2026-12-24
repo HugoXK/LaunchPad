@@ -169,6 +169,12 @@ body.management-page-mode { overflow: hidden; }
 .management-attachment-thumb, .management-attachment-placeholder { flex-shrink: 0; width: 48px; height: 48px; border-radius: var(--radius-3); background: var(--color-surface-alt); object-fit: cover; }
 .management-attachment-placeholder { display: inline-flex; align-items: center; justify-content: center; color: var(--color-text-muted); font-size: var(--font-size-micro); text-align: center; }
 .management-attachment-audio { flex-shrink: 0; width: 180px; height: 36px; }
+/* A document is previewed in a sandboxed iframe the console owns: no border of its own, a fixed preview height,
+   and a background so an empty document does not look like a hole in the page. */
+.management-attachment-html { flex-shrink: 0; width: 260px; height: 120px; border: 1px solid var(--color-border); border-radius: var(--radius-3); background: #fff; }
+.management-turn-attachment-html { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.management-turn-attachment-html .management-attachment-html { width: 100%; }
+.management-attachment-download { color: var(--color-brand); text-decoration: none; font-size: var(--font-size-micro); }
 .management-attachment-body { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
 .management-attachment-name { min-width: 0; color: var(--color-text); overflow-wrap: anywhere; }
 .management-attachment-error { color: var(--color-danger); overflow-wrap: anywhere; }
