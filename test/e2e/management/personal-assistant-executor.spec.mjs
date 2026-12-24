@@ -11,7 +11,7 @@ async function pairedDevice(f) {
   const created = await f.admin('/api/personal-assistant/devices', 'POST', { label: '工作电脑', harness: 'codex' });
   const response = await fetch(f.h.admin + '/personal-executors/pair', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pairing_token: created.value.pairing_token, cli_version: 'codex-cli 0.0.0-test', protocol_version: 1 }),
+    body: JSON.stringify({ pairing_token: created.value.pairing_token, harness: 'codex', cli_version: 'codex-cli 0.0.0-test', protocol_version: 1 }),
   });
   const value = await response.json();
   const hello = await fetch(f.h.admin + '/personal-executors/hello', {
@@ -52,6 +52,9 @@ test('pairing, routing and answers in the console: the device runs the turn, the
     await expect(panel.getByText('工作电脑 · Codex CLI', { exact: true })).toBeVisible();
     await expect(panel.getByText('在线', { exact: true })).toBeVisible();
     await expect(panel.getByRole('button', { name: '新增设备' })).toBeVisible();
+    // The harness is chosen, not guessed: a Claude Code user picks it here and the pairing command carries it (F4).
+    await expect(panel.getByLabel('新增设备的本机 CLI')).toHaveValue('codex');
+    await expect(panel.getByLabel('新增设备的本机 CLI')).toContainText('Claude Code CLI');
 
     // The preference is saved from the page: the radio pair and the device select drive one PUT.
     await panel.getByLabel('个人本机执行器').check();
@@ -67,7 +70,7 @@ test('pairing, routing and answers in the console: the device runs the turn, the
     await expect(note).toContainText('在线');
     await expect(note.getByRole('link', { name: '设置' })).toHaveAttribute('href', '#/identity/assistant');
 
-    // The turn: the device streams and answers; the page shows the stream, the answer and the tool-receipt authority.
+    // The turn: the device streams and answers; the page shows the stream and the answer from the device's own CLI.
     const message = page.getByLabel('管理消息', { exact: true });
     await expect(message).toBeVisible({ timeout: 10_000 });
     await message.fill('任务现在什么状态？');

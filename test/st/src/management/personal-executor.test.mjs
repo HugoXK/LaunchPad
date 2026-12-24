@@ -22,9 +22,12 @@ async function pairedDevice(admin, h, { harness = 'codex', label = '工作电脑
   const created = await admin('/api/personal-assistant/devices', 'POST', { label, harness });
   assert.equal(created.status, 201);
   const pairing = await device(h, null, '/personal-executors/pair', 'POST', {
-    pairing_token: created.value.pairing_token, cli_version: 'codex-cli 0.0.0-test', protocol_version: 1,
+    pairing_token: created.value.pairing_token, harness, cli_version: 'codex-cli 0.0.0-test', protocol_version: 1,
   });
   assert.equal(pairing.status, 200);
+  // The device states its own harness at pairing: the row keeps what the console guessed only until this moment.
+  const row = (await h.store.pg.sql`SELECT harness FROM personal_executors WHERE id=${created.value.device.id}`)[0];
+  assert.equal(row.harness, harness);
   return { deviceId: created.value.device.id, token: pairing.value.token };
 }
 
@@ -100,18 +103,21 @@ test('device routes take the bearer only: a browser cookie never authenticates t
   assert.equal(badProtocol.status, 400);
 
   const pairing = await device(h, null, '/personal-executors/pair', 'POST', {
-    pairing_token: created.value.pairing_token, cli_version: 'codex-cli 0.0.0-test', protocol_version: 1,
+    pairing_token: created.value.pairing_token, harness: 'codex', cli_version: 'codex-cli 0.0.0-test', protocol_version: 1,
   });
   assert.equal(pairing.status, 200);
   assert.equal(pairing.value.token_type, 'Bearer');
+  // A pairing that does not state its harness is incomplete: the row must not keep a guess.
+  const noHarness = await device(h, null, '/personal-executors/pair', 'POST', { pairing_token: 'x', protocol_version: 1 });
+  assert.equal(noHarness.status, 400);
   // The code is consumed: a replay of the same request issues no second token.
   const replay = await device(h, null, '/personal-executors/pair', 'POST', {
-    pairing_token: created.value.pairing_token, cli_version: 'codex-cli 0.0.0-test', protocol_version: 1,
+    pairing_token: created.value.pairing_token, harness: 'codex', cli_version: 'codex-cli 0.0.0-test', protocol_version: 1,
   });
   assert.ok([401, 409].includes(replay.status));
   assert.ok(replay.value.error === 'pairing_token_invalid' || replay.value.error === 'pairing_token_consumed');
-  // A guess at the code verifies nothing.
-  assert.equal((await device(h, null, '/personal-executors/pair', 'POST', { pairing_token: 'f'.repeat(32), protocol_version: 1 })).status, 401);
+  // A guess at the code verifies nothing (the harness is stated so validation passes and the guess is what fails).
+  assert.equal((await device(h, null, '/personal-executors/pair', 'POST', { pairing_token: 'f'.repeat(32), harness: 'codex', protocol_version: 1 })).status, 401);
 
   // Devices and preferences are the owner's alone: another account sees none of them and can revoke none of them.
   const other = await member('device-reader', {});
@@ -146,8 +152,13 @@ test('a routed turn runs on the device, streams ordered events and never starts 
   assert.equal(turn.input.content, '用一句话说明项目当前的状态');
   assert.equal(turn.harness, 'codex');
   assert.ok(turn.lease_token);
-  // One device, one turn: while this one runs, the next poll answers empty instead of claiming another.
+  // One device, one turn: while this one runs, the next poll answers empty instead of claiming another — and
+  // still counts as liveness: an idle, connected device never crosses the offline threshold (F1).
+  const seenBefore = (await h.store.pg.sql`SELECT last_seen_at FROM personal_executors WHERE id=${paired.deviceId}`)[0].last_seen_at;
+  await new Promise(r => setTimeout(r, 20));
   assert.deepEqual((await claimTurn(h, paired.token, session.epoch)).value, { turns: [] });
+  const seenAfter = (await h.store.pg.sql`SELECT last_seen_at FROM personal_executors WHERE id=${paired.deviceId}`)[0].last_seen_at;
+  assert.ok(seenAfter > seenBefore, 'an idle poll refreshes last_seen_at');
 
   // Ordered events: started, streamed text, the answer. A replay of the last event is an idempotent ack; a jump is a
   // conflict that fences the device.
@@ -164,8 +175,17 @@ test('a routed turn runs on the device, streams ordered events and never starts 
   assert.equal(stolen.value.error, 'executor_lease_lost');
   // A heartbeat keeps the lease alive for a CLI that thinks silently.
   assert.equal((await device(h, paired.token, '/personal-executors/heartbeat', 'POST', { epoch: turn.epoch, lease_token: turn.lease_token })).status, 200);
+  // The sequence is taken atomically: two events with the same seq racing (a timeout retry overlapping the
+  // original) produce exactly one write and one 409 — never two applied events (F7).
+  const raced = await Promise.all([
+    turnEvent(h, paired.token, turn, 3, 'text', { delta: '第一份' }),
+    turnEvent(h, paired.token, turn, 3, 'text', { delta: '第二份' }),
+  ]);
+  assert.deepEqual(raced.map(r => r.status).sort(), [200, 409]);
+  const streamed = (await h.store.pg.sql`SELECT count(*)::int n FROM management_events WHERE message_id=${sent.value.id} AND type='text' AND data::jsonb->>'delta' IN ('第一份','第二份')`)[0].n;
+  assert.equal(streamed, 1);
 
-  assert.deepEqual((await turnEvent(h, paired.token, turn, 3, 'completed', { text: '项目电脑尚未就绪，任务在等待环境。' })).value, { expected_seq: 4 });
+  assert.deepEqual((await turnEvent(h, paired.token, turn, 4, 'completed', { text: '项目电脑尚未就绪，任务在等待环境。' })).value, { expected_seq: 5 });
   const done = await settled(admin, id, sent.value.id);
   assert.equal(done.messages.find(m => m.id === sent.value.id).state, 'completed');
   assert.ok(done.events.some(e => e.message_id === sent.value.id && e.type === 'text' && e.data.delta === '正在读取任务状态'));
@@ -320,12 +340,16 @@ test('a stopped message takes its device turn with it: the device learns from th
 
   const stopped = await admin('/api/management/conversations/' + id + '/messages/' + sent.value.id + '/stop', 'POST', {});
   assert.equal(stopped.value.state, 'stopped');
-  // The message ended; the device's next event is refused and its turn row settles without a reply.
-  const refused = await turnEvent(h, paired.token, turn, 2, 'text', { delta: '还在写' });
-  assert.equal(refused.status, 409);
-  assert.equal(refused.value.error, 'executor_turn_not_active');
+  // The message ended; the heartbeat — the companion's cancellation path — answers the 409 and settles the turn, so
+  // the device kills its CLI within one heartbeat instead of holding it to the timeout (F5).
+  const beat = await device(h, paired.token, '/personal-executors/heartbeat', 'POST', { epoch: session.epoch, lease_token: turn.lease_token });
+  assert.equal(beat.status, 409);
+  assert.equal(beat.value.error, 'executor_turn_not_active');
   const rows = await h.store.pg.sql`SELECT state FROM personal_executor_turns WHERE id=${turn.id}`;
   assert.equal(rows[0].state, 'interrupted');
+  // The turn is spent: the device's next event finds no live turn to write.
+  const refused = await turnEvent(h, paired.token, turn, 2, 'text', { delta: '还在写' });
+  assert.equal(refused.status, 404);
 });
 
 test('a device CLI failure reports its own code; a revoked device settles its queued turn as unavailable', async t => {
@@ -347,6 +371,11 @@ test('a device CLI failure reports its own code; a revoked device settles its qu
   const queued = await send(admin, id, 'personal-revoked', '这条在排队时设备被撤销');
   const revoked = await admin('/api/personal-assistant/devices/' + paired.deviceId, 'DELETE', { confirm: true });
   assert.equal(revoked.value.state, 'revoked');
+  // The preference that pointed at the revoked device is reset server-side (F9): the next message routes to the
+  // platform assistant instead of failing against a device that no longer exists.
+  assert.equal(revoked.value.preference.mode, 'platform_pi');
+  assert.equal(revoked.value.preference.executor_id, null);
+  assert.equal((await admin('/api/personal-assistant')).value.preference.mode, 'platform_pi');
   const after = await admin('/api/management/conversations/' + id + '/events');
   assert.ok(after.value.events.some(e => e.message_id === queued.value.id && e.type === 'error' && e.data.error === 'personal_executor_unavailable'));
   // The device's own requests are refused after revocation.

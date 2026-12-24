@@ -48,9 +48,11 @@ const liveMessageStates = ['queued', 'pending', 'running'];
 
 const pairSchema = obj({
   pairing_token: { ...str, maxLength: 64 },
+  // The harness the paired companion actually runs: the console row is a guess until the device states its own.
+  harness: { type: 'string', enum: ['codex', 'claude_code'] },
   cli_version: { ...str, maxLength: 120 },
   protocol_version: { type: 'integer', minimum: protocolVersion, maximum: protocolVersion },
-}, ['pairing_token']);
+}, ['pairing_token', 'harness']);
 const helloSchema = obj({
   cli_version: { ...str, maxLength: 120 },
   protocol_version: { type: 'integer', minimum: protocolVersion, maximum: protocolVersion },
@@ -166,7 +168,11 @@ export class PersonalExecutorService {
     return { device: executorView(row!), pairing_token: token, pairing_expires_at: new Date(now + pairingTtlMs).toISOString() };
   }
 
-  /** Revokes a device: its bearer token stops authenticating, and its turns settle as unavailable. */
+  /**
+   * Revokes a device: its bearer token stops authenticating, its turns settle as unavailable, and a routing
+   * preference that still points at it is reset to the platform assistant server-side — the console, another tab or
+   * an API caller cannot leave the server bound to a revoked device (#56 review F9).
+   */
   async revokeDevice(actor: ActorContext, id: string, input: Json): Promise<Json> {
     fields(input, ['confirm']);
     if (input.confirm !== true) fail(400, 'confirmation_required');
@@ -174,11 +180,13 @@ export class PersonalExecutorService {
     if (!rows.length) {
       const [row] = await rawRows(this.store.pg.sql`SELECT state FROM personal_executors WHERE id=${id} AND principal_id=${actor.principal_id}`);
       if (!row) fail(404, 'personal_executor_not_found');
-      return { id, state: String(row!.state) };
+      return { id, state: String(row!.state), preference: await this.preference(actor.principal_id) };
     }
     this.store.audit(actor.principal_id, 'personal_executor.device.revoked', id);
+    await this.store.pg.sql`UPDATE personal_assistant_preferences SET mode='platform_pi',executor_id=NULL,revision=revision+1,updated_at=now()
+      WHERE principal_id=${actor.principal_id} AND executor_id=${id} AND mode='personal_executor'`;
     await this.settleDeviceTurns(id, 'personal_executor_unavailable');
-    return { id, state: 'revoked' };
+    return { id, state: 'revoked', preference: await this.preference(actor.principal_id) };
   }
 
   // ---- Device routes (bearer token only; no cookie, no session, no CSRF) --------------------------------------
@@ -202,7 +210,7 @@ export class PersonalExecutorService {
     if (!row) fail(401, 'pairing_token_invalid');
     const bearer = randomBytes(32).toString('hex');
     const rows = await this.store.pg.transaction(async sql => await sql`UPDATE personal_executors SET state='active',token_hash=${digest(bearer)},pairing_hash=NULL,pairing_key=NULL,
-      pairing_expires_at=NULL,cli_version=${body.cli_version === undefined ? null : String(body.cli_version)},connection_epoch=1,last_seen_at=now()
+      pairing_expires_at=NULL,harness=${String(body.harness)},cli_version=${body.cli_version === undefined ? null : String(body.cli_version)},connection_epoch=1,last_seen_at=now()
       WHERE id=${row!.id} AND state='pending' AND pairing_expires_at>now() RETURNING id`);
     // The code was consumed between the read and the claim; a retry of the same request answers unauthorized.
     if (!rows.length) fail(409, 'pairing_token_consumed');
@@ -244,13 +252,19 @@ export class PersonalExecutorService {
    */
   async poll(authorization: string, epochRaw: string | null, write: (value: Json) => Promise<void>): Promise<void> {
     const row = await this.device(authorization);
-    this.checkEpoch(row, epochRaw);
+    const epoch = this.checkEpoch(row, epochRaw);
+    // Every poll is liveness: an idle companion polls every 25s at most, so a connected device never crosses the
+    // offline threshold while it waits (#56 review F1).
+    await this.store.pg.sql`UPDATE personal_executors SET last_seen_at=now() WHERE id=${row.id}`;
     const [busy] = await rawRows(this.store.pg.sql`SELECT 1 FROM personal_executor_turns WHERE executor_id=${row.id} AND state='running' LIMIT 1`);
     if (!busy) {
       const deadline = Date.now() + pollTimeoutMs;
       for (;;) {
-        const claim = await this.claim(row);
-        if (claim) { await write({ turn: claim }); return; }
+        const claimed = await this.claim(String(row.id), epoch);
+        if (claimed.turn) { await write({ turn: claimed.turn }); return; }
+        // The session that opened this poll was replaced (a re-hello) while it waited: refuse the whole poll so the
+        // companion re-hellos instead of holding a claim window under a stale epoch (#56 review F6).
+        if (claimed.epoch === null || claimed.state !== 'active' || claimed.epoch !== epoch) fail(409, 'executor_epoch_stale');
         if (Date.now() >= deadline || this.store.isClosed) break;
         await this.waitForTurn(String(row.id), Math.min(deadline - Date.now(), 1000));
       }
@@ -258,28 +272,40 @@ export class PersonalExecutorService {
     await write({ turns: [] });
   }
 
-  private async claim(device: Row): Promise<Json | undefined> {
+  /**
+   * Claims the oldest queued turn for the caller's session. The claim transaction reads the device's live row, so a
+   * poll opened before a re-hello cannot claim under the epoch the hello replaced: only turns queued for the current
+   * session match, and a moved epoch answers the caller instead of silently missing (#56 review F6).
+   */
+  private async claim(deviceId: string, epoch: number): Promise<{ turn?: Json; epoch: number | null; state: string | null }> {
     const lease = randomBytes(24).toString('hex');
-    const rows = await this.store.pg.transaction(async sql => {
-      const turns = await sql`UPDATE personal_executor_turns SET state='running',lease_token_hash=${digest(lease)},lease_until=${leaseUntil()},connection_epoch=${Number(device.connection_epoch)}
-        WHERE id=(SELECT t.id FROM personal_executor_turns t WHERE t.executor_id=${device.id} AND t.state='queued' ORDER BY t.created_at LIMIT 1)
+    const claimed = await this.store.pg.transaction(async sql => {
+      const turns = await sql`UPDATE personal_executor_turns SET state='running',lease_token_hash=${digest(lease)},lease_until=${leaseUntil()},connection_epoch=${epoch}
+        WHERE id=(SELECT t.id FROM personal_executor_turns t JOIN personal_executors e ON e.id=t.executor_id
+          WHERE t.executor_id=${deviceId} AND t.state='queued' AND e.state='active' AND e.connection_epoch=${epoch} AND t.connection_epoch=${epoch}
+          ORDER BY t.created_at LIMIT 1)
         AND state='queued' RETURNING id,management_message_id,conversation_id`;
-      if (turns.length) await sql`UPDATE personal_executors SET last_seen_at=now() WHERE id=${device.id}`;
-      return turns;
+      const [device] = await sql`SELECT connection_epoch,state FROM personal_executors WHERE id=${deviceId}`;
+      if (turns.length) await sql`UPDATE personal_executors SET last_seen_at=now() WHERE id=${deviceId}`;
+      return { turns: turns as unknown as Row[], epoch: device ? Number(device.connection_epoch) : null, state: device ? String((device as Row).state) : null };
     });
-    if (!rows.length) return undefined;
-    const turn = rows[0]!;
+    if (!claimed.turns.length) return { turn: undefined, epoch: claimed.epoch, state: claimed.state };
+    const turn = claimed.turns[0]!;
     const [message] = await rawRows(this.store.pg.sql`SELECT m.input,c.scope,c.deleted_at FROM management_messages m
       JOIN management_conversations c ON c.id=m.conversation_id WHERE m.id=${String(turn.management_message_id)}`);
     if (!message || message.deleted_at) {
       // The conversation went away while the turn waited: settle it and let the next poll answer empty.
       await this.store.pg.sql`UPDATE personal_executor_turns SET state='interrupted',finished_at=now() WHERE id=${String(turn.id)} AND state='running'`;
-      return undefined;
+      return { turn: undefined, epoch: claimed.epoch, state: claimed.state };
     }
+    const [device] = await rawRows(this.store.pg.sql`SELECT harness FROM personal_executors WHERE id=${deviceId}`);
     return {
-      id: String(turn.id), message_id: String(turn.management_message_id), conversation_id: String(turn.conversation_id),
-      conversation_scope: String(message.scope), input: JSON.parse(String(message.input)), harness: String(device.harness),
-      tools: deviceToolNames, lease_token: lease, lease_until: leaseUntil().toISOString(), epoch: Number(device.connection_epoch),
+      turn: {
+        id: String(turn.id), message_id: String(turn.management_message_id), conversation_id: String(turn.conversation_id),
+        conversation_scope: String(message.scope), input: JSON.parse(String(message.input)), harness: String(device!.harness),
+        tools: deviceToolNames, lease_token: lease, lease_until: leaseUntil().toISOString(), epoch,
+      },
+      epoch: claimed.epoch, state: claimed.state,
     };
   }
 
@@ -307,43 +333,63 @@ export class PersonalExecutorService {
     const device = await this.device(authorization);
     this.checkEpoch(device, body.epoch as number);
     const turn = await this.turnOf(device, '', String(body.lease_token ?? ''));
+    // Liveness renews with the lease: a message that ended (stopped, deleted) fails the heartbeat with the same 409
+    // the next event would answer, so the companion learns of the stop within one heartbeat and stops its CLI instead
+    // of holding the turn to the timeout (#56 review F5).
+    await this.ensureLiveTurn(turn);
     await this.store.pg.sql`UPDATE personal_executor_turns SET lease_until=${leaseUntil()} WHERE id=${turn.id}`;
+    await this.store.pg.sql`UPDATE personal_executors SET last_seen_at=now() WHERE id=${device.id}`;
     return { lease_until: leaseUntil().toISOString() };
   }
 
+  /** A turn whose message ended is interrupted here: the caller answers `executor_turn_not_active`. */
+  private async ensureLiveTurn(turn: Row): Promise<void> {
+    const [row] = await rawRows(this.store.pg.sql`SELECT state FROM management_messages WHERE id=${String(turn.management_message_id)}`);
+    if (row && liveMessageStates.includes(String(row.state))) return;
+    await this.store.pg.sql`UPDATE personal_executor_turns SET state='interrupted',finished_at=now(),lease_token_hash=NULL,lease_until=NULL WHERE id=${turn.id} AND state='running'`;
+    fail(409, 'executor_turn_not_active');
+  }
+
   /**
-   * One turn event, in order. `seq` must continue the turn's `expected_event_seq`; a retry of the last accepted event
-   * (same payload digest) is an idempotent ack, anything else is a 409 that fences the device. Every accepted write
-   * renews the lease, and the text a device sends is redacted before it becomes a management event.
+   * One turn event, in order. The sequence is taken atomically — one conditional `UPDATE ... WHERE state='running'
+   * AND expected_event_seq=<seq>` — so two concurrent requests with the same seq (a timeout retry overlapping the
+   * original) cannot both apply (#56 review F7). A retry of the last accepted event (same payload digest) is an
+   * idempotent ack, anything else is a 409 that fences the device. Every accepted write renews the lease, and the
+   * text a device sends is redacted before it becomes a management event.
    */
   async event(authorization: string, turnId: string, body: Json): Promise<Json> {
     validate(eventSchema, body);
     const device = await this.device(authorization);
     this.checkEpoch(device, body.epoch as number);
     const turn = await this.turnOf(device, turnId, String(body.lease_token ?? ''));
-    const seq = body.seq as number, expected = Number(turn.expected_event_seq);
-    if (seq !== expected) {
-      if (seq === expected - 1 && turn.last_event_digest && digest(JSON.stringify(body)) === String(turn.last_event_digest))
-        return { expected_seq: expected, acked: seq };
+    const seq = body.seq as number;
+    // A message that ended (stopped, deleted, restart-interrupted) takes its turn with it; the device learns from the 409.
+    await this.ensureLiveTurn(turn);
+    const advanced = await this.store.pg.sql`UPDATE personal_executor_turns SET expected_event_seq=expected_event_seq+1,
+      last_event_digest=${digest(JSON.stringify(body))},lease_until=${leaseUntil()}
+      WHERE id=${turn.id} AND state='running' AND expected_event_seq=${seq} RETURNING id`;
+    if (!advanced.length) {
+      const [fresh] = await rawRows(this.store.pg.sql`SELECT state,expected_event_seq,last_event_digest FROM personal_executor_turns WHERE id=${turn.id}`);
+      // The retry of an accepted event: same seq (now expected-1) and the same payload digest — the idempotent ack.
+      if (fresh && String(fresh.state) === 'running' && Number(fresh.expected_event_seq) === seq + 1
+        && String(fresh.last_event_digest) === digest(JSON.stringify(body))) return { expected_seq: seq + 1, acked: seq };
+      if (fresh && String(fresh.state) !== 'running') return fail(409, 'executor_turn_not_active');
       fail(409, 'executor_event_sequence_conflict');
     }
+    await this.store.pg.sql`UPDATE personal_executors SET last_seen_at=now() WHERE id=${device.id}`;
     await this.applyEvent(device, turn, body);
-    return { expected_seq: expected + 1 };
+    return { expected_seq: seq + 1 };
   }
 
   private async applyEvent(device: Row, turn: Row, body: Json): Promise<void> {
     const message = String(turn.management_message_id), type = String(body.type), redactor = configuredRedactor(this.store);
-    // A message that ended (stopped, deleted, restart-interrupted) takes its turn with it; the device learns from the 409.
-    const [row] = await rawRows(this.store.pg.sql`SELECT state FROM management_messages WHERE id=${message}`);
-    if (!row || !liveMessageStates.includes(String(row.state))) {
-      await this.store.pg.sql`UPDATE personal_executor_turns SET state='interrupted',finished_at=now(),lease_token_hash=NULL,lease_until=NULL WHERE id=${turn.id} AND state='running'`;
-      return fail(409, 'executor_turn_not_active');
-    }
-    await this.store.pg.sql`UPDATE personal_executor_turns SET expected_event_seq=${Number(turn.expected_event_seq) + 1},
-      last_event_digest=${digest(JSON.stringify(body))},lease_until=${leaseUntil()} WHERE id=${turn.id}`;
-    await this.store.pg.sql`UPDATE personal_executors SET last_seen_at=now() WHERE id=${device.id}`;
     if (type === 'started') {
-      await setMessageState(this.store, message, 'running');
+      // Only a live message moves to running: a stop that landed between the liveness check above and this write is
+      // never overwritten back (#56 review F7).
+      if (!await setMessageState(this.store, message, 'running', liveMessageStates)) {
+        await this.store.pg.sql`UPDATE personal_executor_turns SET state='interrupted',finished_at=now(),lease_token_hash=NULL,lease_until=NULL WHERE id=${turn.id} AND state='running'`;
+        return fail(409, 'executor_turn_not_active');
+      }
       this.agent.event(message, 'running', {});
       return;
     }
@@ -355,7 +401,7 @@ export class PersonalExecutorService {
     }
     if (type === 'tool_progress') { this.agent.event(message, 'progress', { notice: redactor.text(String(body.notice ?? '')) }); return; }
     if (type === 'completed') {
-      this.agent.event(message, 'reply', { text: redactor.text(String(body.text ?? '')), authority: 'personal executor; see tool receipts' });
+      this.agent.event(message, 'reply', { text: redactor.text(String(body.text ?? '')), authority: 'personal executor' });
       await this.finishTurn(turn, 'completed', ['done', { state: 'completed' }]);
       return;
     }
@@ -464,11 +510,20 @@ export class PersonalExecutorService {
     const [row] = await rawRows(this.store.pg.sql`SELECT lifecycle_revision FROM management_conversations WHERE id=${conversation} AND deleted_at IS NULL`);
     if (!row) return undefined; // The conversation went away under the send: its own path settles the message.
     const turnId = randomId();
+    // The turn is born under the device's live epoch (read inside the insert) and only while the device is still
+    // active: a re-hello or a revocation that lands mid-send cannot leave a queued turn under a dead session.
     const inserted = await this.store.pg.sql`INSERT INTO personal_executor_turns(id,management_message_id,executor_id,principal_id,conversation_id,lifecycle_revision,
       authorization_revision,connection_epoch,state,expected_event_seq,created_at)
-      VALUES(${turnId},${id},${device.id},${actor.principal_id},${conversation},${Number(row.lifecycle_revision)},${actor.authorization_revision},${Number(device.connection_epoch)},'queued',1,now())
+      SELECT ${turnId},${id},${device.id},${actor.principal_id},${conversation},${Number(row.lifecycle_revision)},${actor.authorization_revision},e.connection_epoch,'queued',1,now()
+      FROM personal_executors e WHERE e.id=${device.id} AND e.state='active'
       ON CONFLICT (management_message_id) DO NOTHING RETURNING id`;
-    if (!inserted.length) return undefined; // The message already has its turn (a replayed send).
+    if (!inserted.length) {
+      // A replayed send keeps its turn; a device that vanished under the send fails closed instead of falling back to Pi.
+      const [existing] = await rawRows(this.store.pg.sql`SELECT 1 FROM personal_executor_turns WHERE management_message_id=${id}`);
+      if (existing) return undefined;
+      await this.failMessage(id, 'personal_executor_unavailable');
+      return { id, state: 'failed' };
+    }
     await setMessageState(this.store, id, 'queued', ['pending']);
     this.wake(String(device.id));
     return { id, state: 'queued' };

@@ -69,6 +69,16 @@ test('a successful CLI run streams its lines and reports ok; its failures name t
     // A CLI that never finishes is killed at the turn's deadline instead of hanging the device.
     const stuck = fakeCli(dir, 'codex-stuck', 'sleep 30');
     assert.deepEqual(await runCli('codex', stuck, 'x', () => {}, { timeoutMs: 200 }), { code: 'cli_timeout' });
+    // A fenced turn (stop, delete, reconnect) kills the CLI at once: the device does not keep a child running to
+    // its timeout after the server already answered the turn is gone (#56 review F5).
+    const cancelled = new AbortController();
+    const run = runCli('codex', stuck, 'x', () => {}, { signal: cancelled.signal });
+    await new Promise(resolve => setTimeout(resolve, 120));
+    cancelled.abort();
+    assert.deepEqual(await run, { code: 'cli_stopped' });
+    // An already-aborted signal never lets the child start working.
+    const dead = new AbortController(); dead.abort();
+    assert.deepEqual(await runCli('codex', stuck, 'x', () => {}, { signal: dead.signal }), { code: 'cli_stopped' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

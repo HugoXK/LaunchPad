@@ -275,7 +275,7 @@ BOT_NODE_LABELS=region=cn-east,arch=amd64 \
   node launchpad-personal-executor.mjs run
   ```
 
-  `pair` 消费一次性配对码（10 分钟内有效）并把设备令牌写入 `~/.launchpad-personal-executor.json`；`run` 长轮询领取回合、在本机运行 CLI 并流式回传；`unpair` 删除本地令牌（同时应在控制台撤销该设备）。
+  `pair` 消费一次性配对码（10 分钟内有效）并把设备令牌以仅本用户可读的权限（0600）写入 `~/.launchpad-personal-executor.json`；`run` 长轮询领取回合、在本机运行 CLI 并流式回传（v1 回合只把消息文本交给本机 CLI 作答，不调用平台工具）；`unpair` 删除本地令牌（同时应在控制台撤销该设备）。
 - **本机前置**：`codex` 或 `claude` CLI 已安装且已登录（`run` 启动时检查，未安装/未登录的回合以 `cli_not_found` / `cli_login_required` 明确失败）；可访问控制台地址的出站 HTTPS。配套进程不持有 GitHub 写凭据或模型密钥，设备令牌等同登录凭据，泄露时在控制台撤销设备即可作废。
 - **服务器侧无需新增配置**：设备端点内置于控制面（`/personal-executors/*`，仅设备 Bearer 令牌认证），无新增环境变量、端口或 Compose 服务。设备离线超过 45 秒即判定不可用：路由到它的 Web 控制台消息以 `personal_executor_offline` 明确失败，不会回退到平台模型。
 

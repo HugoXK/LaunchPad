@@ -184,10 +184,10 @@ test.describe('admin-area', () => {
       await page.getByTestId('settings-rerun-onboarding').click();
       await expect(page).toHaveURL(/#\/settings\/onboarding/);
       await expect(page.locator('#onboarding-panel')).toBeVisible();
-      // 个人设置 holds only the 7 pure personal pages for every role; legacy #/storage redirects cleanly to 系统设置 → 存储与清理.
+      // 个人设置 holds only the 8 pure personal pages for every role; legacy #/storage redirects cleanly to 系统设置 → 存储与清理.
       await page.locator('.console-settings-nav').getByRole('link', { name: '个人设置', exact: true }).click();
       const superPersonalNav = page.getByRole('navigation', { name: '个人设置类别' });
-      await expect(superPersonalNav.getByRole('link')).toHaveText(['身份与权限', '我的 Skill', '个人代理与授权', '个人画像', '我的飞书', '个人助手记忆', 'Agent API 与令牌']);
+      await expect(superPersonalNav.getByRole('link')).toHaveText(['身份与权限', '我的 Skill', '个人代理与授权', '个人画像', '我的飞书', '个人助手记忆', 'Agent API 与令牌', '个人本机执行器']);
       await page.goto(h.admin + '/#/storage');
       await expect(page).toHaveURL(/#\/settings\/storage$/);
       await expect(page.locator('#settings-panel')).toBeVisible();
@@ -197,7 +197,7 @@ test.describe('admin-area', () => {
       // On the phone the account menu carries Agent API 与 Skill, 个人设置, and 系统设置.
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(h.admin + '/#/projects');
-      await clickAccountMenuEntry(page, '系统设置', ['个人画像', 'Agent API 与 Skill', '个人设置', '系统设置', '飞书会话']);
+      await clickAccountMenuEntry(page, '系统设置', ['个人画像', 'Agent API 与 Skill', '个人本机执行器', '个人设置', '系统设置', '飞书会话']);
       await expect(page).toHaveURL(/#\/settings\/access$/);
       const picker = page.getByLabel('当前页面', { exact: true });
       await expect(picker).toBeVisible();
@@ -225,7 +225,7 @@ test.describe('admin-area', () => {
 
         await member.setViewportSize({ width: 390, height: 844 });
         await member.goto(h.admin + '/#/projects');
-        await openAccountMenu(member, ['个人画像', 'Agent API 与 Skill', '个人设置', '系统设置', '飞书会话']);
+        await openAccountMenu(member, ['个人画像', 'Agent API 与 Skill', '个人本机执行器', '个人设置', '系统设置', '飞书会话']);
         await expect(member.evaluate(() => document.documentElement.scrollWidth)).resolves.toBeLessThanOrEqual(390);
 
         // Remaining management addresses still open. #/events is not a page.
@@ -274,7 +274,7 @@ test.describe('primary-nav', () => {
       const password = testPassword();
       const created = await admin('/api/users', 'POST', { username: 'nav-member', password, repository_ids: ['101'] });
       expect(created.status).toBe(201);
-      const personal = ['身份与权限', '我的 Skill', '个人代理与授权', '个人画像', '我的飞书', '个人助手记忆', 'Agent API 与令牌'];
+      const personal = ['身份与权限', '我的 Skill', '个人代理与授权', '个人画像', '我的飞书', '个人助手记忆', 'Agent API 与令牌', '个人本机执行器'];
 
       await page.setViewportSize({ width: 1440, height: 900 });
       await login(page, h, 'nav-member', password);
@@ -331,7 +331,7 @@ test.describe('primary-nav', () => {
       await expect(page).toHaveURL(/#\/identity$/);
       const picker = page.getByLabel('当前页面', { exact: true });
       await expect(picker.locator('option')).toHaveText(personal);
-      await clickAccountMenuEntry(page, '系统设置', ['个人画像', 'Agent API 与 Skill', '个人设置', '系统设置', '飞书会话']);
+      await clickAccountMenuEntry(page, '系统设置', ['个人画像', 'Agent API 与 Skill', '个人本机执行器', '个人设置', '系统设置', '飞书会话']);
       await expect(page).toHaveURL(/#\/settings\/access$/);
       await expect(picker.locator('option[value="#/settings/storage"]')).toHaveText('存储与清理');
       await picker.selectOption('#/settings/storage');

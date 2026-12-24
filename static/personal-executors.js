@@ -7,6 +7,7 @@ const PERSONAL_EXECUTOR_HARNESS_NAMES = { codex: 'Codex CLI', claude_code: 'Clau
 const PERSONAL_EXECUTOR_OFFLINE_MS = 45_000;
 
 function personalExecutorStatus(device) {
+  if (device.state === 'pending') return ['待配对', 'neutral'];
   if (device.state !== 'active') return ['已撤销', 'neutral'];
   const seen = Date.parse(device.last_seen_at || '');
   return Number.isFinite(seen) && Date.now() - seen < PERSONAL_EXECUTOR_OFFLINE_MS ? ['在线', 'success'] : ['离线', 'warning'];
@@ -47,13 +48,16 @@ async function renderPersonalExecutorsPage(panel, current) {
     const personalLabel = element('label'); personalLabel.htmlFor = 'personal-mode-personal';
     personalLabel.append(personalInput, element('strong', '个人本机执行器'), note('回合排队给下方选中的设备，由它在本机执行并流式回复。'));
     const deviceSelect = element('select');
-    for (const device of devices) {
+    // Only an active device can take a turn: pending devices are waiting for their pairing code and revoked ones are
+    // filtered out of the list entirely, so the routing choice never offers a device that cannot answer.
+    const activeDevices = devices.filter(d => d.state === 'active');
+    for (const device of activeDevices) {
       const option = element('option', `${device.label} · ${PERSONAL_EXECUTOR_HARNESS_NAMES[device.harness] || device.harness} · ${personalExecutorStatus(device)[0]}`);
       option.value = device.id;
       option.selected = preference.executor_id === device.id;
       deviceSelect.append(option);
     }
-    deviceSelect.disabled = preference.mode !== 'personal_executor' || !devices.length;
+    deviceSelect.disabled = preference.mode !== 'personal_executor' || !activeDevices.length;
     const save = button('保存偏好', async () => {
       if (busy) return;
       busy = true; actionError = ''; savedNotice = ''; paint();
@@ -71,25 +75,34 @@ async function renderPersonalExecutorsPage(panel, current) {
     save.disabled = busy;
     const deviceRow = element('div', '', 'personal-executor-device-row');
     deviceRow.append(element('span', '执行设备'), deviceSelect);
-    form.append(platformLabel, personalLabel, devices.length ? deviceRow : note('还没有配对的设备：先在下方新增一台。'), save);
+    form.append(platformLabel, personalLabel, activeDevices.length ? deviceRow : note('还没有可用的已配对设备：先在下方新增并完成配对。'), save);
     if (savedNotice) form.append(element('p', savedNotice, 'muted'));
     if (actionError) form.append(element('p', actionError, 'view-error'));
     modeCard.append(form);
     panel.append(modeCard);
 
     const devicesCard = card('我的设备', 'h2');
+    // The harness is chosen, not guessed: the row, the pairing command and the turn payload all carry what the user
+    // picked here, corrected at pairing time by what the companion actually runs.
+    const harnessSelect = element('select');
+    harnessSelect.setAttribute('aria-label', '新增设备的本机 CLI');
+    for (const [value, name] of Object.entries(PERSONAL_EXECUTOR_HARNESS_NAMES)) {
+      const option = element('option', name);
+      option.value = value;
+      harnessSelect.append(option);
+    }
     const add = button('＋ 新增设备', async () => {
       if (busy) return;
       busy = true; actionError = ''; paint();
       try {
-        const harness = devices.some(d => d.harness === 'claude_code') && !devices.some(d => d.harness === 'codex') ? 'claude_code' : 'codex';
+        const harness = harnessSelect.value;
         const created = await api('/api/personal-assistant/devices', 'POST', { label: `我的${PERSONAL_EXECUTOR_HARNESS_NAMES[harness]}`, harness });
         devices.push(created.device);
         pairing = { token: created.pairing_token, harness: created.device.harness, expires_at: created.pairing_expires_at };
       } catch (err) { actionError = readErrorText(err); }
       finally { busy = false; paint(); }
     });
-    devicesCard.append(add);
+    devicesCard.append(harnessSelect, add);
     if (!devices.length) devicesCard.append(note('尚未配对任何设备。'));
     for (const device of devices) {
       const [statusText, tone] = personalExecutorStatus(device);
@@ -98,20 +111,23 @@ async function renderPersonalExecutorsPage(panel, current) {
       info.append(element('p', `${device.label} · ${PERSONAL_EXECUTOR_HARNESS_NAMES[device.harness] || device.harness}`), badge(statusText, tone));
       if (device.cli_version) info.append(note(`CLI 版本：${device.cli_version}`));
       info.append(note(`最近在线：${typeof identityTime === 'function' ? identityTime(device.last_seen_at) : (device.last_seen_at || '从未')}`));
-      if (device.state === 'active') {
-        const revoke = button('撤销', async () => {
-          if (busy) return;
-          if (!confirm(`撤销设备「${device.label}」？它的回合会立即结束并标记为不可用。`)) return;
-          busy = true; actionError = ''; paint();
-          try {
-            await api('/api/personal-assistant/devices/' + encodeURIComponent(device.id), 'DELETE', { confirm: true });
-            const index = devices.indexOf(device); if (index >= 0) devices.splice(index, 1);
-            if (preference.executor_id === device.id) { preference.mode = 'platform_pi'; preference.executor_id = null; }
-          } catch (err) { actionError = readErrorText(err); }
-          finally { busy = false; paint(); }
-        }, 'btn-secondary');
-        info.append(revoke);
-      }
+      // A pending device can be cancelled exactly like an active one is revoked: an unpaired row must not linger
+      // until its code expires.
+      const remove = button(device.state === 'pending' ? '取消' : '撤销', async () => {
+        if (busy) return;
+        const verb = device.state === 'pending' ? '取消' : '撤销';
+        if (!confirm(`${verb}设备「${device.label}」？${device.state === 'pending' ? '未使用的配对码会立即作废。' : '它的回合会立即结束并标记为不可用。'}`)) return;
+        busy = true; actionError = ''; paint();
+        try {
+          const revoked = await api('/api/personal-assistant/devices/' + encodeURIComponent(device.id), 'DELETE', { confirm: true });
+          const index = devices.indexOf(device); if (index >= 0) devices.splice(index, 1);
+          // The server reset a preference that pointed at this device (its revision moved with it): the page keeps
+          // the server's answer, not a local guess, so a reload shows what routing really is.
+          if (revoked.preference) { preference.mode = revoked.preference.mode; preference.executor_id = revoked.preference.executor_id; preference.revision = revoked.preference.revision; }
+        } catch (err) { actionError = readErrorText(err); }
+        finally { busy = false; paint(); }
+      }, 'btn-secondary');
+      info.append(remove);
       row.append(info);
       devicesCard.append(row);
     }
@@ -128,9 +144,9 @@ async function renderPersonalExecutorsPage(panel, current) {
 
     const help = card('说明', 'h2');
     help.append(advancedHelp('工作原理与边界',
-      'Web 控制台发送的消息按上方偏好路由：个人模式下排队给所选设备，设备领取回合后在本机运行 CLI 并把回复流回平台；平台保留会话、消息、工具回执、停止与审计。',
+      'Web 控制台发送的消息按上方偏好路由：个人模式下排队给所选设备，设备领取回合后在本机运行 CLI 并把回复流回平台；平台保留会话、消息、停止与审计。',
       '每个设备同一时间只执行一个回合；设备离线或忙时新消息会以明确的错误码失败（personal_executor_offline / executor_busy 等），不会静默改由平台模型回答。',
-      '设备端文本在写入会话前经过平台的脱敏管线；平台工具（查询与命令）由平台代为执行并返回回执，设备本身拿不到 GitHub 写凭据或模型密钥。'));
+      'v1 回合只把消息文本交给本机 CLI 作答，不带平台上下文，也不调用平台工具或产生工具回执；设备端文本写入会话前经过平台脱敏管线，设备本身拿不到 GitHub 写凭据或模型密钥。'));
     panel.append(help);
   };
   paint();

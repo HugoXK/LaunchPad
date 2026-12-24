@@ -10,11 +10,11 @@
 //   node launchpad-personal-executor.mjs run
 //   node launchpad-personal-executor.mjs unpair
 //
-// v1 runs text-only turns: the CLI answers the message's text, and the platform's tool list is documentation for the
-// model behind the CLI, not a bridge the companion drives. Device tokens live in
-// ~/.launchpad-personal-executor.json; treat that file like a login.
+// v1 runs text-only turns: the CLI answers the message's text with no platform context, and the companion does not
+// call the platform's tool proxy or attachments routes — the protocol reserves them for a later version. Device
+// tokens live in ~/.launchpad-personal-executor.json; treat that file like a login.
 import { spawn, spawnSync } from 'node:child_process';
-import { readFile, writeFile, rename } from 'node:fs/promises';
+import { readFile, writeFile, rename, chmod } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { argv, env, exit } from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -67,7 +67,10 @@ async function readConfig() {
 }
 async function writeConfig(config) {
   const path = configPath();
-  await writeFile(path + '.tmp', JSON.stringify(config, null, 2) + '\n');
+  // The file holds a login-equivalent bearer token: it is created 0600, and a temp file an earlier crashed run left
+  // behind is tightened before the rename makes it the live token.
+  await writeFile(path + '.tmp', JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+  await chmod(path + '.tmp', 0o600).catch(() => {});
   await rename(path + '.tmp', path);
 }
 
@@ -91,8 +94,10 @@ function cliVersion(harness, cliPath) {
  * Codex: `codex exec --json` emits JSONL items; the agent's message is item.completed's agent_message text.
  * Claude Code: `claude -p --output-format stream-json --verbose` emits NDJSON; assistant events carry text and the
  * result event carries the final answer.
+ * An `abort` on `signal` kills the child at once: the turn was fenced (stop, delete, reconnect) and the CLI must
+ * not keep running to its timeout (#56 review F5).
  */
-function runCli(harness, cliPath, prompt, emit, { timeoutMs = turnTimeoutMs } = {}) {
+function runCli(harness, cliPath, prompt, emit, { timeoutMs = turnTimeoutMs, signal } = {}) {
   const command = cliPath ?? cliExecutable(harness);
   const args = harness === 'claude_code'
     ? ['-p', prompt, '--output-format', 'stream-json', '--verbose']
@@ -101,8 +106,13 @@ function runCli(harness, cliPath, prompt, emit, { timeoutMs = turnTimeoutMs } = 
     const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '', timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ code: 'cli_timeout' }); }, timeoutMs);
     timer.unref?.();
-    const finish = outcome => { clearTimeout(timer); resolve(outcome); };
-    child.on('error', error => finish(error.code === 'ENOENT' ? { code: 'cli_not_found' } : { code: 'cli_error', reason: String(error.message) }));
+    const onAbort = () => { child.kill('SIGKILL'); };
+    const finish = outcome => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolve(outcome); };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    child.on('error', error => finish(error.code === 'ENOENT' ? { code: 'cli_not_found' } : signal?.aborted ? { code: 'cli_stopped' } : { code: 'cli_error', reason: String(error.message) }));
     child.stderr.on('data', chunk => { stderr += chunk; if (stderr.length > 8_000) stderr = stderr.slice(-8_000); });
     let buffer = '';
     child.stdout.on('data', chunk => {
@@ -116,6 +126,7 @@ function runCli(harness, cliPath, prompt, emit, { timeoutMs = turnTimeoutMs } = 
       }
     });
     child.on('close', exitCode => {
+      if (signal?.aborted) return finish({ code: 'cli_stopped' });
       const tail = stderr.trim();
       if (exitCode === 0) return finish({ code: 'ok' });
       // Both CLIs refuse to run without a login; their words differ, so does ours.
@@ -157,7 +168,9 @@ async function pair() {
   if (!cli.ok) { console.error(`the ${harness} CLI is not installed on this machine (${cli.code}); install and log in to it first`); exit(1); }
   const result = await call(host, null, '/personal-executors/pair', {
     method: 'POST',
-    body: { pairing_token: token, cli_version: cliVersion(harness, arg('cli-path')), protocol_version: protocolVersion },
+    // The harness the device actually runs is stated at pairing, so the server row and every later turn payload
+    // carry it; a mismatch between the console's guess and this machine's real CLI is corrected here.
+    body: { pairing_token: token, harness, cli_version: cliVersion(harness, arg('cli-path')), protocol_version: protocolVersion },
   });
   await writeConfig({ server: host, token: result.token, device_id: result.device_id, harness });
   log(`paired as device ${result.device_id}; token saved to ${configPath()}`);
@@ -201,25 +214,36 @@ async function run() {
   }
 }
 
+/** Codes the server answers when the turn is gone (fenced, stopped, deleted, revoked) and the CLI must stop. */
+const FENCED = new Set(['executor_lease_lost', 'executor_epoch_stale', 'executor_turn_not_active', 'executor_turn_not_found', 'executor_unauthorized']);
+
 /** One claimed turn: run the CLI, stream text, keep the lease alive, report the outcome. */
 async function runTurn(server, token, harness, cliPath, turn, epoch) {
   const { id, lease_token: lease, input } = turn;
-  let seq = 0;
-  const send = async (type, fields = {}) => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await call(server, token, `/personal-executors/turns/${id}/events`, {
-          method: 'POST', body: { epoch, lease_token: lease, seq: ++seq, type, ...fields },
-        });
-      } catch (error) {
-        // A retry of the same event is acked by the server (same payload digest); anything else fences us.
-        if (error instanceof ApiError && error.code === 'executor_event_sequence_conflict' && attempt === 0) {
-          seq--; continue; // resent as the same seq on the next attempt
+  // Events are serialized: each logical event takes its seq when it is created and keeps the exact same body across
+  // retries, and no two posts are ever in flight at once. A lost response therefore replays the same seq — the
+  // server's idempotent ack — instead of renumbering the stream, and streamed text cannot race on the counter
+  // (#56 review F2).
+  let nextSeq = 1, chain = Promise.resolve(), fenced = false;
+  const cancel = new AbortController();
+  const stop = () => { if (!cancel.signal.aborted) cancel.abort(); };
+  const send = (type, fields = {}) => {
+    const seq = nextSeq++;
+    const body = { epoch, lease_token: lease, seq, type, ...fields };
+    const deliver = async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await call(server, token, `/personal-executors/turns/${id}/events`, { method: 'POST', body });
+        } catch (error) {
+          if (error instanceof ApiError && FENCED.has(error.code)) { fenced = true; stop(); throw error; }
+          if (attempt >= 3) throw error;
+          await new Promise(resolve => setTimeout(resolve, 1000));
         }
-        if (attempt >= 3) throw error;
-        await new Promise(resolve => setTimeout(resolve, 1000));
       }
-    }
+    };
+    const result = chain.then(deliver);
+    chain = result.catch(() => {}); // a fenced event ends its own delivery, never the queue behind it
+    return result;
   };
   log(`turn ${id}: message received`);
   const prompt = turnPrompt(input);
@@ -227,16 +251,21 @@ async function runTurn(server, token, harness, cliPath, turn, epoch) {
   let latest = '';
   try {
     await send('started');
+    // The heartbeat is the cancellation path (#56 review F5): a stop or a conversation delete on the platform
+    // answers it with a fencing 409, which kills the local CLI instead of holding it to the timeout.
     heartbeat = setInterval(() => {
       void call(server, token, '/personal-executors/heartbeat', { method: 'POST', body: { epoch, lease_token: lease } })
-        .catch(() => {});
+        .catch(error => {
+          if (error instanceof ApiError && FENCED.has(error.code)) { fenced = true; stop(); }
+        });
     }, heartbeatMs);
     heartbeat.unref?.();
     const outcome = await runCli(harness, cliPath, prompt, event => {
       if (!event) return;
       if (typeof event.final === 'string') latest = event.final;
       else if (typeof event.text === 'string' && event.text) { latest = event.text; void send('text', { delta: event.text }).catch(() => {}); }
-    });
+    }, { signal: cancel.signal });
+    if (fenced) { log(`turn ${id}: fenced by the server; the CLI stopped (${outcome.code})`); return; }
     if (outcome.code !== 'ok') {
       await send('failed', { code: outcome.code, ...(outcome.reason ? { reason: outcome.reason } : {}) });
       log(`turn ${id}: CLI failed (${outcome.code})`);
@@ -246,14 +275,16 @@ async function runTurn(server, token, harness, cliPath, turn, epoch) {
     log(`turn ${id}: answered (${latest.length} chars)`);
   } catch (error) {
     // The lease or epoch was lost mid-turn: the server already fenced the turn; say so and let the loop re-hello.
-    if (error instanceof ApiError && (error.code === 'executor_lease_lost' || error.code === 'executor_epoch_stale' || error.code === 'executor_turn_not_active')) {
+    if (error instanceof ApiError && FENCED.has(error.code)) {
       log(`turn ${id}: fenced by the server (${error.code})`);
       return;
     }
+    if (fenced) { log(`turn ${id}: fenced by the server`); return; }
     try { await send('failed', { code: 'device_error', reason: String(error.message).slice(0, 400) }); } catch { /* fenced already */ }
     log(`turn ${id}: failed (${error.code ?? error.message})`);
   } finally {
     if (heartbeat) clearInterval(heartbeat);
+    stop(); // release the abort listener even on the success path
   }
 }
 
