@@ -51,21 +51,24 @@ const cluster = (timecode, blockTimes) => element([0x1f, 0x43, 0xb6, 0x75],
     ...blockTimes.map(time => element([0xa3],
       Buffer.concat([dataVint(1), (() => { const out = Buffer.alloc(3); out.writeInt16BE(time, 0); return out; })()])))]));
 /** A WebM the recorder a browser uses writes: the header, a segment of unknown size, an Info that carries the default
- * millisecond scale (and a duration only when the test asks for one), a track entry naming the codec, and clusters of
- * 20-millisecond blocks. */
-const webmRecording = (clusters, { duration = null, codec = 'A_OPUS' } = {}) => Buffer.concat([
-  Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), sizeVint(31), element([0x42, 0x86], Buffer.from([0x01])),
-  element([0x42, 0xf7], Buffer.from([0x01])), element([0x42, 0xf2], Buffer.from([0x01])),
-  element([0x42, 0xf3], Buffer.from([0x04])), element([0x42, 0x82], Buffer.from('webm', 'latin1')),
-  element([0x42, 0x87], Buffer.from([0x02])), element([0x42, 0x85], Buffer.from([0x02])),
-  Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
-  element([0x15, 0x49, 0xa9, 0x66], Buffer.concat([
-    element([0x2a, 0xd7, 0xb1], (() => { const out = Buffer.alloc(4); out.writeUInt32BE(1_000_000, 0); return out; })()),
-    ...(duration !== null ? [element([0x44, 0x89], (() => { const out = Buffer.alloc(4); out.writeFloatBE(duration, 0); return out; })())] : []),
-  ])),
-  element([0x16, 0x54, 0xae, 0x6b], element([0xae], Buffer.concat([element([0xd7], dataVint(1)), element([0x86], Buffer.from(codec, 'latin1'))]))),
-  ...clusters,
-]);
+ * millisecond scale (and a duration only when the test asks for one), a track entry naming its type and codec, and
+ * clusters of 20-millisecond blocks. */
+const webmRecording = (clusters, { duration = null, codec = 'A_OPUS', docType = 'webm', trackType = 2 } = {}) => {
+  const header = Buffer.concat([element([0x42, 0x86], Buffer.from([0x01])),
+    element([0x42, 0xf7], Buffer.from([0x01])), element([0x42, 0xf2], Buffer.from([0x01])),
+    element([0x42, 0xf3], Buffer.from([0x04])), element([0x42, 0x82], Buffer.from(docType, 'latin1')),
+    element([0x42, 0x87], Buffer.from([0x02])), element([0x42, 0x85], Buffer.from([0x02]))]);
+  return Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), sizeVint(header.length), header,
+    Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
+    element([0x15, 0x49, 0xa9, 0x66], Buffer.concat([
+      element([0x2a, 0xd7, 0xb1], (() => { const out = Buffer.alloc(4); out.writeUInt32BE(1_000_000, 0); return out; })()),
+      ...(duration !== null ? [element([0x44, 0x89], (() => { const out = Buffer.alloc(4); out.writeFloatBE(duration, 0); return out; })())] : []),
+    ])),
+    element([0x16, 0x54, 0xae, 0x6b], element([0xae], Buffer.concat([element([0xd7], dataVint(1)), element([0x83], Buffer.from([trackType])), element([0x86], Buffer.from(codec, 'latin1'))]))),
+    ...clusters,
+  ]);
+};
 /** The one-recorder-cluster form: `count` blocks of 20 ms from the cluster's own timecode. */
 const webm = (seconds, options = {}) => webmRecording([cluster(0, Array.from({ length: Math.max(1, Math.round(seconds * 50)) }, (_, index) => index * 20))], options);
 
@@ -163,6 +166,11 @@ test('the five formats are told by their own bytes, and a codec or brand this sl
   // A WebM of a codec that is not Opus, an Ogg of FLAC, a video MP4, a text file and a PNG: none of them is a
   // recording this slice takes, whatever the request calls them.
   assert.equal(detectedAudioMime(webm(0.02, { codec: 'A_VORBIS' })), null);
+  // A Matroska of the same shape is a different container, and a picture track is a refusal whatever else the
+  // container carries; a document without a track for its sound is sound with nowhere to belong.
+  assert.equal(detectedAudioMime(webm(0.02, { docType: 'matroska' })), null);
+  assert.equal(detectedAudioMime(webm(0.02, { trackType: 1 })), null);
+  assert.equal(detectedAudioMime(webmRecording([]).subarray(0, webmRecording([]).indexOf(Buffer.from([0x16, 0x54, 0xae, 0x6b])))), null);
   assert.equal(detectedAudioMime(oggFlac), null);
   assert.equal(detectedAudioMime(mp4Video), null);
   assert.equal(detectedAudioMime(Buffer.from('just words', 'utf8')), null);
@@ -266,7 +274,10 @@ test('a recording is refused for what its bytes are, how long they say they are,
   await refuse(mp4Video, { filename: 'clip.mp4', type: 'audio/mp4' }, 415, 'attachment_unsupported_type');
   await refuse(oggFlac, { filename: 'song.ogg', type: 'audio/ogg' }, 415, 'attachment_unsupported_type');
   await refuse(Buffer.from('a voice note', 'utf8'), { filename: 'note.txt', type: 'text/plain' }, 415, 'attachment_unsupported_type');
-  // The declared type disagrees with the bytes.
+  // A Matroska of Opus and a WebM with a picture track: not recordings this slice takes, whatever they are called.
+  await refuse(webm(1, { docType: 'matroska' }), { filename: 'note.mkv', type: 'video/webm' }, 415, 'attachment_unsupported_type');
+  await refuse(webm(1, { trackType: 1 }), { filename: 'clip.webm', type: 'video/webm' }, 415, 'attachment_unsupported_type');
+  // The declared type disagrees with the bytes, and is not one of the bytes' own container's aliases.
   await refuse(webm(2), { filename: 'note.wav', type: 'audio/wav' }, 400, 'attachment_invalid', 'declared_mismatch');
   // A header alone is not a recording.
   await refuse(Buffer.alloc(0), { filename: 'empty.webm' }, 400, 'attachment_invalid', 'empty');
@@ -280,6 +291,28 @@ test('a recording is refused for what its bytes are, how long they say they are,
   // Nothing of the refusals was kept.
   assert.deepEqual(await rows(f, id), []);
   assert.deepEqual(files(f), []);
+});
+
+test('a file an operating system names by a container alias is the recording its bytes say it is', async t => {
+  const f = await managementFixture(t), { admin } = f;
+  const id = await conversation(admin);
+  // Browsers and operating systems name these files by what their containers are called elsewhere: a .webm is
+  // video/webm, a .wav is audio/x-wav, an .m4a is audio/x-m4a, an .mp3 is audio/mp3, an .opus is audio/opus. The
+  // bytes stay the judge of what the recording is; the alias is only the file's own name for the same container.
+  for (const [data, filename, type, mime] of [
+    [webm(1), 'note.webm', 'video/webm', 'audio/webm'],
+    [wavRecording(1), 'note.wav', 'audio/x-wav', 'audio/wav'],
+    [mp4Recording(1), 'note.m4a', 'audio/x-m4a', 'audio/mp4'],
+    [mp3Recording(1), 'note.mp3', 'audio/mp3', 'audio/mpeg'],
+    [oggRecording(1), 'note.opus', 'audio/opus', 'audio/ogg'],
+  ]) {
+    const uploaded = await upload(f, admin, id, data, { filename, type });
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.value));
+    assert.equal(uploaded.value.kind, 'audio');
+    assert.equal(uploaded.value.mime, mime);
+  }
+  // An alias of a different container is still a disagreement about the bytes, and is refused as one.
+  await refusedUpload(f, admin, id, wavRecording(1), { filename: 'note.webm', type: 'video/webm' }, 400, 'attachment_invalid', 'declared_mismatch');
 });
 
 test('a message binds at most two recordings, and a voice-only message needs a ready transcript', async t => {

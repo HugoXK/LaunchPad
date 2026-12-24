@@ -139,6 +139,10 @@ services:
       BOT_STORAGE_SCAN_TIME: "${BOT_STORAGE_SCAN_TIME:-04:00}"
       BOT_STORAGE_SCAN_TIMEZONE: "${BOT_STORAGE_SCAN_TIMEZONE:-Asia/Shanghai}"
       BOT_COMMAND_TIMEOUT_MAX_SECONDS: "${BOT_COMMAND_TIMEOUT_MAX_SECONDS:-600}"
+      # Speech transcription service for console voice messages (#56): the deployment's own endpoint, and a token
+      # file the deployment mounts into the container when the service needs one.
+      BOT_SPEECH_TRANSCRIBE_URL: "${BOT_SPEECH_TRANSCRIBE_URL:-}"
+      BOT_SPEECH_TRANSCRIBE_TOKEN_FILE: "${BOT_SPEECH_TRANSCRIBE_TOKEN_FILE:-}"
       # Unified SSH control-plane tunnel limits (#1434): sized for interactive ssh & -L/-R/-D port forwarding.
       BOT_SSH_TUNNEL_PER_GRANT: "${BOT_SSH_TUNNEL_PER_GRANT:-32}"
       BOT_SSH_TUNNEL_PER_COMPUTER: "${BOT_SSH_TUNNEL_PER_COMPUTER:-64}"

@@ -84,7 +84,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
   const attachmentList = document.createElement('ul');
   attachmentList.className = 'management-attachments'; attachmentList.setAttribute('aria-label', '已添加的图片与录音'); attachmentList.hidden = true;
   const picker = document.createElement('input');
-  picker.type = 'file'; picker.accept = 'image/png,image/jpeg,image/webp,audio/webm,audio/ogg,audio/mp4,audio/mpeg,audio/wav'; picker.multiple = true; picker.hidden = true;
+  picker.type = 'file'; picker.accept = 'image/png,image/jpeg,image/webp,audio/webm,video/webm,audio/ogg,audio/opus,audio/mp4,audio/m4a,audio/x-m4a,audio/aac,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,.webm,.ogg,.opus,.m4a,.mp3,.wav'; picker.multiple = true; picker.hidden = true;
   picker.className = 'management-attachment-picker'; picker.tabIndex = -1; picker.setAttribute('aria-hidden', 'true');
   const attach = button('添加附件', () => picker.click(), 'quiet management-attach');
   attach.setAttribute('aria-label', '添加附件'); attach.disabled = true;
@@ -104,11 +104,20 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
   async function startRecording() {
     if (!conversationIdle() || recorder || recordingEntry) return;
     record.disabled = true;
+    const generation = scopeGeneration;
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
     catch (err) {
       showError(Object.assign(new Error(err?.name === 'NotAllowedError' ? '麦克风权限被拒绝，请在浏览器地址栏的权限设置中允许后重试。' : '无法访问麦克风，请确认设备可用后重试。'), { code: 'microphone_unavailable' }));
       record.disabled = false;
+      return;
+    }
+    // The composer may have been disposed, or its conversation switched away, while the permission prompt stood
+    // open: the microphone that answer opened belongs to nobody, so its tracks stop here instead of a recording
+    // starting on a composer that no longer shows it.
+    if (disposed || generation !== scopeGeneration) {
+      stream.getTracks().forEach(track => track.stop());
+      if (!disposed) record.disabled = false;
       return;
     }
     const mime = recordingMime();
@@ -1457,7 +1466,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
     draft(text) { message.value = text; if (conversation) drafts.set(conversation, text); message.focus(); },
     setRecommendations(items) { syncRecommendations(items); },
     applyOnboarding() { return applyQueuedOnboarding(); },
-    dispose() { disposed = true; scopeGeneration++; streamController?.abort(); olderController?.abort(); olderController = null;
+    dispose() { disposed = true; scopeGeneration++; stopRecording(); streamController?.abort(); olderController?.abort(); olderController = null;
       for (const entry of attachments.splice(0)) {
         if (entry.state === 'ready') void api(endpoint + '/resources/' + encodeURIComponent(entry.resource_id), 'DELETE').catch(() => {});
       }
