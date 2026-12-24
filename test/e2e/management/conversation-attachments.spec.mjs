@@ -56,7 +56,7 @@ test('a picture is attached, previewed, removed before sending, and shown with i
     // stand in the way of the message box.
     await choose([file('diagram.svg', 'image/svg+xml', svg)]);
     await expect(list.locator('.management-attachment')).toHaveAttribute('data-state', 'failed');
-    await expect(list.getByRole('alert')).toHaveText('只支持 PNG、JPEG、WebP 图片或 WebM/Opus、Ogg/Opus、MP4/AAC、MP3、WAV 录音，未添加。');
+    await expect(list.getByRole('alert')).toHaveText('只支持 PNG、JPEG、WebP 图片、WebM/Opus、Ogg/Opus、MP4/AAC、MP3、WAV 录音或 HTML 文档，未添加。');
     await expect(page.getByRole('button', { name: '重试上传 diagram.svg', exact: true })).toBeVisible();
     await expect(send).toBeEnabled();
     expect(await rows()).toBe(0);
