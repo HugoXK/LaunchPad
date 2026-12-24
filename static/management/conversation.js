@@ -82,42 +82,139 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
   // #56: console image attachments. A picture is uploaded the moment it is chosen, shown as a thumbnail, and sent by id
   // with the message; the server decides what it accepts, so every refusal is shown next to the file it refused.
   const attachmentList = document.createElement('ul');
-  attachmentList.className = 'management-attachments'; attachmentList.setAttribute('aria-label', '已添加的图片'); attachmentList.hidden = true;
+  attachmentList.className = 'management-attachments'; attachmentList.setAttribute('aria-label', '已添加的图片与录音'); attachmentList.hidden = true;
   const picker = document.createElement('input');
-  picker.type = 'file'; picker.accept = 'image/png,image/jpeg,image/webp'; picker.multiple = true; picker.hidden = true;
+  picker.type = 'file'; picker.accept = 'image/png,image/jpeg,image/webp,audio/webm,audio/ogg,audio/mp4,audio/mpeg,audio/wav'; picker.multiple = true; picker.hidden = true;
   picker.className = 'management-attachment-picker'; picker.tabIndex = -1; picker.setAttribute('aria-hidden', 'true');
-  const attach = button('添加图片', () => picker.click(), 'quiet management-attach');
-  attach.setAttribute('aria-label', '添加图片'); attach.disabled = true;
-  controls.append(attach, stopButton, send); footer.append(element('span', '支持 Markdown · Ctrl / ⌘ + Enter 发送', 'muted'), controls);
+  const attach = button('添加附件', () => picker.click(), 'quiet management-attach');
+  attach.setAttribute('aria-label', '添加附件'); attach.disabled = true;
+  // #56: voice. One recording at a time, in the format the browser records best, stopped by the person or by the
+  // ten-minute design limit. The recorder itself never starts on a page the composer is not ready for.
+  const record = button('录音', () => { void startRecording(); }, 'quiet management-record');
+  record.setAttribute('aria-label', '开始录音'); record.disabled = true;
+  const recordingMime = () => ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(type => window.MediaRecorder?.isTypeSupported?.(type)) ?? null;
+  if (!recordingMime() || !navigator.mediaDevices?.getUserMedia) record.hidden = true;
+  let recorder = null, recordingEntry = null, recordingTimer = null;
+  // #56: the composer's own attachment state — the entries the person added, their ids, and whether this deployment
+  // runs a speech transcription service. The list itself is what uploadAttachment() appends to.
+  const attachments = [];
+  let attachmentKey = 0, transcriptionConfigured = false;
+  const readyAttachments = () => attachments.filter(entry => entry.state === 'ready');
+  const resourceUrl = id => id ? endpoint + '/resources/' + encodeURIComponent(id) : null;
+  async function startRecording() {
+    if (!conversationIdle() || recorder || recordingEntry) return;
+    record.disabled = true;
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (err) {
+      showError(Object.assign(new Error(err?.name === 'NotAllowedError' ? '麦克风权限被拒绝，请在浏览器地址栏的权限设置中允许后重试。' : '无法访问麦克风，请确认设备可用后重试。'), { code: 'microphone_unavailable' }));
+      record.disabled = false;
+      return;
+    }
+    const mime = recordingMime();
+    const entry = { key: ++attachmentKey, name: '', size: 0, state: 'recording', kind: 'audio', file: null };
+    try { recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
+    catch { recorder = new MediaRecorder(stream); }
+    // The name and type are decided by the recorder the person's browser chose, before it is closed over.
+    const actualMime = recorder.mimeType || mime || 'audio/webm';
+    recordingEntry = entry; attachments.push(entry);
+    const started = Date.now();
+    const chunks = [];
+    recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
+    // The design's hard limit stops the recording itself: nothing longer is ever uploaded.
+    const limit = window.setTimeout(() => { if (recorder?.state === 'recording') recorder.stop(); }, 600_000);
+    recorder.onstop = () => {
+      window.clearTimeout(limit); window.clearInterval(recordingTimer);
+      stream.getTracks().forEach(track => track.stop());
+      recorder = null;
+      const index = attachments.indexOf(entry);
+      if (index >= 0 && chunks.length) {
+        const extension = actualMime.includes('mp4') ? 'm4a' : 'webm';
+        const stamp = new Date(); const pad = value => String(value).padStart(2, '0');
+        const name = `录音-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}.${extension}`;
+        entry.file = new File(chunks, name, { type: actualMime.split(';')[0] });
+        entry.name = name;
+        void uploadAttachment(entry.file, entry);
+      } else if (index >= 0) {
+        attachments.splice(index, 1);
+      }
+      recordingEntry = null; renderAttachments();
+    };
+    recorder.start(250);
+    recordingTimer = window.setInterval(() => {
+      const seconds = Math.round((Date.now() - started) / 1000);
+      const label = attachmentList.querySelector(`.management-attachment[data-attachment-key="${entry.key}"] [data-recording-time]`);
+      if (label) label.textContent = '已录音 ' + seconds + ' 秒';
+    }, 1000);
+    renderAttachments();
+  }
+  function stopRecording() {
+    if (recorder?.state === 'recording') recorder.stop();
+  }
+  controls.append(attach, record, stopButton, send); footer.append(element('span', '支持 Markdown · Ctrl / ⌘ + Enter 发送', 'muted'), controls);
   input.append(recommendationBar, attachmentList, picker, message, footer); main.append(input);
   const attachmentFailures = {
-    attachment_too_large: '图片超过 10 MiB 上限，未添加。',
+    attachment_too_large: '图片超过 10 MiB、录音超过 25 MiB 上限，未添加。',
     attachment_too_large_dimensions: '图片像素尺寸超过上限（4000 万像素、长边 12000 像素），未添加。',
-    attachment_unsupported_type: '只支持 PNG、JPEG、WebP 图片，未添加。',
-    attachment_invalid: '图片文件不完整、已损坏或与声明的类型不一致，未添加。',
+    attachment_unsupported_type: '只支持 PNG、JPEG、WebP 图片或 WebM/Opus、Ogg/Opus、MP4/AAC、MP3、WAV 录音，未添加。',
+    attachment_invalid: '文件不完整、已损坏或与声明的类型不一致，未添加。',
     attachment_invalid_dimensions: '读不出图片的像素尺寸，文件可能已损坏，未添加。',
-    attachment_quota_exceeded: '图片存储额度已满，请先发送或移除已添加的图片。',
-    attachment_too_many: '一条消息最多 8 张图片、合计 30 MiB，未添加。',
-    attachment_not_found: '图片已失效，请重新添加。',
-    attachment_already_bound: '这张图片已经随另一条消息发送。',
-    attachment_bound: '这张图片已经随消息发送，不能移除。',
+    attachment_invalid_duration: '读不出录音的时长，文件可能已损坏，未添加。',
+    attachment_invalid_length: '录音超过 10 分钟上限，未添加。',
+    attachment_quota_exceeded: '附件存储额度已满，请先发送或移除已添加的附件。',
+    attachment_too_many: '一条消息最多 8 个附件（录音最多 2 条）、合计 30 MiB，未添加。',
+    attachment_not_found: '附件已失效，请重新添加。',
+    attachment_already_bound: '这个附件已经随另一条消息发送。',
+    attachment_bound: '这个附件已经随消息发送，不能移除。',
     attachment_upload_aborted: '上传中断，请重试。',
-    conversation_not_found: '会话已不存在，图片未添加。',
-    login_required: '登录已过期，请重新登录后再添加图片。',
+    conversation_not_found: '会话已不存在，附件未添加。',
+    login_required: '登录已过期，请重新登录后再添加附件。',
+    transcription_unavailable: '当前部署没有配置语音转写服务。',
+    transcription_in_progress: '已有一条录音正在转写，请稍候。',
+    transcription_not_audio: '只有录音可以转写。',
   };
   // A refusal that names its reason in `detail` is told apart from the others of its code.
   const attachmentErrorText = err => {
     const reason = err?.detail?.reason;
     const key = err?.code === 'attachment_too_large' && reason === 'dimensions' ? 'attachment_too_large_dimensions'
       : err?.code === 'attachment_invalid' && reason === 'unreadable_dimensions' ? 'attachment_invalid_dimensions'
-        : err?.code;
+        : err?.code === 'attachment_invalid' && reason === 'unreadable_duration' ? 'attachment_invalid_duration'
+          : err?.code === 'attachment_invalid' && reason === 'duration' ? 'attachment_invalid_length'
+            : err?.code;
     return attachmentFailures[key] || readErrorText(err);
   };
   const attachmentSize = bytes => bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MiB' : Math.max(1, Math.round(bytes / 1024)) + ' KiB';
-  const resourceUrl = id => /^[a-zA-Z0-9_-]{2,120}$/.test(String(id ?? '')) ? endpoint + '/resources/' + encodeURIComponent(String(id)) : null;
-  const attachments = [];
-  let attachmentKey = 0;
-  const readyAttachments = () => attachments.filter(entry => entry.state === 'ready');
+  const durationText = seconds => {
+    const value = Math.max(0, Math.round(Number(seconds) || 0));
+    return Math.floor(value / 60) + ' 分 ' + (value % 60) + ' 秒';
+  };
+  /** A recording's transcript is the person's own reading of what they said: the button names what it starts, and
+   * the text it lands in is always one the person can edit before it is sent (#56). */
+  const transcriptionTexts = {
+    idle: '转写录音并发送原文到语音转写服务',
+    running: '正在转写…',
+    ready: '已转写',
+    failed: '转写失败，可重试',
+  };
+  async function transcribeAttachment(entry) {
+    if (entry.state !== 'ready' || !entry.resource_id || entry.transcriptState === 'running') return;
+    entry.transcriptState = 'running'; entry.transcriptError = null; renderAttachments();
+    try {
+      const started = await api(endpoint + '/resources/' + encodeURIComponent(entry.resource_id) + '/transcribe', 'POST', {});
+      if (started.state === 'ready' && typeof started.text !== 'string') {
+        // The attempt landed ready without carrying its text: the transcript endpoint is where the text is read.
+        const transcript = await api(endpoint + '/resources/' + encodeURIComponent(entry.resource_id) + '/transcript');
+        entry.transcript = typeof transcript.text === 'string' ? transcript.text : null;
+      } else if (typeof started.text !== 'string') {
+        entry.transcript = null;
+      }
+      entry.transcriptState = String(started.state) === 'ready' ? 'ready' : 'failed';
+      entry.transcriptError = started.error ?? null;
+    } catch (err) {
+      entry.transcriptState = 'failed'; entry.transcriptError = attachmentErrorText(err);
+    }
+    renderAttachments();
+  }
   function renderAttachments() {
     attachmentList.hidden = !attachments.length;
     // The list is rebuilt, so the control the person is on is looked up again by its entry: an upload that finishes
@@ -128,19 +225,63 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
     attachmentList.replaceChildren(...attachments.map(entry => {
       const item = element('li', '', 'management-attachment'); item.dataset.state = entry.state; item.dataset.attachmentKey = String(entry.key);
       const body = element('div', '', 'management-attachment-body');
+      if (entry.state === 'recording') {
+        // A recording in progress is its own preview: the time it has taken and the one control it accepts.
+        item.classList.add('management-attachment-recording');
+        const pulse = element('span', '', 'management-recording-dot'); pulse.setAttribute('aria-hidden', 'true');
+        const time = element('span', '已录音 0 秒', 'management-attachment-name'); time.dataset.recordingTime = 'true';
+        const stop = button('停止录音', () => stopRecording(), 'quiet management-attachment-retry');
+        stop.setAttribute('aria-label', '停止录音');
+        body.append(time, element('span', '最长 10 分钟，到时自动停止', 'muted'));
+        item.append(pulse, body, stop);
+        return item;
+      }
       const url = entry.state === 'ready' ? resourceUrl(entry.resource_id) : null;
-      if (url) {
+      if (url && entry.kind === 'audio') {
+        // The browser's own player plays the recording back for the person who made it, from their own read of it.
+        const player = document.createElement('audio'); player.className = 'management-attachment-audio'; player.controls = true;
+        player.preload = 'metadata'; player.src = url; player.setAttribute('aria-label', '试听 ' + entry.name);
+        item.append(player);
+      } else if (url) {
         const thumb = document.createElement('img'); thumb.className = 'management-attachment-thumb'; thumb.src = url; thumb.alt = entry.name; thumb.loading = 'lazy'; thumb.decoding = 'async';
         item.append(thumb);
       } else item.append(element('span', entry.state === 'uploading' ? '上传中…' : '未添加', 'management-attachment-placeholder'));
-      body.append(element('span', entry.name + ' · ' + attachmentSize(entry.size), 'management-attachment-name'));
+      body.append(element('span', entry.name + ' · ' + attachmentSize(entry.size) + (entry.kind === 'audio' && entry.duration ? ' · ' + durationText(entry.duration) : ''), 'management-attachment-name'));
       if (entry.state === 'failed') {
         const reason = element('span', entry.error, 'management-attachment-error'); reason.setAttribute('role', 'alert'); body.append(reason);
         const retry = button('重试', () => { void uploadAttachment(entry.file, entry); }, 'quiet management-attachment-retry');
         retry.setAttribute('aria-label', '重试上传 ' + entry.name); body.append(retry);
       }
+      // #56: a voice recording a deployment can transcribe offers its own button, and the transcript it lands in
+      // stays with the entry: the person reads it, fills the composer with it, and sends what they meant to say.
+      if (entry.state === 'ready' && entry.kind === 'audio') {
+        const state = entry.transcriptState ?? 'idle';
+        if (transcriptionConfigured && state !== 'ready') {
+          const transcribe = button(state === 'running' ? transcriptionTexts.running : '转写', () => { void transcribeAttachment(entry); },
+            'quiet management-attachment-retry');
+          transcribe.setAttribute('aria-label', transcriptionTexts.idle);
+          if (state === 'running') transcribe.disabled = true;
+          if (state === 'failed') transcribe.classList.add('management-attachment-transcript-retry');
+          body.append(transcribe);
+          if (state === 'failed' && entry.transcriptError) {
+            const failure = element('span', entry.transcriptError, 'management-attachment-error'); failure.setAttribute('role', 'alert'); body.append(failure);
+          }
+        }
+        if (state === 'ready' && typeof entry.transcript === 'string') {
+          const transcript = element('blockquote', entry.transcript, 'management-attachment-transcript');
+          body.append(transcript);
+          const fill = button('填入输入框', () => {
+            message.value = entry.transcript; message.focus(); updateBusy();
+            try { message.setSelectionRange(message.value.length, message.value.length); } catch { /* Selection range unsupported. */ }
+          }, 'quiet management-attachment-retry');
+          fill.setAttribute('aria-label', '把转写文本填入输入框，发送前可修改');
+          body.append(fill);
+        } else if (!transcriptionConfigured) {
+          body.append(element('span', '该部署未配置语音转写：录音无法被助手理解，请同时输入文字。', 'muted'));
+        }
+      }
       const remove = button('移除', () => { void removeAttachment(entry); }, 'quiet management-attachment-remove');
-      remove.setAttribute('aria-label', '移除图片 ' + entry.name); body.append(remove);
+      remove.setAttribute('aria-label', '移除' + (entry.kind === 'audio' ? '录音 ' : '图片 ') + entry.name); body.append(remove);
       item.append(body);
       return item;
     }));
@@ -161,9 +302,13 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
   }
   async function uploadAttachment(file, again = null) {
     if (!conversation || disposed) return;
-    const entry = again ?? { key: ++attachmentKey, name: file.name || '图片', size: file.size, state: 'uploading', file };
+    const entry = again ?? { key: ++attachmentKey, name: file.name || '附件', size: file.size, state: 'uploading', file };
     if (again) { entry.state = 'uploading'; entry.error = null; } else attachments.push(entry);
-    if (!again && attachments.filter(item => item.state !== 'failed').length > 8) {
+    // The same limits the server binds a message by, told before an upload is started: eight attachments, two of
+    // them recordings. A recording still in the composer counts with the ones that already finished.
+    const pending = attachments.filter(item => item.state !== 'failed');
+    const audio = pending.filter(item => item.kind === 'audio' || (item.file?.type || '').startsWith('audio/'));
+    if (!again && (pending.length > 8 || audio.length > 2)) {
       entry.state = 'failed'; entry.error = attachmentFailures.attachment_too_many; renderAttachments(); return;
     }
     renderAttachments();
@@ -175,7 +320,7 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
       try { value = await response.json(); } catch { /* A gateway page instead of the service's answer is a failure below. */ }
       if (!response.ok) throw Object.assign(new Error(`${response.status} · ${value?.error ?? 'attachment_upload_failed'}`), { status: response.status, code: value?.error, detail: value?.detail });
       if (disposed || !alive(generation) || conversation !== id || !attachments.includes(entry)) {
-        // The conversation changed while the picture was uploading, or the person removed it: it belongs to the one it was
+        // The conversation changed while the attachment was uploading, or the person removed it: it belongs to the one it was
         // uploaded to, not to this composer, so it is removed again instead of being sent with a message of another
         // conversation. An upload nobody sends is swept by the server after a day.
         try { await api(endpoint + '/resources/' + encodeURIComponent(value.resource_id), 'DELETE'); } catch { /* Swept after a day. */ }
@@ -183,15 +328,20 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
         return;
       }
       entry.state = 'ready'; entry.resource_id = value.resource_id; entry.name = value.filename || entry.name; entry.size = Number(value.bytes ?? file.size); entry.mime = value.mime;
+      entry.kind = value.kind === 'audio' ? 'audio' : 'image';
+      entry.duration = value.kind === 'audio' ? Number(value.duration ?? entry.duration ?? 0) || null : null;
+      entry.transcriptState = value.kind === 'audio' ? String(value.transcript_state ?? 'none') === 'ready' ? 'ready' : 'idle' : null;
     } catch (err) {
       if (attachments.includes(entry)) { entry.state = 'failed'; entry.error = attachmentErrorText(err); }
     }
     if (!disposed) renderAttachments();
   }
   const uploadFiles = files => { for (const file of files) void uploadAttachment(file); };
-  // Pictures uploaded for the conversation that is open belong to it: they leave the composer with it, on the server too.
-  // One that is still uploading is removed by its own answer, which finds the composer it was meant for gone.
+  // Attachments uploaded for the conversation that is open belong to it: they leave the composer with it, on the
+  // server too. One that is still uploading is removed by its own answer, which finds the composer it was meant for
+  // gone. A recording still in progress stops with the composer it belonged to.
   function dropAttachments() {
+    stopRecording();
     for (const entry of attachments.splice(0)) {
       if (entry.state === 'ready') void api(endpoint + '/resources/' + encodeURIComponent(entry.resource_id), 'DELETE').catch(() => {});
     }
@@ -392,9 +542,17 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
     const composerDisabled = opening || !conversation;
     message.disabled = composerDisabled;
     attach.disabled = composerDisabled;
+    record.disabled = composerDisabled || !!recorder;
     for (const choose of recommendationButtons) choose.disabled = composerDisabled;
-    // A picture still on its way up is not sent: the send waits for it instead of sending a message without it.
-    send.disabled = !conversationIdle() || attachments.some(entry => entry.state === 'uploading'); stopButton.hidden = !active;
+    // An attachment still on its way up is not sent: the send waits for it instead of sending a message without it.
+    // A message of recordings alone still needs every transcript ready, or words to go with them (#56): the server
+    // refuses the same case where the message is bound, so the composer says it before the round trip.
+    const ready = readyAttachments();
+    const voiceOnly = !message.value.trim() && ready.length > 0 && ready.every(entry => entry.kind === 'audio');
+    const blocked = attachments.some(entry => entry.state === 'uploading' || entry.state === 'recording')
+      || (voiceOnly && !ready.every(entry => entry.transcriptState === 'ready'));
+    send.disabled = !conversationIdle() || blocked; stopButton.hidden = !active;
+    send.title = voiceOnly && blocked ? '仅含语音的消息需要先完成转写，或同时输入文字。' : '';
     fresh.disabled = opening || submitting || (!conversation && !emptyScope); sessionToggle.disabled = opening || (!conversation && !emptyScope);
     syncRecommendationVisibility();
     input.classList.toggle('is-running', !!active); onActivity(!!active);
@@ -421,20 +579,36 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
       const text = request.content ?? managementOperationLabels[request.query?.operation ?? request.command?.operation] ?? request.query?.operation ?? request.command?.operation ?? '管理请求';
       userMessage.append(element('strong', '你'));
       if (text) userMessage.append(element('p', text));
-      // #56: the images this message was sent with, by id. The console shows what the server keeps and never puts bytes it
-      // was given into the page: a picture is an <img> whose address is the owner's own read of that resource.
-      const images = (Array.isArray(record?.attachments) ? record.attachments : []).flatMap(image => {
+      // #56: the attachments this message was sent with, by id. The console shows what the server keeps and never
+      // puts bytes it was given into the page: a picture is an <img> and a recording an <audio>, each whose address
+      // is the owner's own read of that resource; a ready transcript is quoted as the words the person confirmed.
+      const bound = Array.isArray(record?.attachments) ? record.attachments : [];
+      const images = bound.flatMap(image => {
         const url = resourceUrl(image?.resource_id);
-        return url ? [{ url, name: String(image.name ?? '图片') }] : [];
+        return url && image?.kind !== 'audio' ? [{ url, name: String(image.name ?? '图片') }] : [];
       });
-      if (images.length) {
+      const recordings = bound.flatMap(audio => {
+        const url = resourceUrl(audio?.resource_id);
+        return url && audio?.kind === 'audio' ? [{ url, name: String(audio.name ?? '录音'), duration: Number(audio.duration ?? 0),
+          transcript: audio?.transcript_state === 'ready' && typeof audio.transcript === 'string' ? audio.transcript : null }] : [];
+      });
+      if (images.length || recordings.length) {
         const list = document.createElement('ul');
-        list.className = 'management-turn-attachments'; list.setAttribute('aria-label', '这条消息的图片');
+        list.className = 'management-turn-attachments'; list.setAttribute('aria-label', '这条消息的附件');
         for (const image of images) {
           const entry = document.createElement('li'), link = document.createElement('a'), thumb = document.createElement('img');
           link.href = image.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.setAttribute('aria-label', '查看原图 ' + image.name);
           thumb.className = 'management-turn-attachment'; thumb.src = image.url; thumb.alt = image.name; thumb.loading = 'lazy'; thumb.decoding = 'async';
           link.append(thumb); entry.append(link); list.append(entry);
+        }
+        for (const audio of recordings) {
+          const entry = document.createElement('li'); entry.className = 'management-turn-attachment-audio';
+          const player = document.createElement('audio'); player.controls = true; player.preload = 'metadata'; player.src = audio.url;
+          player.setAttribute('aria-label', '播放录音 ' + audio.name);
+          entry.append(player);
+          if (audio.duration > 0) entry.append(element('span', durationText(audio.duration), 'management-turn-attachment-duration'));
+          if (audio.transcript) entry.append(element('blockquote', audio.transcript, 'management-attachment-transcript'));
+          list.append(entry);
         }
         userMessage.append(list);
       }
@@ -1172,7 +1346,11 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
     try {
       const pending = !create && !selected ? inspectQueuedOnboarding() : null;
       const topicRequest = pending && pending.expectedScope === scope && (pending.queued.topicKey || pending.queued.newConversation) ? pending : null;
-      const all = (await api(endpoint + '/conversations')).conversations.filter(item => item.scope === scope);
+      const listed = await api(endpoint + '/conversations');
+      // #56: the list also says whether the deployment runs a transcription service, so the composer offers voice
+      // transcription exactly where it exists and nowhere else.
+      transcriptionConfigured = listed.transcription_configured === true;
+      const all = listed.conversations.filter(item => item.scope === scope);
       if (!alive(generation)) return;
       if (topicRequest) {
         const canOpen = scope === 'platform' ? (projects.length || pendingRepositories.length || me?.role === 'super_admin') : !!scopeProject(scope);
@@ -1230,11 +1408,19 @@ async function renderManagement(panel, projectId = null, onActivity = () => {}, 
   }
   input.onsubmit = async event => {
     event.preventDefault(); const value = message.value, id = conversation;
-    // Pictures are sent by id with the message; one that is still uploading or was refused is not sent with it.
+    // Attachments are sent by id with the message; one that is still uploading or was refused is not sent with it.
     const sent = readyAttachments();
     if (!value.trim() && !sent.length) return;
+    // The server binds this in the message's own transaction; the composer says the same thing first, in the
+    // person's own language, so a voice-only round trip is never needed to learn it (#56).
+    if (!value.trim() && sent.length && sent.every(entry => entry.kind === 'audio') && !sent.every(entry => entry.transcriptState === 'ready')) {
+      showError(Object.assign(new Error('仅含语音的消息需要先完成转写，或同时输入文字。'), { code: 'one_management_input_required' }));
+      return;
+    }
     const body = { content: value, ...(sent.length ? { attachments: sent.map(entry => entry.resource_id) } : {}) };
-    if (!await submit(body, undefined, sent.map(entry => ({ resource_id: entry.resource_id, name: entry.name, mime: entry.mime, bytes: entry.size })))) return;
+    if (!await submit(body, undefined, sent.map(entry => ({ resource_id: entry.resource_id, kind: entry.kind, name: entry.name, mime: entry.mime, bytes: entry.size,
+      ...(entry.kind === 'audio' ? { duration: entry.duration, transcript_state: entry.transcriptState === 'ready' ? 'ready' : 'none',
+        ...(entry.transcriptState === 'ready' && typeof entry.transcript === 'string' ? { transcript: entry.transcript } : {}) } : {}) })))) return;
     for (const entry of sent) { const index = attachments.indexOf(entry); if (index >= 0) attachments.splice(index, 1); }
     renderAttachments();
     // The receipt belongs to the sending conversation even if another one is now visible. Drop the sent draft,
