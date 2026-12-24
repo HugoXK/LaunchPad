@@ -15,7 +15,7 @@ LaunchPad 是自托管的 GitHub 自动化与 AI 协作平台（Apache-2.0）。
 
 | 概念 | 是什么 |
 | --- | --- |
-| **控制面** | 唯一的业务进程，单端口 `8791`。认证授权、事件分派、任务引擎、模型网关与持久化（SQLite）都在这里；GitHub App 私钥、模型 API Key 等长期凭据以 AES-256-GCM 密封，只在控制面解封，永不进入容器、日志或浏览器。 |
+| **控制面** | 唯一的业务进程，单端口 `8791`。认证授权、事件分派、任务引擎、模型网关与持久化（PostgreSQL）都在这里；GitHub App 私钥、模型 API Key 等长期凭据以 AES-256-GCM 密封，只在控制面解封，永不进入容器、日志或浏览器。 |
 | **项目电脑** | 每个仓库一台长期运行的隔离容器：非特权用户、只读根文件系统、丢弃全部 Linux capabilities、`no-new-privileges`、每仓库独立网络。bot 在自己的电脑里改代码、跑测试，仓库之间互不可见。 |
 | **能力上限** | 每个项目一条五档 GitHub 写入阶梯（`read → comment → issue → develop → merge`），新项目默认 `issue`。任何提示词、角色配置或群绑定都不能越过它；默认策略下它连一个 PR 都不会自动合并。 |
 
@@ -39,7 +39,7 @@ LaunchPad 是自托管的 GitHub 自动化与 AI 协作平台（Apache-2.0）。
 | 发版 | 控制台「发版本」完成预检、打标签、跟踪 Release 工作流并基于真实提交与 PR 生成发行说明草稿——最后由人点击发布。 |
 | 公开看板 | `/dashboard/` 与单仓 `/boards/<owner>/<repo>/`，无需配置 GitHub Pages，实时呈现 Issue、PR、贡献者与 Actions 趋势。 |
 
-**在 Web 控制台上：** 单项目总览按**角色视图 / 任务视图 / Issue 进展 / PR 进展**实时追踪全部自动化；点开任意任务可查看每一步工具调用、命令输出与故障原因。检视/开发规则、Manager 流程、角色池（可按角色选用 Pi、Claude Code、Codex 执行器与独立模型）、项目知识库与机器规格全部可视化配置——也可以直接用管理助手以自然语言改。管理会话支持图片与语音附件（部署配置转写服务后，语音转写为文字交给模型）。
+**在 Web 控制台上：** 单项目总览按**角色视图 / 任务视图 / Issue 进展 / PR 进展**实时追踪全部自动化；点开任意任务可查看每一步工具调用、命令输出与故障原因。检视/开发规则、Manager 流程、角色池（可按角色选用 Pi、Claude Code、Codex、iCode、WorkSwarm 执行器与独立模型）、项目知识库与机器规格全部可视化配置——也可以直接用管理助手以自然语言改。管理会话支持图片与语音附件（部署配置转写服务后，语音转写为文字交给模型）。
 
 **在飞书里：** 私聊是你的个人管理助手（严格使用你自己的项目权限）：跨项目问答排障、接入新仓库、对话式调整流程、创建与重试任务。把机器人拉进项目群即得群聊助手，按群独立配置发言模式与三维权限（GitHub 档位 / 项目任务权限 / 平台能力），群成员无需各自配置即可 `@` 助手查代码、问进展、派任务。定时任务与 `task.failed`、`ci.failed` 等事件订阅把告警推送到指定私聊或群。
 
@@ -60,7 +60,7 @@ docker compose up -d
 ```mermaid
 flowchart LR
   U["浏览器 · GitHub · 飞书"] --> W["webhook / tunnel（边界网关）"]
-  W --> B["控制面（单端口 8791）<br/>认证授权 · 事件分派 · 任务引擎<br/>模型网关 · 密封存储（SQLite）"]
+  W --> B["控制面（单端口 8791）<br/>认证授权 · 事件分派 · 任务引擎<br/>模型网关 · 密封存储（PostgreSQL）"]
   B --> M["manager（唯一持有 Docker socket）"]
   M --> P["项目电脑 · 每仓库一台<br/>UID 10001 · 只读根文件系统 · 独立网络"]
   M --> A["助手电脑 · 按会话短时"]
@@ -131,6 +131,6 @@ npm run test:e2e  # 500+ Playwright 浏览器测试
 
 ## 范围与反馈
 
-LaunchPad 面向**自托管**的组织或团队部署：你需要一台 Docker 主机、一个公网 HTTPS 域名和至少一个兼容 Chat Completions 的模型端点。它不提供托管服务；聊天渠道当前支持飞书与 Web 控制台，执行器当前支持 Pi、Claude Code 与 Codex。
+LaunchPad 面向**自托管**的组织或团队部署：你需要一台 Docker 主机、一个公网 HTTPS 域名和至少一个兼容 Chat Completions 的模型端点。它不提供托管服务；聊天渠道当前支持飞书与 Web 控制台，执行器当前支持 Pi、Claude Code、Codex、iCode 与 WorkSwarm。
 
 使用中遇到问题或有功能建议，欢迎提交 Issue：<https://github.com/thinkflowlab/launchpad/issues>
