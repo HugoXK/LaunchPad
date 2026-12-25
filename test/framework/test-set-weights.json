@@ -457,6 +457,7 @@
   "storage-schedule": 3.079,
   "store-initialization": 0.943,
   "subscription-continuation-isolation": 2.89,
+  "success-rate": 13.4,
   "sync-client": 0.089,
   "sync-engine": 4.076,
   "task-acceptance": 25.567,
