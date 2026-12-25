@@ -45,6 +45,15 @@ async function fixture(t) {
   return { store, sql: store.pg.sql, event, failure, write };
 }
 
+// The statement printed in the operations guide, with its psql variables turned into parameters.
+async function runbookSheet(sql, since, until) {
+  const guide = readFileSync(new URL('../../../../docs/features/deployment-and-operations.md', import.meta.url), 'utf8');
+  const runbook = guide.slice(guide.indexOf('WITH online AS'), guide.indexOf('COMMIT;', guide.indexOf('WITH online AS'))).trim().replace(/;$/, '');
+  assert.ok(runbook.startsWith('WITH online AS'), 'operations guide lost its runbook statement');
+  const [sheet] = await sql.unsafe(runbook.replace(/:'since'/g, '$1').replace(/:'until'/g, '$2'), [since, until]);
+  return sheet;
+}
+
 test('online dispatch success rate reconciles with an independent statement and follows its definition', async t => {
   const { store, sql, event, failure, write } = await fixture(t);
   // Decided inside the window: by decided_at, not by created_at; the window includes its start and excludes its end.
@@ -54,6 +63,9 @@ test('online dispatch success rate reconciles with an independent statement and 
   event({ created_at: at(-200), decided_at: at(-5) });
   event({ decided_at: at(0) });                                   // end of the window: outside
   event({ created_at: at(-1), decided_at: at(5) });               // decided after the window
+  // A decided event without decided_at (the column is nullable) belongs to the window of its creation.
+  event({ state: 'decided', decided_at: null, created_at: at(-30) });
+  event({ state: 'decided', decided_at: null, created_at: at(-200) });   // created before the window: outside
   // Failed attempts and then decided: a success; its failed attempts are reported, never rated.
   const recovered = event({ decided_at: at(-3), attempts: 3 });
   failure(recovered, 1, -10); failure(recovered, 2, -6);
@@ -83,7 +95,7 @@ test('online dispatch success rate reconciles with an independent statement and 
   // The same numbers from statements written independently of the query.
   const [hand] = await sql`SELECT
     (SELECT count(*)::int FROM dispatch_events e WHERE e.state = 'decided' AND e.source = 'github' AND e.delivery_id IS NOT NULL AND e.type <> 'subscription.check'
-      AND e.decided_at >= ${since7} AND e.decided_at < ${until}) AS numerator,
+      AND coalesce(e.decided_at, e.created_at) >= ${since7} AND coalesce(e.decided_at, e.created_at) < ${until}) AS numerator,
     (SELECT count(*)::int FROM dispatch_events e WHERE e.state = 'failed' AND e.source = 'github' AND e.delivery_id IS NOT NULL AND e.type <> 'subscription.check'
       AND coalesce((SELECT max(f.created_at) FROM dispatch_failures f WHERE f.event_id = e.id), e.created_at) >= ${since7}
       AND coalesce((SELECT max(f.created_at) FROM dispatch_failures f WHERE f.event_id = e.id), e.created_at) < ${until}) AS failed,
@@ -93,24 +105,21 @@ test('online dispatch success rate reconciles with an independent statement and 
   assert.deepEqual(report.window, { name: '7d', since: at(-168), until: UNTIL });
   assert.equal(report.generated_at, at(1 / 60));
   assert.equal(report.repositories, 4);
-  assert.equal(report.numerator, 6); assert.equal(hand.numerator, 6);
+  assert.equal(report.numerator, 7); assert.equal(hand.numerator, 7);
   assert.equal(report.failed, 2); assert.equal(hand.failed, 2);
   assert.equal(report.failed_without_failure_record, 1);
-  assert.equal(report.denominator, 8);
-  assert.equal(report.success_rate, 0.75);
+  assert.equal(report.denominator, 9);
+  assert.equal(report.success_rate, round(7 / 9));
   assert.deepEqual(report.failure_by_type, [{ type: 'issue_comment.created', count: 2 }]);
   assert.equal(report.in_flight, 2);
   assert.equal(report.attempt_failures, 4); assert.equal(hand.attempt_failures, 4);
   assert.deepEqual(report.by_repository, [
-    { repository_id: 'r1', numerator: 5, denominator: 7, success_rate: round(5 / 7), in_flight: 2 },
+    { repository_id: 'r1', numerator: 6, denominator: 8, success_rate: round(6 / 8), in_flight: 2 },
     { repository_id: 'r2', numerator: 1, denominator: 1, success_rate: 1, in_flight: 0 },
   ]);
   assert.deepEqual(report.target, { threshold: 0.999, met: false });
   // The statement printed in the operations guide gives the same numbers.
-  const guide = readFileSync(new URL('../../../../docs/features/deployment-and-operations.md', import.meta.url), 'utf8');
-  const runbook = guide.slice(guide.indexOf('WITH online AS'), guide.indexOf('COMMIT;', guide.indexOf('WITH online AS'))).trim().replace(/;$/, '');
-  assert.ok(runbook.startsWith('WITH online AS'), 'operations guide lost its runbook statement');
-  const [sheet] = await sql.unsafe(runbook.replace(/:'since'/g, '$1').replace(/:'until'/g, '$2'), [since7, until]);
+  const sheet = await runbookSheet(sql, since7, until);
   assert.deepEqual(sheet, { numerator: report.numerator, failed: report.failed, failed_without_failure_record: report.failed_without_failure_record,
     in_flight: report.in_flight, attempt_failures: report.attempt_failures });
   // The alert is a property of the 24-hour window alone.
@@ -127,6 +136,17 @@ test('online dispatch success rate reconciles with an independent statement and 
 
 const round = value => Math.round(value * 1e6) / 1e6;
 
+test('a decided event without decided_at counts by its creation time, in the endpoint and in the operations guide alike', async t => {
+  const { store, sql, event, write } = await fixture(t);
+  event({ state: 'decided', decided_at: null, created_at: at(-30) });    // the column is nullable: created inside the window
+  event({ state: 'decided', decided_at: null, created_at: at(-200) });   // created before the window: outside
+  await write();
+  const report = await dispatchSuccessRate(store, { window: '7d', until: UNTIL, now: Date.parse(UNTIL) + 60_000 });
+  assert.deepEqual([report.numerator, report.failed, report.denominator], [1, 0, 1]);
+  const sheet = await runbookSheet(sql, at(-168), at(0));
+  assert.deepEqual([sheet.numerator, sheet.failed, sheet.failed_without_failure_record], [report.numerator, report.failed, report.failed_without_failure_record]);
+});
+
 test('a window without events is unmeasured, and an unknown window or end is rejected', async t => {
   const { store, event, write } = await fixture(t);
   event({ decided_at: at(-10) });
@@ -138,7 +158,9 @@ test('a window without events is unmeasured, and an unknown window or end is rej
   assert.deepEqual(empty.alert, { window: '24h', threshold: DISPATCH_SUCCESS_RATE_ALERT, breached: null });
   assert.deepEqual((await dispatchSuccessRate(store, { window: '24h', until: '2030-01-01T00:00:00.000Z' })).alert,
     { window: '24h', threshold: DISPATCH_SUCCESS_RATE_ALERT, breached: null });
-  await assert.rejects(dispatchSuccessRate(store, { window: '30d' }), error => error.status === 400 && error.code === 'invalid_window');
+  for (const window of ['30d', 'toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    await assert.rejects(dispatchSuccessRate(store, { window }), error => error.status === 400 && error.code === 'invalid_window', window);
+  }
   await assert.rejects(dispatchSuccessRate(store, { until: 'yesterday' }), error => error.status === 400 && error.code === 'invalid_until');
 });
 
@@ -264,6 +286,10 @@ test('the endpoint is read-only and open to super administrators only', async t 
   const member = { id: 'dev', role: 'member', repositories: ['r1'] };
   await assert.rejects(managerApi(store, {}, member, 'GET', url, {}), error => error.status === 403 && error.code === 'super_admin_required');
   await assert.rejects(managerApi(store, {}, { id: 'ops', role: 'super_admin', repositories: [] }, 'POST', url, {}), error => error.status === 405);
-  await assert.rejects(managerApi(store, {}, { id: 'ops', role: 'super_admin', repositories: [] }, 'GET',
-    new URL('http://console/api/dispatch/success-rate?window=30d'), {}), error => error.status === 400 && error.code === 'invalid_window');
+  // Names inherited from Object.prototype are unknown windows too: 400, never a 500.
+  for (const window of ['30d', 'toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    await assert.rejects(managerApi(store, {}, { id: 'ops', role: 'super_admin', repositories: [] }, 'GET',
+      new URL('http://console/api/dispatch/success-rate?window=' + window), {}),
+      error => error.status === 400 && error.code === 'invalid_window', `window=${window}`);
+  }
 });

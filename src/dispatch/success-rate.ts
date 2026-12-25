@@ -100,7 +100,7 @@ const sum = (rows: Count[]) => rows.reduce((total, row) => total + Number(row.co
  */
 export async function dispatchSuccessRate(store: Store, options: DispatchSuccessRateOptions = {}): Promise<DispatchSuccessRateReport> {
   const name = options.window ?? '7d';
-  if (!(name in DISPATCH_SUCCESS_RATE_WINDOWS)) fail(400, 'invalid_window');
+  if (!Object.hasOwn(DISPATCH_SUCCESS_RATE_WINDOWS, name)) fail(400, 'invalid_window');
   const untilMs = options.until === undefined ? (options.now ?? Date.now()) : Date.parse(options.until);
   if (!Number.isFinite(untilMs)) fail(400, 'invalid_until');
   const until = new Date(untilMs).toISOString();
