@@ -160,6 +160,7 @@ curl -fsS -H "Cookie: bot_session=<会话令牌>" \
 
 - **窗口**：`base_from`、`base_to` 是基准窗口，必须已经结束，长度不少于 14 天。第 4 步再加上 `compare_from`、`compare_to`：对比窗口与基准窗口等长，并且不早于基准窗口结束。
 - **目标**：`target` 可以重复，每个写成 `字段:方向:口径:阈值`。字段是指标目录里可对比的指标 ID；方向是 `increase` 或 `decrease`；口径是 `absolute`（按指标自身单位）或 `relative_pct`（相对基准值的百分比）；阈值是达到即可通过的最小改善幅度，正好等于阈值也算通过。
+- **裁决依据**：按未舍入的改善幅度判断。产物里的 `improvement` 是舍入后的显示值，`improvement_exact` 是未舍入的值，裁决只看后者。实际改善 9.96% 时显示为 10.0%，但不通过 10% 的目标。
 - **格式**：默认返回 JSON，响应体就是裁决产物；加 `format=csv` 返回 CSV，每个目标一行。
 - **复算**：产物里的 `generated_at` 是生成时间，每次调用都不同；其余数值只取决于窗口和数据。
 
@@ -188,21 +189,24 @@ curl -fsS -H "Cookie: bot_session=<会话令牌>" \
 | 步骤 | 结果 |
 | --- | --- |
 | 1. 登记 | 基准窗口 14 天，目标 `approval_to_merge:decrease:relative_pct:20` |
-| 2. 基线 | 基准窗口合入 20 个 PR，`approval_to_merge` 为 24 小时 |
+| 2. 基线 | 基准窗口合入 20 个 PR，`approval_to_merge` 为 50 小时 |
 | 3. 交付 | 改动合入 |
-| 4. 验证 | 对比窗口合入 20 个 PR，`approval_to_merge` 为 19.2 小时，改善 20%，结论 `pass` |
+| 4. 验证 | 对比窗口合入 20 个 PR，`approval_to_merge` 为 40 小时，改善 20%，结论 `pass` |
 | 5. 裁决 | 采纳 |
 
 <!-- efficiency-review:example -->
 ```json
 {
   "field": "approval_to_merge",
-  "baseline": 24,
-  "after": 19.2,
+  "baseline": 50,
+  "after": 40,
   "improvement": 20,
+  "improvement_exact": 20,
   "verdict": "pass"
 }
 ```
+
+`improvement_exact` 没有舍入，末位可能带浮点运算的误差，例如 `20.000000000000004`；裁决比较时对此留有容差，不影响结论。
 
 ### 证据不足
 
