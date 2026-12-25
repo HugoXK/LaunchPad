@@ -1,4 +1,5 @@
 import type { Json } from '../../core/security.js';
+import type { GitHub } from '../../github/client.js';
 import type { Store } from '../../storage/database.js';
 import { evaluateApprovalGate, type EvaluateApprovalGateOptions, type EvaluateApprovalGateResult, type GateLog } from './service.js';
 import type { GateTriggerSource } from './types.js';
@@ -19,6 +20,8 @@ export interface ApprovalGateWebhookOptions {
   githubUrl?: string;
   /** Injected by tests. */
   evaluate?: (options: EvaluateApprovalGateOptions) => Promise<EvaluateApprovalGateResult>;
+  github?: GitHub;
+  classifierFactory?: EvaluateApprovalGateOptions['classifierFactory'];
   log?: GateLog;
 }
 
@@ -96,6 +99,8 @@ export function scheduleApprovalGateEvaluation(store: Store, repositoryId: strin
       trigger: current.trigger,
       eventHeadSha: current.headSha,
       githubUrl: options.githubUrl,
+      github: options.github,
+      classifierFactory: options.classifierFactory,
       log: options.log,
     });
   };
