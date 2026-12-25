@@ -239,8 +239,48 @@ function judge(target: EfficiencyReviewTarget, baseline: DeliveryObservability, 
   };
 }
 
+/** The registration and the options of an artifact, once they satisfy the contract. */
+export interface RegisteredEfficiencyReview {
+  targets: EfficiencyReviewTarget[];
+  initiative: string;
+  owner: string;
+  repository_id: string;
+}
+
 /**
- * Builds the artifact of one initiative from the observability of its windows.
+ * Checks everything the contract can check before a window is measured, so that a caller rejects a bad
+ * registration before it reads the database.
+ *
+ * The baseline window spans at least 14 days. When an After window is given it is as long as the baseline window and
+ * starts no earlier than the end of it.
+ */
+export function validateEfficiencyReviewInput(
+  baseline: { from: string; to: string },
+  after: { from: string; to: string } | null,
+  targets: readonly EfficiencyReviewTarget[],
+  options: EfficiencyReviewOptions,
+): RegisteredEfficiencyReview {
+  const registered = validateTargets(targets);
+  const initiative = text(options, 'initiative');
+  const owner = text(options, 'owner');
+  const repositoryId = text(options, 'repository_id');
+  if (typeof options?.generated_at !== 'string' || !Number.isFinite(Date.parse(options.generated_at))) {
+    invalid('generated_at', 'generated_at must be an ISO 8601 time');
+  }
+  const baselineSpan = spanMs(baseline, 'baseline_window');
+  if (baselineSpan < EFFICIENCY_REVIEW_MIN_BASELINE_DAYS * DAY_MS) {
+    invalid('baseline_window', `the baseline window must span at least ${EFFICIENCY_REVIEW_MIN_BASELINE_DAYS} days`);
+  }
+  if (after !== null) {
+    if (spanMs(after, 'after_window') !== baselineSpan) invalid('after_window', 'the after window must be as long as the baseline window');
+    if (Date.parse(after.from) < Date.parse(baseline.to)) invalid('after_window', 'the after window must start at or after the end of the baseline window');
+  }
+  return { targets: registered, initiative, owner, repository_id: repositoryId };
+}
+
+/**
+ * Builds the artifact of one initiative from the observability of its windows. The windows satisfy
+ * `validateEfficiencyReviewInput`; when an After window is given, both windows come from the same metric definitions.
  *
  * The baseline window spans at least 14 days. When an After window is given it is as long as the baseline window and
  * starts no earlier than the end of it; both windows must come from the same metric definitions.
@@ -251,23 +291,11 @@ export function buildEfficiencyReview(
   targets: readonly EfficiencyReviewTarget[],
   options: EfficiencyReviewOptions,
 ): EfficiencyReview {
-  const registered = validateTargets(targets);
-  const initiative = text(options, 'initiative');
-  const owner = text(options, 'owner');
-  const repositoryId = text(options, 'repository_id');
-  if (typeof options?.generated_at !== 'string' || !Number.isFinite(Date.parse(options.generated_at))) {
-    invalid('generated_at', 'generated_at must be an ISO 8601 time');
+  const registered = validateEfficiencyReviewInput(baseline.window, after === null ? null : after.window, targets, options);
+  if (after !== null && after.definitions_version !== baseline.definitions_version) {
+    invalid('after_window', 'both windows must use the same metric definitions');
   }
-  const baselineSpan = spanMs(baseline.window, 'baseline_window');
-  if (baselineSpan < EFFICIENCY_REVIEW_MIN_BASELINE_DAYS * DAY_MS) {
-    invalid('baseline_window', `the baseline window must span at least ${EFFICIENCY_REVIEW_MIN_BASELINE_DAYS} days`);
-  }
-  if (after !== null) {
-    if (after.definitions_version !== baseline.definitions_version) invalid('after_window', 'both windows must use the same metric definitions');
-    if (spanMs(after.window, 'after_window') !== baselineSpan) invalid('after_window', 'the after window must be as long as the baseline window');
-    if (Date.parse(after.window.from) < Date.parse(baseline.window.to)) invalid('after_window', 'the after window must start at or after the end of the baseline window');
-  }
-  const results = registered.map(target => judge(target, baseline, after))
+  const results = registered.targets.map(target => judge(target, baseline, after))
     .sort((a, b) => (a.field < b.field ? -1 : a.field > b.field ? 1 : 0));
   const count = (verdict: EfficiencyReviewVerdict): number => results.filter(result => result.verdict === verdict).length;
   const failed = count('fail');
@@ -276,9 +304,9 @@ export function buildEfficiencyReview(
     schema: EFFICIENCY_REVIEW_SCHEMA,
     definitions_version: baseline.definitions_version,
     generated_at: options.generated_at,
-    initiative,
-    owner,
-    repository_id: repositoryId,
+    initiative: registered.initiative,
+    owner: registered.owner,
+    repository_id: registered.repository_id,
     windows: { baseline: reviewWindow(baseline), after: after === null ? null : reviewWindow(after) },
     minimum_merged_prs: EFFICIENCY_REVIEW_MIN_MERGED_PRS,
     summary: {

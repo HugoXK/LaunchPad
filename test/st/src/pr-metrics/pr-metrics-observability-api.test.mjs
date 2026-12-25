@@ -125,6 +125,7 @@ test('observability APIs: definitions/RBAC/cross-project isolation, compare/tren
     'drilldown?kind=aging',
     'export?format=csv',
     'export?format=json',
+    'efficiency-review?base_from=2026-12-01T00:00:00Z&base_to=2026-12-15T00:00:00Z&target=pr_opened:increase:absolute:1&initiative=x&owner=y',
   ]) {
     const res = await pAdmin(`/api/repositories/102/pr-metrics/${tail}`);
     assert.equal(res.status, 403, `expected 403 for ${tail}`);
@@ -164,6 +165,53 @@ test('observability APIs: definitions/RBAC/cross-project isolation, compare/tren
   assert.equal(openedRow.relative_delta_pct, null);
   assert.equal((await pAdmin('/api/repositories/101/pr-metrics/compare?base_from=2026-12-10T00:00:00Z&base_to=2026-12-01T00:00:00Z')).status, 400);
   assert.equal((await pAdmin('/api/repositories/101/pr-metrics/compare?base_from=2020-01-01T00:00:00Z&base_to=2026-12-01T00:00:00Z')).status, 400);
+
+  // Stage C efficiency review (#42): the verdict artifact of an initiative, exported as JSON or CSV.
+  const dayMs = 86_400_000;
+  const nowMs = Date.now();
+  const iso = ms => new Date(ms).toISOString();
+  const registration = {
+    base_from: iso(nowMs - 30 * dayMs), base_to: iso(nowMs - 16 * dayMs),
+    compare_from: iso(nowMs - 16 * dayMs), compare_to: iso(nowMs - 2 * dayMs),
+    target: 'pr_opened:increase:absolute:1', initiative: 'PR 吞吐提升', owner: '@ci-owner',
+  };
+  const query = extra => new URLSearchParams({ ...registration, ...extra });
+  const reviewPath = extra => `/api/repositories/101/pr-metrics/efficiency-review?${query(extra)}`;
+  const review = await pAdmin(reviewPath({}));
+  assert.equal(review.status, 200);
+  assert.equal(review.value.schema, 'efficiency-review/1');
+  assert.equal(review.value.format, undefined, 'the JSON body is the artifact itself');
+  assert.deepEqual(
+    [review.value.repository_id, review.value.initiative, review.value.owner, review.value.windows.baseline.days, review.value.windows.after.days],
+    ['101', 'PR 吞吐提升', '@ci-owner', 14, 14],
+  );
+  // The fixture merges too few PRs for a verdict: never an implicit pass.
+  assert.deepEqual(review.value.targets.map(row => [row.field, row.verdict, row.reason]), [['pr_opened', 'insufficient_data', 'window_below_min_merges']]);
+  assert.deepEqual(review.value.summary, { pass: 0, fail: 0, insufficient_data: 1, verdict: 'insufficient_data' });
+  const csvReview = await pAdmin(reviewPath({ format: 'csv' }));
+  assert.equal(csvReview.value.format, 'csv');
+  assert.equal(csvReview.value.content_type, 'text/csv; charset=utf-8');
+  assert.equal(csvReview.value.filename, `efficiency-review-101-${registration.compare_to.slice(0, 10)}.csv`);
+  assert.ok(csvReview.value.content.startsWith('schema,initiative,owner,repository_id,'));
+  assert.equal(csvReview.value.content.split('\r\n').length, 3);
+  // The Baseline step runs before the After window exists.
+  const { compare_from, compare_to, ...baselineOnly } = registration;
+  assert.equal((await pAdmin(`/api/repositories/101/pr-metrics/efficiency-review?${new URLSearchParams(baselineOnly)}`)).value.windows.after, null);
+  const rejected = async (params, code) => {
+    const res = await pAdmin(`/api/repositories/101/pr-metrics/efficiency-review?${new URLSearchParams(params)}`);
+    assert.equal(res.status, 400, JSON.stringify(params));
+    assert.ok(JSON.stringify(res.value).includes(code), `${JSON.stringify(params)}: ${JSON.stringify(res.value)}`);
+  };
+  const sevenDaysAgo = iso(nowMs - 9 * dayMs), nineDaysAgo = iso(nowMs - 16 * dayMs), twentyThreeDaysAgo = iso(nowMs - 23 * dayMs);
+  await rejected({ target: 'pr_opened:increase:absolute:1', initiative: 'x', owner: 'y' }, 'pr_metrics_invalid_window');
+  await rejected({ ...registration, format: 'xml' }, 'pr_metrics_invalid_export_format');
+  await rejected({ ...registration, compare_to: iso(nowMs + 3 * dayMs) }, 'pr_metrics_invalid_window');
+  const { target: registeredTarget, ...withoutTarget } = registration;
+  await rejected(withoutTarget, 'pr_metrics_invalid_efficiency_review');
+  await rejected({ ...registration, target: 'merge_time_p90:decrease:relative_pct:20' }, 'pr_metrics_invalid_efficiency_review');
+  await rejected({ ...registration, owner: '' }, 'pr_metrics_invalid_efficiency_review');
+  await rejected({ ...registration, base_from: twentyThreeDaysAgo, base_to: nineDaysAgo, compare_from: nineDaysAgo, compare_to: sevenDaysAgo }, 'pr_metrics_invalid_efficiency_review');
+  await rejected({ ...registration, compare_to: iso(nowMs - 5 * dayMs) }, 'pr_metrics_invalid_efficiency_review');
 
   const drillAging = await pAdmin('/api/repositories/101/pr-metrics/drilldown?kind=aging&window=30d');
   assert.equal(drillAging.status, 200);
