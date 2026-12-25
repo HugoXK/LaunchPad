@@ -129,10 +129,10 @@ export async function dispatchSuccessRate(store: Store, options: DispatchSuccess
           GROUP BY e.repository_id, e.type`,
         sql<Flight[]>`SELECT repository_id, sum(count)::int AS count FROM (
             SELECT e.repository_id, count(*)::int AS count FROM dispatch_events e
-              WHERE ${inRepository()} AND e.state = 'dispatching' AND e.lease_until > 0 AND ${onlineEvent()} GROUP BY e.repository_id
+              WHERE ${inRepository()} AND e.state = 'dispatching' AND ${onlineEvent()} GROUP BY e.repository_id
             UNION ALL
             SELECT e.repository_id, count(*)::int AS count FROM dispatch_events e
-              WHERE ${inRepository()} AND e.state = 'pending' AND e.next_run_at >= 0 AND e.attempts >= 1 AND ${onlineEvent()} GROUP BY e.repository_id
+              WHERE ${inRepository()} AND e.state = 'pending' AND e.attempts >= 1 AND ${onlineEvent()} GROUP BY e.repository_id
           ) flight GROUP BY repository_id`,
         sql<{ count: number }[]>`SELECT count(*)::int AS count FROM dispatch_failures f JOIN dispatch_events e ON e.id = f.event_id
           WHERE f.created_at >= ${since} AND f.created_at < ${until} AND ${inRepository()} AND ${onlineEvent()}`,

@@ -381,3 +381,85 @@ node scripts/install-acp-product.mjs select --product workswarm --version 0.2.9
   docker compose -p bot logs --since 1h manager   # 虚拟电脑：Docker 失败、恢复失败与资源异常
   ```
   控制面 `/healthz` 检查数据库健康，`/readyz` 额外核对 manager 连通性与孤儿笔记卷阈值。
+
+## 6. 在线分派成功率取证
+
+目标：在线 webhook 事件的分派成功率在滚动 7 天窗口内 ≥ 99.9%，24 小时窗口低于 99.5% 时告警。指标定义见[事件分派、通用任务引擎与交付验收](../design/dispatch-and-tasks.md#在线分派成功率dispatch-success-rate1)。
+
+仓库和 CI 不产生生产数字。在生产数字由运维按下文取出并记录之前，这一项的状态是**未测量**；控制台、文档和报告都不得用估算值代替实测值。
+
+### 取数
+
+两种方式给出相同的数字，任选其一。两种方式都只读。
+
+- **管理接口**：需要超级管理员权限。以超级管理员登录控制台，用该登录会话在服务器本机请求，`until` 取窗口结束时间（ISO 8601）：
+
+  ```sh
+  curl -fsS -H "Cookie: bot_session=<超级管理员的会话令牌>" \
+    "http://127.0.0.1:8791/api/dispatch/success-rate?window=7d&until=2026-12-25T00:00:00.000Z" \
+    | tee dispatch-success-rate-7d-2026-12-25.json
+  ```
+
+  `window` 取 `7d` 或 `24h`，省略时为 `7d`。省略 `until` 时以当前时间为窗口结束；复算之前测量过的窗口时要传入原来的 `until`。
+- **直接查询数据库**：需要对控制面数据库的只读访问。下面的语句与接口使用同一个定义，仓库清单取自 `repositories`：
+
+  ```sh
+  psql "<控制面数据库连接串>" -X -v ON_ERROR_STOP=1 \
+    -v since='2026-12-18T00:00:00.000Z' -v until='2026-12-25T00:00:00.000Z' <<'SQL'
+  BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+  WITH online AS (
+    SELECT e.* FROM dispatch_events e
+    JOIN repositories r ON r.id = e.repository_id
+    WHERE e.delivery_id IS NOT NULL AND e.source = 'github' AND e.type <> 'subscription.check'
+  ), outcome AS (
+    SELECT e.id, e.state,
+           CASE WHEN e.state = 'decided' THEN e.decided_at
+                ELSE coalesce((SELECT max(f.created_at) FROM dispatch_failures f WHERE f.event_id = e.id), e.created_at) END AS at
+    FROM online e
+  )
+  SELECT
+    (SELECT count(*)::int FROM outcome WHERE state = 'decided' AND at >= :'since' AND at < :'until') AS numerator,
+    (SELECT count(*)::int FROM outcome WHERE state = 'failed' AND at >= :'since' AND at < :'until') AS failed,
+    (SELECT count(*)::int FROM outcome WHERE state = 'failed' AND at >= :'since' AND at < :'until'
+       AND NOT EXISTS (SELECT 1 FROM dispatch_failures f WHERE f.event_id = outcome.id)) AS failed_without_failure_record,
+    (SELECT count(*)::int FROM online e WHERE e.state = 'dispatching' OR (e.state = 'pending' AND e.attempts >= 1)) AS in_flight,
+    (SELECT count(*)::int FROM dispatch_failures f JOIN online e ON e.id = f.event_id
+       WHERE f.created_at >= :'since' AND f.created_at < :'until') AS attempt_failures;
+  COMMIT;
+  SQL
+  ```
+
+  成功率为 `numerator / (numerator + failed)`。
+
+### 证据格式与记录模板
+
+接口返回的 JSON 原样保存为证据；用 SQL 取数时把结果整理成下表的字段。每次取数按下面的模板记录，并附到对应的交付记录里。
+
+| 字段 | 含义 |
+| --- | --- |
+| `definition` | 指标定义版本，当前为 `dispatch-success-rate/1` |
+| `window` | 窗口长度以及起止时间 `since`、`until` |
+| `generated_at` | 取数时间 |
+| `repositories` | 覆盖的仓库数 |
+| `numerator`、`denominator` | 分子与分母 |
+| `success_rate` | 成功率，保留 6 位小数；`null` 表示窗口内没有在线事件 |
+| `failed`、`failed_without_failure_record` | 失败事件数，其中按创建时间兜底归入的数量 |
+| `in_flight` | 取数时仍在处理中的事件数 |
+| `attempt_failures` | 窗口内记录的失败尝试数，只用于诊断 |
+| `target.met` | 7 天窗口是否达到 99.9% |
+| `alert.breached` | 24 小时窗口是否低于 99.5%；其他窗口为 `null` |
+
+```text
+窗口：<window.name>，<window.since> 至 <window.until>
+取数时间：<generated_at>
+定义版本：<definition>
+仓库数：<repositories>
+分子 / 分母：<numerator> / <denominator>
+成功率：<success_rate>，达到 99.9% 目标：<target.met>
+失败事件：<failed>，其中按创建时间兜底：<failed_without_failure_record>
+在途事件：<in_flight>
+失败尝试：<attempt_failures>
+取证人：<姓名>，日期：<YYYY-MM-DD>
+```
+
+`success_rate` 为 `null` 时记为「未测量」，不记为 100%。一个窗口内的在途事件全部结束后数字才稳定；复算时传入原来的 `until`，稳定后的窗口每次得到相同的数字。

@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore, pgPlan, pgStatements, seed } from '../../../fixtures/store.mjs';
+import { managerApi } from '../../../../dist/dispatch/api.js';
 import {
   DISPATCH_SUCCESS_RATE_ALERT, DISPATCH_SUCCESS_RATE_DEFINITION, DISPATCH_SUCCESS_RATE_EXCLUDED_SOURCES,
   DISPATCH_SUCCESS_RATE_EXCLUDED_TYPES, DISPATCH_SUCCESS_RATE_ONLINE_SOURCES, DISPATCH_SUCCESS_RATE_TARGET,
@@ -105,6 +106,13 @@ test('online dispatch success rate reconciles with an independent statement and 
     { repository_id: 'r2', numerator: 1, denominator: 1, success_rate: 1, in_flight: 0 },
   ]);
   assert.deepEqual(report.target, { threshold: 0.999, met: false });
+  // The statement printed in the operations guide gives the same numbers.
+  const guide = readFileSync(new URL('../../../../docs/features/deployment-and-operations.md', import.meta.url), 'utf8');
+  const runbook = guide.slice(guide.indexOf('WITH online AS'), guide.indexOf('COMMIT;', guide.indexOf('WITH online AS'))).trim().replace(/;$/, '');
+  assert.ok(runbook.startsWith('WITH online AS'), 'operations guide lost its runbook statement');
+  const [sheet] = await sql.unsafe(runbook.replace(/:'since'/g, '$1').replace(/:'until'/g, '$2'), [since7, until]);
+  assert.deepEqual(sheet, { numerator: report.numerator, failed: report.failed, failed_without_failure_record: report.failed_without_failure_record,
+    in_flight: report.in_flight, attempt_failures: report.attempt_failures });
   // The alert is a property of the 24-hour window alone.
   assert.deepEqual(report.alert, { window: '24h', threshold: 0.995, breached: null });
   // The same window computed again gives the same numbers.
@@ -228,8 +236,34 @@ test('the success rate reads a table of production size through indexes, never a
   // The numbers of the window: about 7 of 180 days of events.
   assert.ok(report.denominator > 3_000 && report.denominator < 4_500, `denominator ${report.denominator}`);
   assert.equal(report.failed, Math.round(failuresOf.filter(([, created]) => created > -168 + 0.02).length));
-  const began = Date.now();
+  // The budget shared with Stage B is P95 <= 200 ms: one warm call, then 50 timed calls.
   await dispatchSuccessRate(store, { window: '7d', until: UNTIL });
-  t.diagnostic(`dispatchSuccessRate on 100,000 events: ${Date.now() - began} ms`);
+  const samples = [];
+  for (let i = 0; i < 50; i++) {
+    const began = performance.now();
+    await dispatchSuccessRate(store, { window: '7d', until: UNTIL });
+    samples.push(performance.now() - began);
+  }
+  samples.sort((a, b) => a - b);
+  const percentile = share => samples[Math.min(samples.length - 1, Math.ceil(share * samples.length) - 1)];
+  t.diagnostic(`50 calls on 100,000 events: P50 ${percentile(0.5).toFixed(1)} ms, P95 ${percentile(0.95).toFixed(1)} ms, max ${samples.at(-1).toFixed(1)} ms`);
+  assert.ok(percentile(0.95) <= 200, `P95 ${percentile(0.95).toFixed(1)} ms is over the 200 ms budget`);
   for (const plan of plans) for (const [, ms] of plan.matchAll(/Execution Time: ([\d.]+) ms/g)) t.diagnostic(`statement execution ${ms} ms`);
+});
+
+test('the endpoint is read-only and open to super administrators only', async t => {
+  const { store, event, write } = await fixture(t);
+  event({ decided_at: at(-1) });
+  await write();
+  const url = new URL('http://console/api/dispatch/success-rate?window=24h&until=' + encodeURIComponent(UNTIL));
+  const { result, seen } = await pgStatements(store, () => managerApi(store, {}, { id: 'ops', role: 'super_admin', repositories: [] }, 'GET', url, {}));
+  assert.equal(result.success_rate.definition, DISPATCH_SUCCESS_RATE_DEFINITION);
+  assert.deepEqual([result.success_rate.window.name, result.success_rate.numerator], ['24h', 1]);
+  assert.equal(result.success_rate.generated_at === result.success_rate.window.until, false, 'generated_at is the time of the call, not the end of the window');
+  assert.ok(seen.every(statement => !/^\s*(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT)\b/i.test(statement)), 'the endpoint wrote to the database');
+  const member = { id: 'dev', role: 'member', repositories: ['r1'] };
+  await assert.rejects(managerApi(store, {}, member, 'GET', url, {}), error => error.status === 403 && error.code === 'super_admin_required');
+  await assert.rejects(managerApi(store, {}, { id: 'ops', role: 'super_admin', repositories: [] }, 'POST', url, {}), error => error.status === 405);
+  await assert.rejects(managerApi(store, {}, { id: 'ops', role: 'super_admin', repositories: [] }, 'GET',
+    new URL('http://console/api/dispatch/success-rate?window=30d'), {}), error => error.status === 400 && error.code === 'invalid_window');
 });
