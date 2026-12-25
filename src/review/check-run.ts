@@ -409,6 +409,63 @@ export async function postCodeReviewCheckRun(github: GitHub, input: CodeReviewCh
   return withChecksWrite(github, token => upsertCodeReviewCheckRun(github, input, token));
 }
 
+export interface NamedCheckRunInput {
+  checkName: string;
+  headSha: string;
+  conclusion: 'success' | 'neutral' | 'skipped';
+  title: string;
+  summary: string;
+  annotations?: CodeReviewCheckAnnotation[];
+  existingCheckRunId?: number | string | null;
+}
+
+/**
+ * Creates or updates one completed `launchpad/*` Check Run for a commit, whatever feature owns it. An existing run of
+ * the same name on the same head is found by its `external_id` marker and updated, so evaluating a head again never
+ * stacks a second run. Returns `skipped` when the installation cannot write checks.
+ */
+export async function postNamedCheckRun(
+  github: GitHub,
+  input: NamedCheckRunInput,
+): Promise<{ id: number; updated: boolean; skipped?: 'checks_permission_missing' }> {
+  const checkName = normalizeReviewCheckName(input.checkName);
+  if (!hasChecksWriteInstallation(github)) return { id: 0, updated: false, skipped: 'checks_permission_missing' };
+  const headSha = String(input.headSha || '').toLowerCase();
+  if (!HEX40.test(headSha)) throw new Error('invalid_check_run_head_sha');
+  const externalId = `${checkName}:${headSha}`;
+  const payload = {
+    status: 'completed',
+    conclusion: input.conclusion,
+    completed_at: new Date().toISOString(),
+    output: {
+      title: input.title,
+      summary: input.summary,
+      ...(input.annotations?.length ? { annotations: input.annotations } : {}),
+    },
+  };
+  return withChecksWrite(github, async token => {
+    const knownId = Number.isSafeInteger(Number(input.existingCheckRunId)) && Number(input.existingCheckRunId) > 0
+      ? Number(input.existingCheckRunId)
+      : null;
+    if (knownId !== null) {
+      const patched = await github.request('PATCH', github.path(`/check-runs/${knownId}`), payload, true, token);
+      if (patched && typeof patched === 'object' && patched.id) return { id: Number(patched.id ?? knownId), updated: true };
+    }
+    const existing = await findExistingCheckRun(github, headSha, checkName, externalId, token);
+    if (existing) {
+      const updated = await github.request('PATCH', github.path(`/check-runs/${existing.id}`), payload, false, token);
+      return { id: Number(updated?.id ?? existing.id), updated: true };
+    }
+    const created = await github.request('POST', github.path('/check-runs'), {
+      name: checkName,
+      head_sha: headSha,
+      external_id: externalId,
+      ...payload,
+    }, false, token);
+    return { id: Number(created?.id ?? 0), updated: false };
+  });
+}
+
 /** Marks a PR commit's review check run as `in_progress` when review starts or advances to a new head. */
 export async function startCodeReviewCheckRun(github: GitHub, input: StartCodeReviewCheckInput): Promise<StartCodeReviewCheckResult> {
   const headSha = String(input.headSha || '').toLowerCase();
