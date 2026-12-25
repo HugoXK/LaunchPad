@@ -1,4 +1,4 @@
-import { CODE_REVIEW_CHECK_NAME } from '../../review/check-run.js';
+import { CODE_REVIEW_CHECK_NAME } from '../../review/check-names.js';
 import { APPROVAL_SIGNAL_IDS, type ApprovalSignalId } from '../types.js';
 import { APPROVAL_GATE_CHECK_NAME, type GateSignalState, type GateSignalView } from './types.js';
 

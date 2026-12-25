@@ -1,4 +1,5 @@
 import { GitHub } from '../github/client.js';
+import { CODE_REVIEW_CHECK_NAME } from './check-names.js';
 import { HEX40 } from '../github/git-push.js';
 import { publicText } from '../core/redaction.js';
 import { Redactor } from '../agent/common.js';
@@ -9,7 +10,7 @@ import { readRepository } from '../tasks/repo/reads.js';
 import { grantedWrites, reviewCheckGates, type ReviewCheckBlockingConclusion } from '../tasks/grants.js';
 import type { ReviewScanResult } from './pre-scan.js';
 
-export const CODE_REVIEW_CHECK_NAME = 'launchpad/code-review';
+export { CODE_REVIEW_CHECK_NAME } from './check-names.js';
 export const REVIEW_CHECK_NAME_PATTERN = /^launchpad\/[a-z0-9][a-z0-9._-]{0,63}$/;
 const MAX_SUMMARY_CHARS = 4000;
 const MAX_REVIEW_EXCERPT_CHARS = 1800;
