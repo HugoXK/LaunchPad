@@ -1,5 +1,5 @@
 import type { Store } from '../storage/database.js';
-import { type Actor, repository } from '../app/auth.js';
+import { type Actor, repository, superAdmin } from '../app/auth.js';
 import { fail, fields, HttpError, type Json } from '../core/security.js';
 import type { RuleService } from '../rules/service.js';
 import { defaultManagerPrompt, eventFilters, readEffectiveManagerPrompt, readManagerPrompt, saveManager } from './settings.js';
@@ -10,6 +10,7 @@ import { projectCeiling } from '../projects/ceiling.js';
 import { readStandingRules } from './rules.js';
 import { taskDispatch } from './store.js';
 import { dispatchList, dispatchDetail } from './view.js';
+import { dispatchSuccessRate } from './success-rate.js';
 import { resolveMentionNames } from '../github/mentions.js';
 
 const json = (text: unknown, fallback: any) => { try { return JSON.parse(String(text)) ?? fallback; } catch { return fallback; } };
@@ -75,6 +76,12 @@ export async function managerApi(store: Store, rules: RuleService, user: Actor, 
   }
   const manager = /^\/api\/repositories\/([^/]+)\/manager$/.exec(url.pathname);
   if (manager && method === 'GET') { repository(store, user, manager[1]!); return { manager: await managerView(store, rules, manager[1]!) }; }
+  // The online dispatch success rate of every repository, for operations evidence: read-only, super administrators only.
+  if (url.pathname === '/api/dispatch/success-rate') {
+    if (method !== 'GET') return fail(405, 'method_not_allowed');
+    superAdmin(user);
+    return { success_rate: await dispatchSuccessRate(store, { window: url.searchParams.get('window') ?? undefined, until: url.searchParams.get('until') ?? undefined }) };
+  }
   const events = /^\/api\/repositories\/([^/]+)\/dispatch(?:\/([^/]+)(\/retry)?)?$/.exec(url.pathname);
   if (events) {
     const repositoryId = events[1]!; repository(store, user, repositoryId);

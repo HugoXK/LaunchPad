@@ -58,7 +58,24 @@ flowchart TD
 - 分派、检视、任务、Actions 与发版模块的读取都走 PostgreSQL（W11d），不再读 SQLite 副本。决定写入的读取在写入事务里执行：`applyDecision` 先取项目配置锁、线程与对象咨询锁并锁住事件行，再读上下文、续接选项与拒绝条件。热点读取按批合并：分派上下文的相关任务、PR 重叠检查的根 Issue、bot PR 唤醒事实的轮次与评论、Actions 扫描的仓库与客户端凭据各一次查询，不按 PR 或任务逐条往返。按对象读任务先经 `tasks_object` 取出再排序，避免通用计划带 `LIMIT` 时沿 `tasks_repo_created` 扫完整个项目；巡检读线程内已决事件用 `dispatch_events_thread`（迁移 0025）。
 - 定时任务在 PostgreSQL 的 Occurrence 事务中登记到期分派事件，与 Occurrence 同事务写入；公共看板等读取直接查 PostgreSQL，没有 SQLite 副本。发布、订阅等钩子以 PostgreSQL 待处理记录（`dispatch_handoffs`）交接，钩子的目标更新与标记完成在同一 PostgreSQL 事务提交，没有钩子接手的记录直接标记完成。
 
+### 在线分派成功率（`dispatch-success-rate/1`）
+
+`src/dispatch/success-rate.ts` 是该指标的唯一定义处：按时间窗口计算在线 webhook 事件被成功处理的占比，供运维出具生产证据（步骤见[部署、升级与运维](../features/deployment-and-operations.md#在线分派成功率取证)）。指标只读，不写表，不调用模型。
+
+- **窗口**：半开区间 `[since, until)`，默认滚动 7 天，另有 24 小时的告警视图；传入 `until` 可以复算已经关闭的窗口。
+- **在线事件**：`source = 'github'` 且 `delivery_id` 非空，即 webhook 生产者（`src/review/queue.ts` 的 `webhookEvent`）写入的事件。控制面、定时任务和回填创建的事件不带投递 ID，不计入；`filtered` 事件没有进入分派，不是分派结果；`subscription.check` 是决定后只保留 7 天的退役类型，也不计入。
+- **归属窗口**（按结果时间）：`decided` 事件按 `decided_at`；`failed` 事件按其最后一条 `dispatch_failures` 的时间，失败记录被保留期清理后按事件自身的 `created_at` 兜底，并单独计入 `failed_without_failure_record`。proposed default, pending Owner sign-off.
+- **分子**：窗口内进入终态 `decided` 的事件，任何决定都算，包括 `ignore`。失败过若干次后恢复的事件算成功，它的失败尝试只计入 `attempt_failures`。
+- **分母**：分子加上窗口内终态为 `failed` 的事件。
+- **在途事件**：仍在 `dispatching` 的事件，以及失败后等待重试的 `pending` 事件。它们还没有结果，不计入分子和分母，只在查询时按快照单独报告 `in_flight`。计入会使同一个窗口重算时得到不同的数字，所以不这样做。proposed default, pending Owner sign-off.
+- **阈值**：7 天窗口的目标是成功率 ≥ 99.9%，按未舍入的比率判断，返回的成功率保留 6 位小数；24 小时窗口的成功率低于 99.5% 时 `alert.breached` 为 `true`。proposed default, pending Owner sign-off.
+- **空窗口**：窗口内没有事件时成功率为 `null`，表示未测量，不是 0 或 1。
+
+数据来自 `dispatch_events` 和 `dispatch_failures`，仓库清单取自 `repositories`。读取按仓库清单 `repository_id = ANY(...)` 进行，分别使用 `dispatch_events_decided_other`、`dispatch_events_repository`、`dispatch_events_expired`、`dispatch_events_due` 和 `dispatch_failures_created` 索引，不按时间全表扫描。所属仓库行已经删除的事件不在仓库清单内，不计入。
+
 ## 2. 通用任务引擎、队列与恢复（`src/tasks/`）
+
+
 
 - **统一任务抽象与目标解析**：所有新任务统一为 `task.request`（旧 `review.*`、`development.*`、`workflow.*` 与 `actions.failures` 单 Agent 执行路径与 `src/agent/loop.ts` / `src/roles/development.ts` 已彻底退役；域事件适配器经通用化 `EventWork` 协议与 `src/tasks/event-run.ts` 统一接入 `runTeam`，当前包含 `release.observe`、`release.notes` 与只读仓库概览评估 `caretaking.evaluate`，不设硬编码 24 回合截断上限，由角色预算与上下文压缩控制；升级迁移在 `migrateRetireWorkTypes` 中将升级前未终结的旧类任务安全结算为 `cancelled` / `legacy_work_retired`，历史 SQLite 记录仍只读可读），携带通用检出目标 `target`（`issue` / `pr` / `branch` / `commit`）、版本化合同 `contract`（目标、范围、验收标准、交付终点）、可选提示角色 `suggested_role` 与显式写入授权集合 `task_write_grants`（`review`、`pull_request`、`github`、`actions_rerun`）。其中 `caretaking.evaluate` 严格只读（`writes: []`、仅检出可信基准分支、仅申请只读 GitHub 作用域、不跑独立 QA），经 `finish_caretaking_evaluation` 提交并通过确定性护栏校验（支持同会话 `repairInvalid` 自修复）与控制面确定性打分后原子落盘。其中 `target: { type: "issue", number, ref? }` 支持解析远端分支名作为检出基线与 PR `base`，且指名分支优先于既有 bot PR：只复用 `base` 与指名分支一致的开放 PR（未指名时沿用最新开放 PR），旧 PR 不动，新交付使用按基线区分的分支名（默认基线 `bot/issue-<N>`，其他基线 `bot/issue-<N>-<base>`（`/` 等字符写作 `-`），登记给当前任务）（去重键计入 `target.ref`；分支不存在明确报错 `target_branch_not_found` 而不回退默认分支；裸提交/标签仅允许只读任务，带 `pull_request` 写权限时报错 `target_ref_not_branch`）；仓库规则与 `.agents/skills/` 仍严格从项目可信基准分支（`policy.base_branch || defaultBranch`）加载。
 - **全链路交付上下文透明化**：控制面通过 `buildDeliveryContext`（`src/tasks/delivery-context.ts`）从持久化字段确定性生成结构化 `delivery_context`（`target`、`base_branch`、`base_sha`、PR 基线语义说明、`goal`、`intended_delivery`、生效 `writes`、`bot_login`、`bot_actor_id` 及 PR 场景下的 `bot_pull_request`），贯通 Task Manager、Dev、Observer（`reviewer`/`test`）与独立 QA；团队模式在 `latest_dev_result`、`latest_role_results` 与 `delegate_role` 返回值中暴露角色结果引用、`delivery` 与改动文件数，在 `read_child_tasks` 暴露子任务 `target`/`base_branch`/`delivery`/`pr_url`，并在 Observer 输入中附带当前候选的变更文件摘要 `candidate_changes`。
