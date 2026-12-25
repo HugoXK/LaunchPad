@@ -116,7 +116,7 @@ export async function dispatchSuccessRate(store: Store, options: DispatchSuccess
       const inRepository = () => sql`e.repository_id = ANY(${repositoryIds}::text[])`;
       const [decidedRows, failedRows, fallbackRows, flightRows, attemptRows] = await Promise.all([
         sql<Count[]>`SELECT e.repository_id, e.type, count(*)::int AS count FROM dispatch_events e
-          WHERE ${inRepository()} AND e.state = 'decided' AND ${notRetired(sql)} AND ${onlineEvent()}
+          WHERE ${inRepository()} AND e.state = 'decided' AND ${onlineEvent()}
             AND COALESCE(e.decided_at, e.created_at) >= ${since} AND COALESCE(e.decided_at, e.created_at) < ${until}
           GROUP BY e.repository_id, e.type`,
         sql<Count[]>`SELECT e.repository_id, e.type, count(*)::int AS count FROM dispatch_failures f JOIN dispatch_events e ON e.id = f.event_id
