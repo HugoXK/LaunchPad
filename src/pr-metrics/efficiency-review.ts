@@ -22,6 +22,17 @@ export const EFFICIENCY_REVIEW_MIN_MERGED_PRS = 10;
 export const EFFICIENCY_REVIEW_MERGED_FIELD = 'pr_merged';
 /** The baseline window of an initiative spans at least this many days. */
 export const EFFICIENCY_REVIEW_MIN_BASELINE_DAYS = 14;
+/**
+ * A verdict is decided on the unrounded improvement, so reaching the threshold passes. Comparing floats, the check
+ * allows this share of the threshold for rounding noise of the arithmetic itself, never for a smaller improvement:
+ * the smallest unit an improvement is displayed in is a hundred times larger.
+ */
+export const EFFICIENCY_REVIEW_VERDICT_TOLERANCE = 1e-9;
+
+/** Whether an unrounded improvement reaches a threshold; equal reaches. */
+export function efficiencyImprovementReached(improvement: number, threshold: number): boolean {
+  return improvement >= threshold - EFFICIENCY_REVIEW_VERDICT_TOLERANCE * Math.max(1, Math.abs(threshold));
+}
 
 const DAY_MS = 86_400_000;
 const DIRECTIONS: readonly string[] = ['increase', 'decrease'];
@@ -62,8 +73,10 @@ export interface EfficiencyReviewTargetResult {
   absolute_delta: number | null;
   /** `absolute_delta` as a percentage of the baseline. */
   relative_delta_pct: number | null;
-  /** The movement towards the target, in the unit of `threshold`. The verdict is decided on this number. */
+  /** The movement towards the target, in the unit of `threshold`, rounded like the Before/After comparison. */
   improvement: number | null;
+  /** The same movement at full precision. The verdict is decided on this number, never on the rounded `improvement`. */
+  improvement_exact: number | null;
   baseline_samples: number | null;
   after_samples: number | null;
   verdict: EfficiencyReviewVerdict;
@@ -205,15 +218,15 @@ function judge(target: EfficiencyReviewTarget, baseline: DeliveryObservability, 
   const start = first.value;
   const end = second === null ? null : second.value;
   let improvement: number | null = null;
+  let exact: number | null = null;
   let absoluteDelta: number | null = null;
   let relativeDelta: number | null = null;
   if (start !== null && end !== null) {
     absoluteDelta = zero(round2(end - start));
     relativeDelta = start === 0 ? null : zero(round1(((end - start) / Math.abs(start)) * 100));
     const gain = target.direction === 'decrease' ? start - end : end - start;
-    improvement = target.basis === 'relative_pct'
-      ? (start === 0 ? null : zero(round1((gain / Math.abs(start)) * 100)))
-      : zero(round2(gain));
+    exact = target.basis === 'relative_pct' ? (start === 0 ? null : zero((gain / Math.abs(start)) * 100)) : zero(gain);
+    improvement = exact === null ? null : target.basis === 'relative_pct' ? round1(exact) : round2(exact);
   }
   const baselineMerged = mergedPrs(baseline);
   const afterMerged = after === null ? null : mergedPrs(after);
@@ -236,10 +249,11 @@ function judge(target: EfficiencyReviewTarget, baseline: DeliveryObservability, 
     absolute_delta: absoluteDelta,
     relative_delta_pct: relativeDelta,
     improvement,
+    improvement_exact: exact,
     baseline_samples: first.samples,
     after_samples: second === null ? null : second.samples,
     // A target passes only on a measured improvement; anything unmeasured is never an implicit pass.
-    verdict: reason !== null ? 'insufficient_data' : improvement !== null && improvement >= target.threshold ? 'pass' : 'fail',
+    verdict: reason !== null ? 'insufficient_data' : exact !== null && efficiencyImprovementReached(exact, target.threshold) ? 'pass' : 'fail',
     reason,
   };
 }
@@ -333,7 +347,7 @@ const CSV_COLUMNS = [
   'schema', 'initiative', 'owner', 'repository_id', 'definitions_version', 'generated_at',
   'baseline_from', 'baseline_to', 'baseline_merged_prs', 'after_from', 'after_to', 'after_merged_prs', 'minimum_merged_prs',
   'field', 'label', 'direction', 'basis', 'threshold', 'baseline', 'after',
-  'absolute_delta', 'relative_delta_pct', 'improvement', 'baseline_samples', 'after_samples', 'verdict', 'reason',
+  'absolute_delta', 'relative_delta_pct', 'improvement', 'improvement_exact', 'baseline_samples', 'after_samples', 'verdict', 'reason',
 ] as const;
 
 /** One row per target; every row carries the identity of the artifact. Lines end with CRLF. */
@@ -348,7 +362,7 @@ export function efficiencyReviewCsv(review: EfficiencyReview): string {
     lines.push([
       ...head,
       target.field, target.label, target.direction, target.basis, target.threshold, target.baseline, target.after,
-      target.absolute_delta, target.relative_delta_pct, target.improvement, target.baseline_samples, target.after_samples,
+      target.absolute_delta, target.relative_delta_pct, target.improvement, target.improvement_exact, target.baseline_samples, target.after_samples,
       target.verdict, target.reason,
     ].map(csvCell).join(','));
   }

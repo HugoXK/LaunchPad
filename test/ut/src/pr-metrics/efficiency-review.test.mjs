@@ -9,6 +9,7 @@ import {
   EFFICIENCY_REVIEW_SCHEMA,
   EfficiencyReviewValidationError,
   buildEfficiencyReview,
+  efficiencyImprovementReached,
   efficiencyReviewCsv,
   parseEfficiencyReviewTargets,
   serializeEfficiencyReview,
@@ -64,6 +65,29 @@ test('a target passes when its improvement reaches the threshold exactly and fai
   // A movement against the target is a negative improvement.
   assert.equal(more(90).improvement, -10);
   assert.equal(more(90).verdict, 'fail');
+});
+
+test('the verdict is decided on the unrounded improvement, so a shortfall that rounds up to the threshold still fails', () => {
+  const relative = (after, threshold) => target(
+    review(observability(baselineWindow, { approval: 100 }), observability(afterWindow, { approval: after }), [{ ...FASTER, threshold }]), 'approval_to_merge');
+  // 100 -> 90 is an improvement of 10% and passes a target of 10%.
+  const met = relative(90, 10);
+  assert.deepEqual([met.improvement, met.improvement_exact, met.verdict], [10, 10, 'pass']);
+  // 100 -> 90.04 is an improvement of 9.96%: it displays as 10.0 and still fails a target of 10%.
+  const short = relative(90.04, 10);
+  assert.deepEqual([short.improvement, short.improvement_exact, short.verdict], [10, 9.959999999999994, 'fail']);
+
+  // The same rule for the absolute basis: 24 -> 22.004 hours is 1.996 hours shorter, displayed as 2.
+  const hours = target(
+    review(observability(baselineWindow), observability(afterWindow, { approval: 22.004 }), [{ ...FASTER, basis: 'absolute', threshold: 2 }]), 'approval_to_merge');
+  assert.deepEqual([hours.improvement, hours.improvement_exact, hours.verdict], [2, 1.9959999999999987, 'fail']);
+
+  // Reaching the threshold passes in spite of the floating-point noise of the arithmetic; a real shortfall does not.
+  assert.equal(efficiencyImprovementReached(20, 20), true);
+  assert.equal(efficiencyImprovementReached(19.999999999999996, 20), true);
+  assert.equal(efficiencyImprovementReached(19.999999, 20), false);
+  assert.equal(efficiencyImprovementReached(0, 0), true);
+  assert.equal(efficiencyImprovementReached(-1e-12, 0), true);
 });
 
 test('the artifact carries the deltas of the Before/After comparison and reads the same values it reads', () => {
@@ -184,13 +208,13 @@ test('the CSV has one row per target, each carrying the artifact, and quotes wha
   const lines = efficiencyReviewCsv(review(baseline, after, [FASTER, more])).split('\r\n');
   assert.equal(lines.at(-1), '');
   assert.equal(lines.length, 1 + 2 + 1);   // header, one row per target, the empty tail
-  assert.equal(lines[0], 'schema,initiative,owner,repository_id,definitions_version,generated_at,baseline_from,baseline_to,baseline_merged_prs,after_from,after_to,after_merged_prs,minimum_merged_prs,field,label,direction,basis,threshold,baseline,after,absolute_delta,relative_delta_pct,improvement,baseline_samples,after_samples,verdict,reason');
+  assert.equal(lines[0], 'schema,initiative,owner,repository_id,definitions_version,generated_at,baseline_from,baseline_to,baseline_merged_prs,after_from,after_to,after_merged_prs,minimum_merged_prs,field,label,direction,basis,threshold,baseline,after,absolute_delta,relative_delta_pct,improvement,improvement_exact,baseline_samples,after_samples,verdict,reason');
   assert.deepEqual(lines[1].split(','), [
     EFFICIENCY_REVIEW_SCHEMA, OPTIONS.initiative, "'@ci-owner", 'r1',   PR_METRICS_DEFINITIONS_VERSION, OPTIONS.generated_at,
     baselineWindow.from, baselineWindow.to, '20', afterWindow.from, afterWindow.to, '20', '10',
-    'approval_to_merge', '获批 → 合入耗时', 'decrease', 'relative_pct', '20', '24', '19.2', '-4.8', '-20', '20', '20', '20', 'pass', '',
+    'approval_to_merge', '获批 → 合入耗时', 'decrease', 'relative_pct', '20', '24', '19.2', '-4.8', '-20', '20', '20.000000000000004', '20', '20', 'pass', '',
   ]);
-  assert.deepEqual(lines[2].split(',').slice(13), ['pr_opened', 'PR 新建数', 'increase', 'absolute', '10', '30', '30', '0', '0', '0', '', '', 'fail', '']);
+  assert.deepEqual(lines[2].split(',').slice(13), ['pr_opened', 'PR 新建数', 'increase', 'absolute', '10', '30', '30', '0', '0', '0', '0', '', '', 'fail', '']);
   const baselineOnly = efficiencyReviewCsv(review(baseline, null, [FASTER])).split('\r\n')[1].split(',');
   assert.deepEqual(baselineOnly.slice(9, 13), ['', '', '', '10']);
   assert.equal(baselineOnly.at(-2), 'insufficient_data');
@@ -203,8 +227,8 @@ test('the worked example of the guide is what the generator makes of the same wi
   const marker = guide.indexOf('<!-- efficiency-review:example -->');
   const block = guide.slice(marker).match(/```json\n([\s\S]*?)```/);
   assert.ok(marker > 0 && block, 'the guide lost its worked example');
-  const { field, baseline, after, improvement, verdict } = target(
-    review(observability(baselineWindow), observability(afterWindow, { approval: 19.2 }), [FASTER]), 'approval_to_merge',
+  const { field, baseline, after, improvement, improvement_exact, verdict } = target(
+    review(observability(baselineWindow, { approval: 50 }), observability(afterWindow, { approval: 40 }), [FASTER]), 'approval_to_merge',
   );
-  assert.deepEqual(JSON.parse(block[1]), { field, baseline, after, improvement, verdict });
+  assert.deepEqual(JSON.parse(block[1]), { field, baseline, after, improvement, improvement_exact, verdict });
 });
