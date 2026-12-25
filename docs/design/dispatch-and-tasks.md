@@ -64,7 +64,7 @@ flowchart TD
 
 - **窗口**：半开区间 `[since, until)`，默认滚动 7 天，另有 24 小时的告警视图；传入 `until` 可以复算已经关闭的窗口。
 - **在线事件**：`source = 'github'` 且 `delivery_id` 非空，即 webhook 生产者（`src/review/queue.ts` 的 `webhookEvent`）写入的事件。控制面、定时任务和回填创建的事件不带投递 ID，不计入；`filtered` 事件没有进入分派，不是分派结果；`subscription.check` 是决定后只保留 7 天的退役类型，也不计入。
-- **归属窗口**（按结果时间）：`decided` 事件按 `decided_at`；`failed` 事件按其最后一条 `dispatch_failures` 的时间，失败记录被保留期清理后按事件自身的 `created_at` 兜底，并单独计入 `failed_without_failure_record`。proposed default, pending Owner sign-off.
+- **归属窗口**（按结果时间）：`decided` 事件按 `decided_at`，为空时按事件自身的 `created_at` 兜底（与运维取数语句一致）；`failed` 事件按其最后一条 `dispatch_failures` 的时间，失败记录被保留期清理后按事件自身的 `created_at` 兜底，并单独计入 `failed_without_failure_record`。proposed default, pending Owner sign-off.
 - **分子**：窗口内进入终态 `decided` 的事件，任何决定都算，包括 `ignore`。失败过若干次后恢复的事件算成功，它的失败尝试只计入 `attempt_failures`。
 - **分母**：分子加上窗口内终态为 `failed` 的事件。
 - **在途事件**：仍在 `dispatching` 的事件，以及失败后等待重试的 `pending` 事件。它们还没有结果，不计入分子和分母，只在查询时按快照单独报告 `in_flight`。计入会使同一个窗口重算时得到不同的数字，所以不这样做。proposed default, pending Owner sign-off.

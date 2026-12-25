@@ -413,7 +413,7 @@ node scripts/install-acp-product.mjs select --product workswarm --version 0.2.9
     WHERE e.delivery_id IS NOT NULL AND e.source = 'github' AND e.type <> 'subscription.check'
   ), outcome AS (
     SELECT e.id, e.state,
-           CASE WHEN e.state = 'decided' THEN e.decided_at
+           CASE WHEN e.state = 'decided' THEN coalesce(e.decided_at, e.created_at)
                 ELSE coalesce((SELECT max(f.created_at) FROM dispatch_failures f WHERE f.event_id = e.id), e.created_at) END AS at
     FROM online e
   )
