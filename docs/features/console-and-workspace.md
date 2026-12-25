@@ -133,3 +133,85 @@ launchpad 随同一业务端口（`8791`）内置托管公开看板，**无需�
 ## 6. 个人画像（`#/identity/profile`）
 
 个人设置新增「个人画像」类别，所有登录用户只管理本人的显式画像：称呼、背景、回复语言（默认中文）、详略程度（默认 standard）、IANA 时区（默认 `Asia/Shanghai`，拒绝裸 UTC 偏移）与个人免打扰时段（每窗口按开始日归属、支持跨午夜，至多覆盖一周但拒绝全周覆盖），以及关注主题与当前可见仓库。页面通过 `GET/PUT/DELETE /api/me/profile` 读写，支持 revision 乐观并发与部分清除；超过 16 KiB 返回 413，响应带 `Cache-Control: private, no-store`。界面在个人免打扰时段之外提示订阅自身 `quiet_start/quiet_end` 可能进一步延迟通知。只有私聊交互式管理助手（已验证本人的 Web 私聊/项目私聊、飞书 1:1 私聊）读取回复语言、称呼、背景和关注；群聊、项目角色、定时任务、Own Task、诊断与无画像轮次保持默认中文。异步个人通知在个人免打扰时段延后投递，实时对话与安全告警不延后。
+
+## 7. 提效专项验收闭环
+
+每一轮开发效率专项（例如 CI 提速、降低 Flaky、审批策略调整）都按固定的五步验收，依据是交付效能看板的同一份指标数据。裁决的计算规则与产物格式见[控制台架构与管理 API](../design/console-and-api.md)中的「提效专项验收裁决」。
+
+| 步骤 | 由谁执行 | 做什么 | 留下什么 |
+| --- | --- | --- | --- |
+| 1. 登记 | 专项负责人 | 在专项的跟踪 Issue 里按下面的模板写明专项名称、负责人、仓库、基准窗口（不少于 14 天）、目标指标与阈值 | 登记评论 |
+| 2. 基线 | 专项负责人 | 对基准窗口运行一次裁决生成器 | 基线产物（JSON），贴在跟踪 Issue 里 |
+| 3. 交付 | 专项负责人 | 按常规流程交付改动：一个 Issue、一个分支、一个 PR | 合入的 PR |
+| 4. 验证 | 专项负责人 | 改动上线并稳定至少 7 天后，对与基准窗口等长的对比窗口再运行一次 | 验证产物（JSON），贴在跟踪 Issue 里 |
+| 5. 裁决 | 专项负责人 | 根据验证产物在跟踪 Issue 里记录结论：采纳、继续观察或回退 | 裁决评论；回退时附上回退 PR 的链接 |
+
+没有第 4 步的验证产物，专项不能关闭；回退的专项必须链接到回退 PR。裁决产物只以 JSON 形式挂在跟踪 Issue 的评论里，不写入数据库（proposed default, pending Owner sign-off）。
+
+### 生成裁决产物
+
+具备该仓库访问权限的用户调用只读接口：
+
+```sh
+curl -fsS -H "Cookie: bot_session=<会话令牌>" \
+  "http://127.0.0.1:8791/api/repositories/<仓库>/pr-metrics/efficiency-review?base_from=2026-11-01T00:00:00.000Z&base_to=2026-11-15T00:00:00.000Z&target=approval_to_merge:decrease:relative_pct:20&initiative=<专项名称>&owner=<负责人>" \
+  | tee efficiency-review-baseline.json
+```
+
+- **窗口**：`base_from`、`base_to` 是基准窗口，必须已经结束，长度不少于 14 天。第 4 步再加上 `compare_from`、`compare_to`：对比窗口与基准窗口等长，并且不早于基准窗口结束。
+- **目标**：`target` 可以重复，每个写成 `字段:方向:口径:阈值`。字段是指标目录里可对比的指标 ID；方向是 `increase` 或 `decrease`；口径是 `absolute`（按指标自身单位）或 `relative_pct`（相对基准值的百分比）；阈值是达到即可通过的最小改善幅度，正好等于阈值也算通过。
+- **格式**：默认返回 JSON，响应体就是裁决产物；加 `format=csv` 返回 CSV，每个目标一行。
+- **复算**：产物里的 `generated_at` 是生成时间，每次调用都不同；其余数值只取决于窗口和数据。
+
+### 登记模板
+
+在跟踪 Issue 里粘贴并填写：
+
+```markdown
+## 提效专项登记
+- 专项名称：
+- 负责人：
+- 仓库：
+- 基准窗口：<起始时间> ~ <结束时间>（不少于 14 天）
+- 目标：
+  - 指标：`<指标 ID>`；方向：降低 / 升高；口径：absolute / relative_pct；阈值：<数值>
+- 交付 PR：
+- 回退 PR（如有）：
+```
+
+### 示例
+
+下面是一轮完整的验收。数字来自测试夹具，不是任何仓库的实测值。
+
+专项「缩短获批到合入耗时」的目标是让 `approval_to_merge`（获批 → 合入耗时的 P50，单位小时）相对基准降低 20%。
+
+| 步骤 | 结果 |
+| --- | --- |
+| 1. 登记 | 基准窗口 14 天，目标 `approval_to_merge:decrease:relative_pct:20` |
+| 2. 基线 | 基准窗口合入 20 个 PR，`approval_to_merge` 为 24 小时 |
+| 3. 交付 | 改动合入 |
+| 4. 验证 | 对比窗口合入 20 个 PR，`approval_to_merge` 为 19.2 小时，改善 20%，结论 `pass` |
+| 5. 裁决 | 采纳 |
+
+<!-- efficiency-review:example -->
+```json
+{
+  "field": "approval_to_merge",
+  "baseline": 24,
+  "after": 19.2,
+  "improvement": 20,
+  "verdict": "pass"
+}
+```
+
+### 证据不足
+
+以下情况目标记为 `insufficient_data`，不会被判为通过：
+
+- 任一窗口内合入默认分支的 PR 少于 10 个（proposed default, pending Owner sign-off）。
+- 该指标在任一窗口没有取值，例如没有任何 PR 获得过批准。
+- 该指标在任一窗口的样本数少于 10 个。
+- 只有基准窗口，还没有对比窗口。
+- 使用百分比口径，但基准值为 0。
+
+产物里每个目标都带 `reason` 字段说明原因。只要有一个目标不是 `pass`，整个专项就不算通过：有目标失败时整体结论为 `fail`，否则为 `insufficient_data`。

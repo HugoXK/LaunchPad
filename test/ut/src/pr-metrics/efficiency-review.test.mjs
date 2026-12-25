@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { PR_METRICS_DEFINITIONS_VERSION } from '../../../../dist/pr-metrics/definitions.js';
 import { observabilityMetricValue } from '../../../../dist/pr-metrics/observability.js';
 import {
@@ -195,4 +196,15 @@ test('the CSV has one row per target, each carrying the artifact, and quotes wha
   assert.equal(baselineOnly.at(-2), 'insufficient_data');
   const quoted = efficiencyReviewCsv(review(baseline, after, [FASTER], { ...OPTIONS, initiative: 'CI 提速, 降 Flaky' })).split('\r\n')[1];
   assert.ok(quoted.startsWith(`${EFFICIENCY_REVIEW_SCHEMA},"CI 提速, 降 Flaky",'@ci-owner,r1,`));
+});
+
+test('the worked example of the guide is what the generator makes of the same windows', () => {
+  const guide = readFileSync(new URL('../../../../docs/features/console-and-workspace.md', import.meta.url), 'utf8');
+  const marker = guide.indexOf('<!-- efficiency-review:example -->');
+  const block = guide.slice(marker).match(/```json\n([\s\S]*?)```/);
+  assert.ok(marker > 0 && block, 'the guide lost its worked example');
+  const { field, baseline, after, improvement, verdict } = target(
+    review(observability(baselineWindow), observability(afterWindow, { approval: 19.2 }), [FASTER]), 'approval_to_merge',
+  );
+  assert.deepEqual(JSON.parse(block[1]), { field, baseline, after, improvement, verdict });
 });
