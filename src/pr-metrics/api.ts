@@ -31,6 +31,15 @@ import {
   observabilityMetricValue,
 } from './observability.js';
 import { PR_METRICS_DEFINITIONS } from './definitions.js';
+import {
+  EfficiencyReviewValidationError,
+  buildEfficiencyReview,
+  efficiencyReviewCsv,
+  parseEfficiencyReviewTargets,
+  validateEfficiencyReviewInput,
+  type EfficiencyReview,
+  type EfficiencyReviewTarget,
+} from './efficiency-review.js';
 import { csvCell } from './math.js';
 import { parseWorkFlowWindow, queryRepositoryWorkFlow } from './work-flow.js';
 import type { DeliveryWindowRange } from './types.js';
@@ -266,6 +275,50 @@ export async function prMetricsApi(
       items: [],
       funnel: { human: obs.funnel.human, bot: obs.funnel.bot },
     } as unknown as Json;
+  }
+
+  if (method === 'GET' && tail === 'efficiency-review') {
+    repository(store, user, repoId);
+    // The verdict artifact of an efficiency initiative (#42, stage C), exported like the snapshot: the JSON body is
+    // the artifact itself, the CSV body is the descriptor the console downloads.
+    const params = url.searchParams;
+    const format = (params.get('format') || 'json').toLowerCase();
+    if (format !== 'json' && format !== 'csv') fail(400, 'pr_metrics_invalid_export_format', 'format');
+    const nowMs = Date.now();
+    const range = (name: 'base' | 'compare'): DeliveryWindowRange | null => {
+      const from = parseRangeMs(`${name}_from`, params.get(`${name}_from`));
+      const to = parseRangeMs(`${name}_to`, params.get(`${name}_to`));
+      if (from === null && to === null) return null;
+      // A window is closed, at most a year long, and given by both of its ends.
+      if (from === null || to === null || to < from || to > nowMs || to - from > 366 * 86_400_000) fail(400, 'pr_metrics_invalid_window', name);
+      return { from: new Date(from as number).toISOString(), to: new Date(to as number).toISOString() };
+    };
+    const base = range('base');
+    const after = range('compare');
+    if (base === null) return fail(400, 'pr_metrics_invalid_window', 'base_from');
+    const options = {
+      initiative: params.get('initiative') ?? '',
+      owner: params.get('owner') ?? '',
+      repository_id: repoId,
+      generated_at: new Date(nowMs).toISOString(),
+    };
+    let targets: EfficiencyReviewTarget[];
+    try {
+      targets = validateEfficiencyReviewInput(base, after, parseEfficiencyReviewTargets(params.getAll('target')), options).targets;
+    } catch (error) {
+      if (error instanceof EfficiencyReviewValidationError) return fail(400, 'pr_metrics_invalid_efficiency_review', error.param, { message: error.message });
+      throw error;
+    }
+    const [baseline, compared] = await Promise.all([
+      computeDeliveryObservability(store, repoId, { fromIso: base.from, toIso: base.to, nowMs }),
+      after === null ? Promise.resolve(null) : computeDeliveryObservability(store, repoId, { fromIso: after.from, toIso: after.to, nowMs }),
+    ]);
+    const review: EfficiencyReview = buildEfficiencyReview(baseline, compared, targets, options);
+    const filename = `efficiency-review-${repoId}-${(after === null ? base.to : after.to).slice(0, 10)}.${format}`;
+    if (format === 'csv') {
+      return { format: 'csv', filename, content_type: 'text/csv; charset=utf-8', content: efficiencyReviewCsv(review) } as unknown as Json;
+    }
+    return review as unknown as Json;
   }
 
   if (method === 'GET' && tail === 'export') {
