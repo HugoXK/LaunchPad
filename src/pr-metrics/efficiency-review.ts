@@ -114,6 +114,11 @@ export class EfficiencyReviewValidationError extends Error {
   }
 }
 
+/** A request value as an error message shows it: quoted, and never longer than 60 characters. */
+function shown(value: string): string {
+  return JSON.stringify(value.length > 60 ? `${value.slice(0, 60)}…` : value);
+}
+
 function invalid(param: string, message: string): never {
   throw new EfficiencyReviewValidationError(param, message);
 }
@@ -132,7 +137,7 @@ function text(options: EfficiencyReviewOptions, name: 'initiative' | 'owner' | '
 
 function definitionOf(field: string): MetricDefinition {
   const definition = PR_METRICS_DEFINITIONS.find(entry => entry.id === field);
-  if (!definition) invalid('target', `unknown metric field: ${field || '(empty)'}`);
+  if (!definition) invalid('target', `unknown metric field: ${shown(field)}`);
   if (!definition.compare) invalid('target', `metric field is not comparable: ${field}`);
   return definition;
 }
@@ -160,7 +165,7 @@ export function parseEfficiencyReviewTargets(values: readonly string[]): Efficie
     const [field, direction, basis, threshold, ...rest] = String(raw).split(':');
     const amount = Number(threshold);
     if (!field || rest.length > 0 || !threshold?.trim() || !Number.isFinite(amount)) {
-      invalid('target', `a target is written field:direction:basis:threshold: ${raw}`);
+      invalid('target', `a target is written field:direction:basis:threshold: ${shown(String(raw))}`);
     }
     return { field, direction, basis, threshold: amount } as EfficiencyReviewTarget;
   }));
