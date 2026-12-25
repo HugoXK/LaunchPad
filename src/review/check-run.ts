@@ -453,6 +453,11 @@ export async function postNamedCheckRun(
     }
     const existing = await findExistingCheckRun(github, headSha, checkName, externalId, token);
     if (existing) {
+      // An unchanged result is not rewritten: re-posting identical output would only raise another check event.
+      if (existing.status === 'completed' && existing.conclusion === payload.conclusion
+        && existing.output?.title === payload.output.title && existing.output?.summary === payload.output.summary) {
+        return { id: Number(existing.id ?? 0), updated: false };
+      }
       const updated = await github.request('PATCH', github.path(`/check-runs/${existing.id}`), payload, false, token);
       return { id: Number(updated?.id ?? existing.id), updated: true };
     }

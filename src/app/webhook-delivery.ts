@@ -15,6 +15,7 @@ import { scheduleGuardWebhook } from '../actions/schedule-guard-storage.js';
 import { recordCheckWebhook } from '../tasks/external-links.js';
 import { recordPullRequestLinks } from '../board/pull-request-links.js';
 import { collectPrMetricsWebhook } from '../pr-metrics/collector.js';
+import { approvalGateWebhook } from '../approval/gate/trigger.js';
 import { covers, projectCeiling } from '../projects/ceiling.js';
 import { matchWebhookSubscriptions } from '../tasks/event-subscriptions.js';
 import { readDeliveryBody } from '../storage/webhook-bodies.js';
@@ -124,6 +125,8 @@ export async function processWebhookDelivery(
     scheduleGuardWake = (await scheduleGuardWebhook(store, ownerId, item.event, payload, nowMs)).wake;
     await recordWorkflowRunMetadata(store, ownerId, item.event, payload, nowMs);
     await collectPrMetricsWebhook(store, ownerId, item.event, payload, item.delivery_id, nowMs);
+    // The advisory approval gate starts background evaluations and returns at once; it never fails this delivery.
+    await approvalGateWebhook(store, ownerId, item.event, payload, { githubUrl: options.githubUrl });
 
     // Single-pass webhook normalization & DB enrichment before fanning out to downstream consumers.
     normalized = await buildNormalizedWebhookContext(store, {
