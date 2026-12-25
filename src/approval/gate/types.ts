@@ -96,7 +96,7 @@ export interface GateEvaluationFailure {
 
 export type GateEvaluation = GateEvaluationSuccess | GateEvaluationFailure;
 
-export type GateSkipReason = 'policy_not_saved' | 'stale_head' | 'pull_request_closed' | 'pull_request_draft';
+export type GateSkipReason = 'repository_missing' | 'policy_not_saved' | 'pull_request_missing' | 'stale_head' | 'pull_request_closed';
 
 export interface GateCheckRunView {
   conclusion: 'success' | 'neutral';
