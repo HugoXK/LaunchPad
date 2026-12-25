@@ -929,11 +929,10 @@ function initConsoleShell() {
   };
   const accountProfile = accountLink('#/identity/profile', 'nav.profile');
   const accountAgent = accountLink('#/identity/agent-tokens', 'nav.agent_tokens');
-  const accountAssistant = accountLink('#/identity/assistant', 'nav.assistant_executor');
   const accountPrefs = accountLink('#/identity', 'nav.preferences'), accountSettings = accountLink('#/settings/access', 'nav.settings');
   const accountConversations = accountLink('#/conversations', 'nav.conversations');
   accountSettings.id = 'console-account-settings'; accountSettings.hidden = true;
-  accountMenu.append(accountLogin, accountRole, accountProfile, accountAgent, accountAssistant, accountPrefs, accountSettings, accountConversations, button(t('chrome.logout'), () => $('logout').click(), 'quiet console-account-signout'));
+  accountMenu.append(accountLogin, accountRole, accountProfile, accountAgent, accountPrefs, accountSettings, accountConversations, button(t('chrome.logout'), () => $('logout').click(), 'quiet console-account-signout'));
   identity.append(account, accountMenu);
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || $('console-account-menu').hidden) return;

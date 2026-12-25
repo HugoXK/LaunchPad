@@ -48,6 +48,8 @@ test('pairing, routing and answers in the console: the device runs the turn, the
     // The settings page: mode choice, the device with its state, and the pairing command shown exactly once.
     const panel = page.locator('#identity-panel');
     await expect(panel.getByRole('heading', { name: '个人本机执行器' })).toBeVisible({ timeout: 10_000 });
+    // The console header carries the page's own title from the identity title map (F10), not the generic 身份与权限.
+    await expect(page.locator('#page-title')).toHaveText('个人本机执行器');
     await expect(panel.getByText('执行方式')).toBeVisible();
     await expect(panel.getByText('工作电脑 · Codex CLI', { exact: true })).toBeVisible();
     await expect(panel.getByText('在线', { exact: true })).toBeVisible();
