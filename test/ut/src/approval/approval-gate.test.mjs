@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateApproval, parseApprovalPolicy } from '../../../../dist/approval/index.js';
@@ -7,6 +8,8 @@ import { gateSignalViews, latestCheckRun, satisfiedGateSignals } from '../../../
 import { buildGateCheckView, buildGateFailureView, GATE_MAX_SUMMARY_CHARS } from '../../../../dist/approval/gate/render.js';
 import { approvalGateInflightCount, approvalGateTriggersFromWebhook, approvalGateWebhook, scheduleApprovalGateEvaluation } from '../../../../dist/approval/gate/trigger.js';
 import { evaluateApprovalGate } from '../../../../dist/approval/gate/service.js';
+import { gateApprovalActors, latestGateReviews, normalizedReviewState } from '../../../../dist/approval/gate/collect.js';
+import { GitHub } from '../../../../dist/github/client.js';
 
 const HEAD = 'a'.repeat(40);
 const STALE = 'b'.repeat(40);
@@ -60,6 +63,11 @@ test('approval gate signals: ci_green passes only when every other check passed,
   const rerun = latestCheckRun([check('unit', 'completed', 'failure', '2026-12-25T00:00:00Z', 5), check('unit', 'completed', 'success', '2026-12-25T01:00:00Z', 9)], 'unit');
   assert.equal(rerun.id, 9);
   assert.equal(latestCheckRun([check('e2e', 'completed', 'success')], 'unit'), null);
+  // ci_green judges each check by its newest run only: a failure that a re-run replaced is not a failure of the head.
+  const ciGreen = runs => gateSignalViews(runs).find(view => view.signal === 'ci_green').state;
+  assert.equal(ciGreen([check('unit', 'completed', 'failure', '2026-12-25T00:00:00Z', 5), check('unit', 'completed', 'success', '2026-12-25T01:00:00Z', 9)]), 'satisfied');
+  assert.equal(ciGreen([check('unit', 'completed', 'success', '2026-12-25T00:00:00Z', 5), check('unit', 'completed', 'failure', '2026-12-25T01:00:00Z', 9)]), 'failed');
+  assert.equal(ciGreen([check('unit', 'completed', 'failure', '2026-12-25T00:00:00Z', 5), check('unit', 'in_progress', null, '2026-12-25T01:00:00Z', 9)]), 'pending');
   const noSource = gateSignalViews([]).find(view => view.signal === 'security_clean');
   assert.equal(noSource.state, 'no_source');
 });
@@ -275,9 +283,10 @@ function fakeGithub(options = {}) {
       user: { login: 'author' },
       head: { sha },
       base: { ref: 'main' },
+      changed_files: options.changedFiles ?? (options.files ?? ['src/report.ts']).length,
     },
     files: options.files ?? ['src/report.ts'],
-    reviews: options.reviews ?? [{ user: { login: 'maint', id: 111, type: 'User' }, state: 'approved' }],
+    reviews: options.reviews ?? [{ user: { login: 'maint', id: 111, type: 'User' }, state: 'APPROVED' }],
     headChecks: options.headChecks ?? [check('unit', 'completed', 'success', undefined, 1), check('e2e', 'completed', 'failure', undefined, 2)],
   };
   const client = {
@@ -287,9 +296,15 @@ function fakeGithub(options = {}) {
     path: suffix => `/repos/o/r${suffix}`,
     async request(method, path, body, allow404) {
       state.calls.push({ method, path });
+      if (options.failPullRequestRead && path === '/repos/o/r/pulls/7') throw new Error('503 upstream unavailable');
       if (options.failReads && path.includes('/files?')) throw new Error('502 bad gateway');
       if (path === '/repos/o/r/pulls/7') return state.pullRequest;
-      if (path.startsWith('/repos/o/r/pulls/7/files?')) return state.files.map(filename => ({ filename }));
+      const filesPage = path.match(/[?&]page=(\d+)/);
+      if (path.startsWith('/repos/o/r/pulls/7/files?')) {
+        // The REST shape: `per_page` items per page, the last page shorter.
+        const page = Number(filesPage[1]);
+        return state.files.slice((page - 1) * 100, page * 100).map(filename => ({ filename, status: 'modified', additions: 1, deletions: 0 }));
+      }
       if (path.startsWith('/repos/o/r/pulls/7/reviews?')) return state.reviews;
       const checkRuns = path.match(/^\/repos\/o\/r\/commits\/([0-9a-f]{40})\/check-runs\?(.*)$/);
       if (checkRuns) {
@@ -323,8 +338,14 @@ function fakeStore(options = {}) {
       writes.push(values);
       return [];
     }
-    if (text.includes('FROM repositories')) return options.repositoryMissing ? [] : [{ id: '201', full_name: 'o/r', account_id: 'acc' }];
-    if (text.includes('approval_policy_heads')) return policy ? [{ active_revision: 3, document: JSON.stringify(policy) }] : [];
+    if (text.includes('FROM repositories')) {
+      if (options.failRepositoryRead) throw new Error('connection reset');
+      return options.repositoryMissing ? [] : [{ id: '201', full_name: 'o/r', owner_id: '9', account_id: 'acc' }];
+    }
+    if (text.includes('approval_policy_heads')) {
+      if (options.failPolicyRead) throw new Error('connection reset');
+      return policy ? [{ active_revision: 3, document: JSON.stringify(policy) }] : [];
+    }
     if (text.includes('github_repository_collaborators')) return values.some(value => String(value) === '111') ? [{ '?column?': 1 }] : [];
     throw new Error(`unexpected query ${text.slice(0, 60)}`);
   };
@@ -514,4 +535,123 @@ test('approval gate check run: the shared named check run upsert creates, leaves
   assert.equal(github.state.gateRuns[0].output.title, '新标题');
   await assert.rejects(postNamedCheckRun(github, { ...input, checkName: 'Not A Launchpad Name' }), /invalid_check_run_name|check_name/);
   assert.deepEqual(await postNamedCheckRun(fakeGithub({ checksWrite: false }), input), { id: 0, updated: false, skipped: 'checks_permission_missing' });
+});
+
+/** A review as the gate reads it from the REST answer: an upper-case state, and the reviewer's id, login and type. */
+const review = (login, id, state) => ({ login, user_id: String(id), user_type: 'User', state });
+const evaluateWith = (github, store = fakeStore()) => evaluateApprovalGate({
+  store, repositoryId: '201', prNumber: 7, trigger: 'review_changed', eventHeadSha: HEAD, github, classifierFactory: async () => async () => '{}', log: () => {},
+});
+
+test('approval gate reviews: states are read in the upper case the REST API answers, and every reviewer counts once, by their latest opinion', async () => {
+  assert.equal(normalizedReviewState('APPROVED'), 'approved');
+  assert.equal(normalizedReviewState('approved'), 'approved');
+  assert.equal(normalizedReviewState('CHANGES_REQUESTED'), 'changes_requested');
+  assert.equal(normalizedReviewState('DISMISSED'), 'dismissed');
+  assert.equal(normalizedReviewState('COMMENTED'), 'commented');
+
+  // One reviewer, several reviews, listed oldest first: the latest opinionated review is the reviewer's state.
+  const states = reviews => latestGateReviews(reviews).map(item => item.state);
+  assert.deepEqual(states([review('maint', 111, 'APPROVED'), review('maint', 111, 'CHANGES_REQUESTED')]), ['changes_requested']);
+  assert.deepEqual(states([review('maint', 111, 'CHANGES_REQUESTED'), review('maint', 111, 'APPROVED')]), ['approved']);
+  // A comment leaves an earlier opinion alone; a dismissal ends an approval.
+  assert.deepEqual(states([review('maint', 111, 'APPROVED'), review('maint', 111, 'COMMENTED')]), ['approved']);
+  assert.deepEqual(states([review('maint', 111, 'APPROVED'), review('maint', 111, 'DISMISSED')]), ['dismissed']);
+  assert.deepEqual(states([review('maint', 111, 'COMMENTED')]), ['commented']);
+  // A reviewer is one person by id, whatever login they used; a review without a reviewer is nobody's.
+  assert.equal(states([review('maint', 111, 'APPROVED'), review('maint-renamed', 111, 'CHANGES_REQUESTED')]).length, 1);
+  assert.equal(states([{ login: '', user_id: null, user_type: '', state: 'APPROVED' }]).length, 0);
+
+  // Two maintainers approving are two approvals; one maintainer approving twice is one.
+  const actors = await gateApprovalActors(fakeStore(), '201', [review('maint', 111, 'APPROVED'), review('maint', 111, 'APPROVED'), review('other', 222, 'APPROVED')], 'author');
+  assert.deepEqual(actors.map(actor => [actor.login, actor.state, actor.is_maintainer]), [['maint', 'approved', true], ['other', 'approved', false]]);
+
+  // Through a whole evaluation: an upper-case approval counts; a request for changes, a dismissal and a comment do not.
+  const approved = await evaluateWith(fakeGithub());
+  assert.equal(approved.evaluation.qualifying_approvals, 1);
+  assert.equal(approved.evaluation.would_allow_merge, true);
+  for (const state of ['CHANGES_REQUESTED', 'DISMISSED', 'COMMENTED']) {
+    const result = await evaluateWith(fakeGithub({ reviews: [review('maint', 111, 'APPROVED'), review('maint', 111, state)] }));
+    assert.equal(result.evaluation.qualifying_approvals, 0, state);
+    assert.equal(result.evaluation.would_allow_merge, false, state);
+    assert.equal(result.record.outcome, 'pending', state);
+    assert.equal(result.record.conclusion, 'neutral', state);
+  }
+});
+
+test('approval gate evaluation: every page of the changed files is read, so a red-line file behind the 300th still triggers the platform floor', async () => {
+  const files = [...Array.from({ length: 329 }, (_, index) => `src/module-${index}.ts`), '.github/workflows/ci.yml'];
+  const github = fakeGithub({ files });
+  const classifierCalls = [];
+  const result = await evaluateApprovalGate({
+    store: fakeStore(), repositoryId: '201', prNumber: 7, trigger: 'pr_synchronize', eventHeadSha: HEAD, github,
+    classifierFactory: async () => async messages => { classifierCalls.push(messages); return '{"matched_risk_type_ids":[]}'; }, log: () => {},
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.evaluation.floor_triggered, true);
+  assert.ok(result.evaluation.floor_hits.some(hit => hit.files.includes('.github/workflows/ci.yml')));
+  assert.equal(result.evaluation.would_auto_enqueue, false);
+  const filePages = github.state.calls.filter(call => call.path.startsWith('/repos/o/r/pulls/7/files?')).map(call => Number(call.path.match(/[?&]page=(\d+)/)[1]));
+  assert.deepEqual(filePages, [1, 2, 3, 4]);
+  // The classifier sees GitHub's own count and at most the first 200 paths; the floor is judged on all of them.
+  assert.equal(classifierCalls.length, 1);
+  const change = JSON.parse(classifierCalls[0].user).pull_request;
+  assert.equal(change.changed_file_count, 330);
+  assert.equal(change.changed_files.length, 200);
+  assert.equal(change.changed_files.at(-1), 'src/module-199.ts');
+
+  // GitHub lists at most 3000 files: that is 30 pages, and the count is still the pull request's own.
+  const largest = fakeGithub({ files: Array.from({ length: 3000 }, (_, index) => `src/file-${index}.ts`), changedFiles: 3200 });
+  assert.equal((await evaluateWith(largest)).ok, true);
+  assert.equal(largest.state.calls.filter(call => call.path.startsWith('/repos/o/r/pulls/7/files?')).length, 30);
+});
+
+test('approval gate evaluation: a failure before or at the GitHub connection is recorded with its category and never throws', async () => {
+  const github = fakeGithub();
+  // The repository row and the saved policy are read before any GitHub access; neither read failing reaches the caller.
+  const noRepository = await evaluateWith(github, fakeStore({ failRepositoryRead: true }));
+  assert.equal(noRepository.ok, false);
+  assert.equal(noRepository.error_category, 'storage');
+  assert.equal(noRepository.record.error_category, 'storage');
+  const noPolicy = await evaluateWith(github, fakeStore({ failPolicyRead: true }));
+  assert.equal(noPolicy.ok, false);
+  assert.equal(noPolicy.error_category, 'policy_unreadable');
+  assert.equal(noPolicy.record.error_category, 'policy_unreadable');
+  assert.deepEqual(github.state.calls, []);
+  // The pull request itself being unreadable is a GitHub failure, not an internal one.
+  const unreadable = await evaluateWith(fakeGithub({ failPullRequestRead: true }));
+  assert.equal(unreadable.ok, false);
+  assert.equal(unreadable.error_category, 'github_api');
+  assert.equal(unreadable.record.error_category, 'github_api');
+});
+
+test('approval gate evaluation: a failed GitHub connection records github_api and revokes the installation token it minted', async () => {
+  const requests = [];
+  const server = createServer((request, response) => {
+    requests.push({ method: request.method, url: request.url, authorization: request.headers.authorization });
+    response.writeHead(204).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const originalConnect = GitHub.prototype.connect;
+  let connections = 0;
+  // The token is minted first; a later step of the connection then fails.
+  GitHub.prototype.connect = async function () {
+    connections++;
+    this.token = 'v1.minted-then-orphaned';
+    throw new Error('repository scope changed');
+  };
+  try {
+    const result = await evaluateApprovalGate({
+      store: fakeStore(), repositoryId: '201', prNumber: 7, trigger: 'pr_opened', eventHeadSha: HEAD,
+      githubUrl: `http://127.0.0.1:${server.address().port}`, log: () => {},
+    });
+    assert.equal(connections, 1);
+    assert.equal(result.ok, false);
+    assert.equal(result.error_category, 'github_api');
+    assert.equal(result.record.error_category, 'github_api');
+    assert.ok(requests.some(request => request.method === 'DELETE' && request.authorization === 'Bearer v1.minted-then-orphaned'), JSON.stringify(requests));
+  } finally {
+    GitHub.prototype.connect = originalConnect;
+    await new Promise(resolve => server.close(resolve));
+  }
 });

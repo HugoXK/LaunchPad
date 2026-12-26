@@ -14,7 +14,7 @@ const settle = async () => {
 
 /** One pull request head as GitHub would answer the gate's reads; every check run write is recorded. */
 function fakeGithub() {
-  const state = { calls: [], gateRuns: [], nextId: 500, reviews: [{ user: { login: 'maint', id: 111, type: 'User' }, state: 'approved' }] };
+  const state = { calls: [], gateRuns: [], nextId: 500, reviews: [{ user: { login: 'maint', id: 111, type: 'User' }, state: 'APPROVED' }] };
   const client = {
     state,
     permissions: { checks: 'write' },
