@@ -7,7 +7,7 @@ import { evaluateApproval } from '../engine.js';
 import { readApprovalPolicy } from '../storage.js';
 import type { ApprovalPolicyDocument } from '../types.js';
 import { buildClassifierMessages, classifierEnabled, parseClassifierOutput } from './classifier.js';
-import { fetchGateChangedFiles, fetchGateHeadCheckRuns, fetchGatePullRequest, fetchGateReviews, gateApprovalActors } from './collect.js';
+import { fetchGateChangedFiles, fetchGateHeadCheckRuns, fetchGatePullRequest, fetchGateReviews, gateApprovalActors, type GatePullRequest } from './collect.js';
 import { classifierFailureCategory, createProjectClassifier, GateClassifierUnavailable, type GateClassifierCall } from './model.js';
 import { buildGateCheckView, buildGateFailureView, gateConclusion, gateOutcome } from './render.js';
 import { gateSignalViews, satisfiedGateSignals } from './signals.js';
@@ -44,10 +44,12 @@ export interface EvaluateApprovalGateOptions {
 
 export type EvaluateApprovalGateResult = GateEvaluation | { ok: true; skipped: GateSkipReason };
 
-interface EvaluationContext {
+/** What a failure is recorded with; it exists before any GitHub access, unlike the client. */
+interface EvaluationFailureContext {
   store: Store;
   repositoryId: string;
-  github: GitHub;
+  /** Absent when the failure happened before a GitHub client was opened; nothing is then published on the head. */
+  github?: GitHub | null;
   trigger: GateTriggerSource;
   policyRevision: number;
   mode: GateEvaluationFailure['mode'];
@@ -55,12 +57,16 @@ interface EvaluationContext {
   log: GateLog;
 }
 
+interface EvaluationContext extends EvaluationFailureContext {
+  github: GitHub;
+}
+
 const normalizedSha = (value: string | null | undefined) => {
   const sha = typeof value === 'string' ? value.toLowerCase() : '';
   return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
 };
 
-function failureRecord(context: EvaluationContext, headSha: string, prNumber: number, errorCategory: GateErrorCategory, checkRunId: number | null): ApprovalGateEvaluationRecord {
+function failureRecord(context: EvaluationFailureContext, headSha: string, prNumber: number, errorCategory: GateErrorCategory, checkRunId: number | null): ApprovalGateEvaluationRecord {
   return {
     head_sha: headSha,
     pr_number: prNumber,
@@ -90,11 +96,12 @@ function failureRecord(context: EvaluationContext, headSha: string, prNumber: nu
  * Records a failed evaluation: the check run of the head (when the head is known) says that the evaluation failed and
  * why, and the head's row says the same. Neither write may throw: the result is reported to the caller either way.
  */
-async function fail(context: EvaluationContext, errorCategory: GateErrorCategory, headSha: string | null, prNumber: number): Promise<GateEvaluationFailure> {
+async function fail(context: EvaluationFailureContext, errorCategory: GateErrorCategory, headSha: string | null, prNumber: number): Promise<GateEvaluationFailure> {
   context.log({ type: 'approval_gate_failed', repository_id: context.repositoryId, pr_number: prNumber, head_sha: headSha, trigger: context.trigger, error_category: errorCategory });
   let checkRunId: number | null = null;
   const view = buildGateFailureView({ trigger: context.trigger, error_category: errorCategory, policy_revision: context.policyRevision, mode: context.mode });
-  if (headSha) {
+  // Before the GitHub client exists nothing can be shown on the head; the log and the row carry the failure.
+  if (headSha && context.github) {
     try {
       const posted = await postNamedCheckRun(context.github, { checkName: APPROVAL_GATE_CHECK_NAME, headSha, ...view });
       checkRunId = posted.id || null;
@@ -118,7 +125,7 @@ async function classify(
   options: EvaluateApprovalGateOptions,
   context: EvaluationContext,
   policyDocument: ApprovalPolicyDocument,
-  change: { title: string; files: string[] },
+  change: { title: string; files: string[]; changed_file_count?: number },
 ): Promise<{ matched_risk_type_ids: string[]; classifier_error: boolean; category: GateClassifierErrorCategory | null }> {
   let classifyRiskTypes: GateClassifierCall;
   try {
@@ -145,7 +152,13 @@ async function classify(
 async function runEvaluation(options: EvaluateApprovalGateOptions, context: EvaluationContext, policyDocument: ApprovalPolicyDocument, eventHeadSha: string | null): Promise<EvaluateApprovalGateResult> {
   const { store, repositoryId, github, trigger } = context;
   const prNumber = options.prNumber;
-  const pullRequest = await fetchGatePullRequest(github, prNumber);
+  let pullRequest: GatePullRequest | null;
+  try {
+    pullRequest = await fetchGatePullRequest(github, prNumber);
+  } catch {
+    // The event's own head is the one head a failure can be shown on when the pull request cannot be read.
+    return fail(context, 'github_api', eventHeadSha, prNumber);
+  }
   if (!pullRequest) return { ok: true, skipped: 'pull_request_missing' };
   const headSha = pullRequest.head_sha;
   if (eventHeadSha && eventHeadSha !== headSha) return { ok: true, skipped: 'stale_head' };
@@ -168,7 +181,12 @@ async function runEvaluation(options: EvaluateApprovalGateOptions, context: Eval
   const signals = gateSignalViews(checkRuns);
   // A policy without risk types never reaches a model: the evaluator then applies the general default.
   const classification = classifierEnabled(policyDocument)
-    ? await classify(options, context, policyDocument, { title: pullRequest.title, files })
+    ? await classify(options, context, policyDocument, {
+      title: pullRequest.title,
+      files,
+      // GitHub's own count: the listing stops at 3000 files and the classifier's input long before that.
+      changed_file_count: pullRequest.changed_files || files.length,
+    })
     : { matched_risk_type_ids: [], classifier_error: false, category: null };
 
   const evaluation = evaluateApproval(policyDocument, {
@@ -256,12 +274,21 @@ export async function evaluateApprovalGate(options: EvaluateApprovalGateOptions)
   const log = options.log ?? defaultLog;
   const nowIso = new Date(options.now?.() ?? Date.now()).toISOString();
   const eventHeadSha = normalizedSha(options.eventHeadSha);
+  const githubUrl = options.githubUrl || 'https://api.github.com';
+  // Known before anything is read; a failure of the first steps is recorded with it.
+  const start: EvaluationFailureContext = { store, repositoryId, trigger, policyRevision: 0, mode: null, nowIso, log };
 
-  const repository = await readRepository(store, repositoryId);
+  let repository: Awaited<ReturnType<typeof readRepository>> | undefined;
+  let policy: Awaited<ReturnType<typeof readApprovalPolicy>> | undefined;
+  try {
+    repository = await readRepository(store, repositoryId);
+    // Read before any GitHub access: a repository without a saved policy never opens a client.
+    policy = repository ? await readApprovalPolicy(store, repositoryId) : undefined;
+  } catch {
+    return await fail(start, repository ? 'policy_unreadable' : 'storage', eventHeadSha, prNumber);
+  }
   if (!repository) return { ok: true, skipped: 'repository_missing' };
-  // Read before any GitHub access: a repository without a saved policy never opens a client.
-  const policy = await readApprovalPolicy(store, repositoryId);
-  if (policy.source !== 'stored') return { ok: true, skipped: 'policy_not_saved' };
+  if (!policy || policy.source !== 'stored') return { ok: true, skipped: 'policy_not_saved' };
 
   let github = options.github;
   let owned = false;
@@ -270,16 +297,22 @@ export async function evaluateApprovalGate(options: EvaluateApprovalGateOptions)
     client.purpose = 'approval_gate';
     // Low-watermark quota stays reserved for interactive work.
     client.priority = 'background';
-    await client.connect(false, { metadata: 'read', pull_requests: 'read' }, { contents: 'read', checks: 'read' }, false);
+    try {
+      await client.connect(false, { metadata: 'read', pull_requests: 'read' }, { contents: 'read', checks: 'read' }, false);
+    } catch {
+      // The installation token may have been minted before a later step of the connection failed; it is not left alive.
+      if (client.token) await revokeInstallationToken(githubUrl, client.token).catch(() => false);
+      return await fail(start, 'github_api', eventHeadSha, prNumber);
+    }
     github = client;
     owned = true;
   }
-  const context: EvaluationContext = { store, repositoryId, github, trigger, policyRevision: policy.active_revision, mode: policy.policy.mode, nowIso, log };
+  const context: EvaluationContext = { ...start, github, policyRevision: policy.active_revision, mode: policy.policy.mode };
   try {
     return await runEvaluation(options, context, policy.policy, eventHeadSha);
   } catch {
     return await fail(context, 'internal', eventHeadSha, prNumber);
   } finally {
-    if (owned && github.token) await revokeInstallationToken(options.githubUrl || 'https://api.github.com', github.token).catch(() => false);
+    if (owned && github.token) await revokeInstallationToken(githubUrl, github.token).catch(() => false);
   }
 }

@@ -20,7 +20,12 @@ export interface GatePullRequest {
   state: string;
   merged: boolean;
   draft: boolean;
+  /** The number of changed files GitHub counts for the pull request; the listing can be shorter. */
+  changed_files: number;
 }
+
+/** A review whose state is one the evaluator names, once its reviewer's reviews have been folded into it. */
+export type GateOpinionReview = GateReview & { state: NonNullable<ApprovalActor['state']> };
 
 export interface GateReview {
   login: string;
@@ -29,14 +34,20 @@ export interface GateReview {
   state: string;
 }
 
-/** GitHub lists at most 300 files of a pull request; a larger change is classified on the files it does list. */
-export const GATE_MAX_CHANGED_FILES = 300;
-const FILE_PAGES = 3;
-const CHECK_RUN_PAGES = 5;
 const PAGE_SIZE = 100;
+
+/**
+ * GitHub lists at most 3000 files of a pull request. Every listed page is read, because the platform floor is judged
+ * on the complete list: a red-line file is never cut off by a page limit. The classifier input is clipped separately.
+ */
+export const GATE_MAX_CHANGED_FILES = 3000;
+const FILE_PAGES = GATE_MAX_CHANGED_FILES / PAGE_SIZE;
+const REVIEW_PAGES = 2;
+const CHECK_RUN_PAGES = 5;
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 const lowerSha = (value: unknown) => (typeof value === 'string' && HEX40.test(value.toLowerCase()) ? value.toLowerCase() : null);
+const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0);
 
 async function paginate<T>(github: GitHub, path: string, key: string, maxPages: number, read: (item: Record<string, unknown>) => T | null, limit = Infinity): Promise<T[]> {
   const out: T[] = [];
@@ -71,18 +82,20 @@ export async function fetchGatePullRequest(github: GitHub, prNumber: number): Pr
     state: text(record.state),
     merged: record.merged === true,
     draft: record.draft === true,
+    changed_files: count(record.changed_files),
   };
 }
 
-/** Repository-relative paths of the pull request's changed files. */
+/** Repository-relative paths of every changed file GitHub lists for the pull request. */
 export const fetchGateChangedFiles = (github: GitHub, prNumber: number): Promise<string[]> =>
   paginate(github, `/pulls/${prNumber}/files`, '', FILE_PAGES, item => {
     const name = text(item.filename);
     return name ? name : null;
   }, GATE_MAX_CHANGED_FILES);
 
+/** Every review of the pull request, oldest first, as GitHub keeps them. */
 export const fetchGateReviews = (github: GitHub, prNumber: number): Promise<GateReview[]> =>
-  paginate(github, `/pulls/${prNumber}/reviews`, '', 2, item => ({
+  paginate(github, `/pulls/${prNumber}/reviews`, '', REVIEW_PAGES, item => ({
     login: text((item.user as Record<string, unknown> | undefined)?.login),
     user_id: (() => {
       const id = (item.user as Record<string, unknown> | undefined)?.id;
@@ -103,9 +116,43 @@ export const fetchGateHeadCheckRuns = (github: GitHub, headSha: string): Promise
     id: Number.isSafeInteger(item.id) ? Number(item.id) : undefined,
   }));
 
+/** The review state as the evaluator names it. The REST API answers in upper case; either case is accepted. */
+export const normalizedReviewState = (state: string): NonNullable<ApprovalActor['state']> => {
+  switch (state.toUpperCase()) {
+    case 'APPROVED':
+      return 'approved';
+    case 'CHANGES_REQUESTED':
+      return 'changes_requested';
+    case 'DISMISSED':
+      return 'dismissed';
+    default:
+      return 'commented';
+  }
+};
+
 /**
- * Reviews as approval actors. Maintainers are recognized only through the platform's collaborator cache, the same rule
- * the merge queue uses; a reviewer the cache does not know does not count, which can only add a missing approval.
+ * One review per reviewer, in the reviewer's latest opinionated state. GitHub lists a pull request's reviews oldest
+ * first and keeps every one of them, so the reviews of one reviewer are folded into one: `APPROVED`,
+ * `CHANGES_REQUESTED` and `DISMISSED` each replace the reviewer's earlier opinion (an approval its author later
+ * replaced, or that was dismissed, no longer counts), while `COMMENTED` leaves the earlier opinion as it is. A
+ * reviewer who only commented stays a commenter. A review without an identifiable reviewer is left out.
+ */
+export function latestGateReviews(reviews: readonly GateReview[]): GateOpinionReview[] {
+  const latest = new Map<string, GateOpinionReview>();
+  for (const review of reviews) {
+    const key = review.user_id ? `id:${review.user_id}` : review.login ? `login:${review.login.toLowerCase()}` : '';
+    if (!key) continue;
+    const state = normalizedReviewState(review.state);
+    if (state === 'commented' && latest.has(key)) continue;
+    latest.set(key, { ...review, state });
+  }
+  return [...latest.values()];
+}
+
+/**
+ * Reviews as approval actors, one per reviewer. Maintainers are recognized only through the platform's collaborator
+ * cache, the same rule the merge queue uses; a reviewer the cache does not know does not count, which can only add a
+ * missing approval.
  */
 export async function gateApprovalActors(
   store: Pick<Store, 'pg'>,
@@ -115,16 +162,15 @@ export async function gateApprovalActors(
 ): Promise<ApprovalActor[]> {
   const author = authorLogin ? authorLogin.toLowerCase() : null;
   const actors: ApprovalActor[] = [];
-  for (const review of reviews) {
+  for (const review of latestGateReviews(reviews)) {
     const bot = review.user_type === 'Bot';
-    const state = review.state === 'approved' || review.state === 'changes_requested' || review.state === 'dismissed' ? review.state : 'commented';
     actors.push({
       login: review.login || undefined,
       id: review.user_id ?? undefined,
       kind: bot ? 'bot' : 'human',
       is_maintainer: !bot && !!review.user_id ? await githubMaintainer(store as Store, repositoryId, review.user_id) : false,
       is_author: !!author && review.login.toLowerCase() === author,
-      state,
+      state: review.state,
     });
   }
   return actors;

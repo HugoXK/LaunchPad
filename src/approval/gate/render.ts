@@ -73,8 +73,11 @@ const MAX_LISTED_FILES = 10;
 const MAX_LISTED_ITEMS = 10;
 const MAX_CELL_CHARS = 200;
 
-/** One Markdown table cell or list item: a single line with the table delimiter escaped. */
-const cell = (value: string) => value.replace(/[\r\n\t]+/g, ' ').replace(/\|/g, '\\|').trim().slice(0, MAX_CELL_CHARS);
+/**
+ * One Markdown table cell or list item: a single line of at most `MAX_CELL_CHARS` characters, with every backslash
+ * and the table delimiter escaped. Backslashes are escaped first, so an escaped delimiter cannot be unfolded.
+ */
+const cell = (value: string) => value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, MAX_CELL_CHARS).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 
 const clip = (text: string) => (text.length > GATE_MAX_SUMMARY_CHARS ? `${text.slice(0, GATE_MAX_SUMMARY_CHARS)}\n\n（内容过长，已截断）` : text);
 
