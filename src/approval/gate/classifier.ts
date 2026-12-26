@@ -14,8 +14,10 @@ const MAX_EXAMPLES = 5;
 
 export interface GateClassifierChange {
   title: string;
-  /** Repository-relative paths of the pull request's changed files. */
+  /** Repository-relative paths of the pull request's changed files; at most `GATE_CLASSIFIER_MAX_FILES` are listed. */
   files: readonly string[];
+  /** The pull request's total number of changed files when GitHub reports it; otherwise the length of `files`. */
+  changed_file_count?: number;
 }
 
 /** A policy without risk types never reaches a model. */
@@ -44,7 +46,7 @@ export function buildClassifierMessages(policy: ApprovalPolicyDocument, change: 
     risk_types: riskTypes,
     pull_request: {
       title: oneLine(change.title),
-      changed_file_count: change.files.length,
+      changed_file_count: change.changed_file_count ?? change.files.length,
       changed_files: change.files.slice(0, GATE_CLASSIFIER_MAX_FILES),
     },
   });

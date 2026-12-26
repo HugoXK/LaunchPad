@@ -52,8 +52,21 @@ export function checkRunState(run: GateCheckRun | null): Exclude<GateSignalState
 
 const isPassing = (run: GateCheckRun) => run.status === 'completed' && !!run.conclusion && PASSING_CONCLUSIONS.has(run.conclusion);
 
+/**
+ * One run per check name: the one that started last, re-runs included. A failure of a run that a newer run of the same
+ * check has replaced no longer describes the head.
+ */
+export function latestCheckRuns(runs: readonly GateCheckRun[]): GateCheckRun[] {
+  const latest = new Map<string, GateCheckRun>();
+  for (const run of runs) {
+    const current = latest.get(run.name);
+    if (!current || latestCheckRun([current, run], run.name) === run) latest.set(run.name, run);
+  }
+  return [...latest.values()];
+}
+
 function ciGreenState(runs: readonly GateCheckRun[], excluded: readonly string[]): Exclude<GateSignalState, 'no_source'> {
-  const others = runs.filter(run => !excluded.includes(run.name));
+  const others = latestCheckRuns(runs).filter(run => !excluded.includes(run.name));
   if (!others.length) return 'absent';
   if (others.every(isPassing)) return 'satisfied';
   // A failure is final for this head; checks still running only matter when nothing has failed.
