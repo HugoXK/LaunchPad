@@ -34,7 +34,7 @@ SHOT_DIR=<输出目录> npx playwright test -c test/e2e/playwright.config.mjs te
 | 页面 | base | head |
 | --- | --- | --- |
 | 管理助手会话页（执行方式状态 / 离线失败） | `base-management-1440.png`、`base-management-390.png` | `head-conversation-online-1440.png`、`head-conversation-online-390.png`、`head-conversation-offline-1440.png`、`head-conversation-offline-390.png` |
-| 新增「个人本机执行器」设置页 | base 无此页 | `head-settings-paired-1440.png`、`head-settings-paired-390.png` |
+| 新增「个人本机执行器」设置页 | base 无此页 | `head-settings-paired-1440.png`、`head-settings-paired-390.png`（设备已配对、路由偏好尚未切换）、`head-settings-routed-1440.png`、`head-settings-routed-390.png`（偏好已保存为个人本机执行器） |
 | 工作台 | `base-workbench-1440.png`、`base-workbench-390.png` | `head-workbench-1440.png`、`head-workbench-390.png` |
 | 项目 | `base-projects-1440.png`、`base-projects-390.png` | `head-projects-1440.png`、`head-projects-390.png` |
 | 飞书会话 | `base-conversations-1440.png`、`base-conversations-390.png` | `head-conversations-1440.png`、`head-conversations-390.png` |
