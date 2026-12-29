@@ -223,6 +223,31 @@ test('the difference table shows every changed field with its value before and a
   assert.equal(first('[data-testid=approval-policy-tab-diff]').getAttribute('aria-current'), 'page');
 });
 
+test('a risk type the proposal adds is shown with every field it will be created with, and the confirmation repeats how it is approved', async () => {
+  const type = { id: 'secrets', name: '密钥泄露', description: '密钥进入仓库', positive_examples: ['AKIA…', 'ghp_…'], negative_examples: [], required_approvals: 2, self_approval_counts: false, ai_approval_allowed: true, required_signals: ['lint'], auto_enqueue_when_green: false, high_risk_sla_hours: 24 };
+  const diff = { added: ['secrets', 'legacy'], removed: [], unchanged: 3, changed: [] };
+  const shown = await open({ detail: proposal({ diff, candidate_risk_types: [type] }), hash: `${BASE}?proposal=${ID}` });
+  const table = shown.page.run("section[0].querySelector('[data-testid=approval-policy-diff] table')");
+  // The type comes first, then one row per field in the order the policy keeps them; a field the candidate does not carry gets no row.
+  assert.deepEqual(table.querySelector('tbody').children.map(row => row.children.map(cell => cell.textContent)), [
+    ['secrets', '—', '（新增）', '密钥泄露'],
+    ['secrets', '说明', '—', '密钥进入仓库'], ['secrets', '正向示例', '—', 'AKIA…、ghp_…'], ['secrets', '反向示例', '—', '（空列表）'],
+    ['secrets', '所需审批人数', '—', '2'], ['secrets', '自审计数', '—', '否'], ['secrets', '允许 AI 审批', '—', '是'],
+    ['secrets', '必需信号', '—', 'lint'], ['secrets', '全部通过时自动入队', '—', '否'], ['secrets', '高风险处理时限（小时）', '—', '24'],
+    // A type the candidate does not describe is still named, and nothing is invented for it.
+    ['legacy', '—', '（新增）', 'legacy'],
+  ]);
+  assert.deepEqual(json(shown.page, 'approvalPolicyDiffSummary(' + JSON.stringify(diff) + ', [' + JSON.stringify(type) + '])'), [
+    '新增风险类型「密钥泄露」：所需审批人数 2、自审计数 否、允许 AI 审批 是、必需信号 lint、全部通过时自动入队 否', '新增风险类型：legacy',
+  ]);
+  // The dialog that asks for the apply is built from the same summary, so it carries the same values.
+  const dialog = await open({ detail: proposal({ diff, candidate_risk_types: [type] }) });
+  dialog.page.run("section[0].querySelector('[data-testid=approval-policy-apply]').click()");
+  await settle();
+  assert.ok(dialog.confirmations()[0].body.includes('新增风险类型「密钥泄露」：所需审批人数 2、自审计数 否、允许 AI 审批 是、必需信号 lint、全部通过时自动入队 否'), 'the confirmation repeats the approval fields of the added type');
+  assert.ok(dialog.confirmations()[0].body.includes('新增风险类型：legacy'), 'the type without approval fields is still named in its own line');
+});
+
 test('the replay report is spelled out line by line, and a proposal without one says so', async () => {
   const report = await open({ detail: proposal({ replay_report: REPORT }), hash: `${BASE}?proposal=${ID}&view=replay` });
   assert.deepEqual(report.texts('[data-testid=approval-policy-replay] li'), [
@@ -335,6 +360,17 @@ test('a confirmation outlives the reads the page makes meanwhile, and still ends
   gone.page.run('section[0].remove(); decide(true)');
   await settle();
   assert.deepEqual(gone.page.requests.filter(request => request.startsWith('POST')), [], 'nothing is applied for a page the person has left');
+  // Rejecting waits for the person the same way, and the reads made meanwhile do not take the request away either.
+  const refusing = await open({ detail: proposal() });
+  refusing.page.run('var decide; askConfirm = options => { confirmations.push(options); return new Promise(resolve => { decide = resolve; }); };');
+  refusing.page.run("section[0].querySelector('[data-testid=approval-policy-reject]').click()");
+  await settle();
+  assert.equal(refusing.confirmations()[0].action, '拒绝', 'the page asked before anything was sent');
+  await refusing.readAgain();
+  refusing.page.run('decide(true)');
+  await settle();
+  assert.deepEqual(refusing.page.requests.filter(request => !request.endsWith('/members')), [`GET ${ENDPOINT}/${ID}`, `GET ${ENDPOINT}/${ID}`, `POST ${ENDPOINT}/${ID}/reject`, `GET ${ENDPOINT}/${ID}`], 'the read made during the confirmation is followed by the reject and one read after it');
+  assert.deepEqual(statusTexts(refusing), ['提案 #7 已拒绝。']);
 });
 
 test('a read that may clear on its own is tried again, and the page settles once it does', async () => {

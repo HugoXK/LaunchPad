@@ -10,6 +10,8 @@ const APPROVAL_POLICY_STATES = ['drafting', 'pending', 'applied', 'rejected', 'e
 const APPROVAL_POLICY_FAILURES = ['draft_timeout', 'draft_unavailable', 'draft_invalid', 'replay_incomplete', 'replay_no_sample', 'stale_base_revision', 'apply_refused', 'interrupted'];
 // The fields of a risk type the service compares; each has a label, any other field is shown by its name.
 const APPROVAL_POLICY_FIELDS = ['id', 'name', 'description', 'positive_examples', 'negative_examples', 'required_approvals', 'self_approval_counts', 'ai_approval_allowed', 'required_signals', 'auto_enqueue_when_green', 'high_risk_sla_hours'];
+/** The fields of a risk type that decide how its changes are approved; the confirmation of an apply repeats them for an added type. */
+const APPROVAL_POLICY_GATE_FIELDS = ['required_approvals', 'self_approval_counts', 'ai_approval_allowed', 'required_signals', 'auto_enqueue_when_green'];
 const APPROVAL_POLICY_LEVELS = ['zeros', 'ones', 'twos'];
 const APPROVAL_POLICY_TONES = { drafting: 'info', pending: 'warning', applied: 'success', rejected: '', expired: '', failed: 'danger' };
 const APPROVAL_POLICY_VIEWS = ['diff', 'replay', 'decision'];
@@ -94,15 +96,20 @@ function approvalPolicyValueText(value) {
 
 /**
  * One row per changed field of every risk type the candidate changes; a risk type it adds or removes gives one row
- * named after it. The candidate's risk types name the ones that are added.
+ * named after it, and an added type is followed by one row per policy field the candidate carries for it, so that
+ * nothing the apply will write stays out of sight. The candidate's risk types name the ones that are added.
  */
 function approvalPolicyDiffRows(diff, candidate = []) {
   if (!diff || typeof diff !== 'object') return [];
   const candidates = new Map((Array.isArray(candidate) ? candidate : []).filter(type => type?.id != null).map(type => [String(type.id), type]));
   const rows = [];
   for (const id of Array.isArray(diff.added) ? diff.added : []) {
-    const key = String(id);
-    rows.push({ id: key, field: null, before: null, after: String(candidates.get(key)?.name ?? key), kind: 'added' });
+    const key = String(id), type = candidates.get(key);
+    rows.push({ id: key, field: null, before: null, after: String(type?.name ?? key), kind: 'added' });
+    for (const field of APPROVAL_POLICY_FIELDS) {
+      if (field === 'id' || field === 'name' || !type || !Object.hasOwn(type, field)) continue;
+      rows.push({ id: key, field, before: null, after: type[field], kind: 'added' });
+    }
   }
   for (const id of Array.isArray(diff.removed) ? diff.removed : []) rows.push({ id: String(id), field: null, before: null, after: null, kind: 'removed' });
   for (const change of Array.isArray(diff.changed) ? diff.changed : []) {
@@ -123,8 +130,16 @@ function approvalPolicyDiffSummary(diff, candidate = []) {
     if (row.kind === 'changed') changed.set(row.id, [...(changed.get(row.id) || []), approvalPolicyFieldLabel(row.field)]);
   }
   for (const [type, fields] of changed) lines.push(approvalPolicyText('summary.changed', { type, fields: fields.join('、') }));
-  const added = rows.filter(row => row.kind === 'added'), removed = rows.filter(row => row.kind === 'removed');
-  if (added.length) lines.push(approvalPolicyText('summary.added', { types: added.map(row => row.after).join('、') }));
+  const added = rows.filter(row => row.kind === 'added' && row.field == null), removed = rows.filter(row => row.kind === 'removed');
+  const unnamed = [];
+  for (const row of added) {
+    // An added type is confirmed by the fields that decide how its changes are approved; a type without them is only named.
+    const gates = rows.filter(other => other.kind === 'added' && other.id === row.id && APPROVAL_POLICY_GATE_FIELDS.includes(other.field))
+      .map(other => approvalPolicyFieldLabel(other.field) + ' ' + approvalPolicyValueText(other.after));
+    if (gates.length) lines.push(approvalPolicyText('summary.addedWith', { type: row.after, values: gates.join('、') }));
+    else unnamed.push(row.after);
+  }
+  if (unnamed.length) lines.push(approvalPolicyText('summary.added', { types: unnamed.join('、') }));
   if (removed.length) lines.push(approvalPolicyText('summary.removed', { types: removed.map(row => row.id).join('、') }));
   return lines;
 }
@@ -278,12 +293,12 @@ function approvalPolicyDiffPanel(proposal) {
   const table = element('table', '', 'approval-policy-table'), head = element('tr', '', ''), body = element('tbody', '', '');
   for (const label of ['type', 'field', 'before', 'after']) head.append(element('th', approvalPolicyText('diff.' + label)));
   for (const row of rows) {
-    const cells = element('tr', '', '');
+    const cells = element('tr', '', ''), whole = row.field == null;
     cells.append(
       element('td', row.id),
-      element('td', row.field == null ? '—' : approvalPolicyFieldLabel(row.field)),
-      element('td', row.kind === 'added' ? approvalPolicyText('diff.added') : row.kind === 'removed' ? String(row.id) : approvalPolicyValueText(row.before)),
-      element('td', row.kind === 'removed' ? approvalPolicyText('diff.removed') : row.kind === 'added' ? row.after : approvalPolicyValueText(row.after)),
+      element('td', whole ? '—' : approvalPolicyFieldLabel(row.field)),
+      element('td', whole && row.kind === 'added' ? approvalPolicyText('diff.added') : row.kind === 'removed' ? String(row.id) : approvalPolicyValueText(row.before)),
+      element('td', row.kind === 'removed' ? approvalPolicyText('diff.removed') : whole && row.kind === 'added' ? row.after : approvalPolicyValueText(row.after)),
     );
     body.append(cells);
   }

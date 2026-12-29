@@ -267,7 +267,7 @@ launchpad 把单个仓库的行为集中收敛在控制台的项目配置里（�
   - 提案在 24 小时内有效，过期后不能再应用。（建议值，待 Owner 确认）
   - 模型不可用（起草最长 60 秒）、输出不合法，回放读不到 PR，或者可回放的样本为 0 时，提案不成立，策略不变。（建议值，待 Owner 确认）
 - **模型调用**：起草和回放里的分类都走平台自己的模型网关，使用项目配置的模型，用量计入这个仓库在 `approval.gate` 任务类别下；项目没有配置模型时不能生成提案。
-- **接口**：`/api/repositories/:id/approval-policy/proposals`（`POST` 生成，`GET` 列出）、`/{proposal_id}`（`GET` 详情）、`/{proposal_id}/apply` 和 `/{proposal_id}/reject`（`POST` 应用和拒绝）。目前没有专门的控制台页面，差异和回放结果通过管理助手的文字回复展示。
+- **接口**：`/api/repositories/:id/approval-policy/proposals`（`POST` 生成，`GET` 列出）、`/{proposal_id}`（`GET` 详情）、`/{proposal_id}/apply` 和 `/{proposal_id}/reject`（`POST` 应用和拒绝）。控制台项目设置的「审批策略」页面列出提案，并按差异和回放结果展示每一份；待确认的提案可以在页面上应用或拒绝，权限与上述接口相同。页面上不新建提案，起草仍通过管理助手发起。
 - **回滚**：应用会产生一个新的策略版本，用现有的回滚接口（`POST /api/repositories/:id/approval-policy/rollback`）回到上一版本即可，提案记录保留。
 - **审计**：提案的生成、应用、拒绝，以及生成失败、应用失败，各记一条控制台审计（`repository.approval_policy.proposal.*`）；应用时另记一条 `repository.approval_policy.updated`。每条都记在实际操作人名下。过期本身不记审计：提案过了有效期，只把状态记为 `expired` 并记下时间，无论是在读取、列出时被发现，还是在新起草提案时被清理；只有尝试应用一条已过期的提案时，才在申请人名下记一条过期审计。
 
