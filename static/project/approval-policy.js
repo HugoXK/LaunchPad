@@ -115,8 +115,8 @@ function approvalPolicyDiffRows(diff, candidate = []) {
 }
 
 /** The difference in a few lines, for the confirmation of an apply. */
-function approvalPolicyDiffSummary(diff) {
-  const rows = approvalPolicyDiffRows(diff);
+function approvalPolicyDiffSummary(diff, candidate = []) {
+  const rows = approvalPolicyDiffRows(diff, candidate);
   if (!rows.length) return [approvalPolicyText('diff.empty')];
   const lines = [], changed = new Map();
   for (const row of rows) {
@@ -135,7 +135,7 @@ function approvalPolicyReplayLines(report) {
   const count = value => Number.isFinite(Number(value)) ? Number(value) : 0;
   const sample = report.sample ?? {}, before = report.before ?? {}, after = report.after ?? {};
   const reverted = report.reverted ?? {}, errors = report.classifier_errors ?? {};
-  const unblocked = Array.isArray(reverted.unblocked_pr_numbers) ? reverted.unblocked_pr_numbers.map(String) : [];
+  const unblocked = Array.isArray(reverted.unblocked_pr_numbers) ? reverted.unblocked_pr_numbers.map(number => '#' + number) : [];
   return [
     approvalPolicyText('replay.sample', { total: count(sample.total), recent: count(sample.recent), reverted: count(sample.reverted_added) }),
     ...APPROVAL_POLICY_LEVELS.map((level, index) => approvalPolicyText('replay.level', { level: index, before: count(before[level]), after: count(after[level]) })),
@@ -367,7 +367,7 @@ function approvalPolicySection() {
   approvalPolicyMounted = root;
   root.append(approvalPolicyIntro(repo), status, body);
   const owner = approvalPolicyOwner(), names = new Map(), canConfigure = current.canConfigure !== false;
-  let epoch = 0, timer = null, delay = 0, busy = false, shown = null;
+  let epoch = 0, timer = null, delay = 0, busy = false, shown = null, retrying = false;
   // A read that belongs to an earlier visit, to another repository or to a section the page has replaced is dropped.
   const live = token => approvalPolicyMounted === root && approvalPolicyOwner() === owner && current?.id === repo && current.section === 'approval-policy' && token === epoch;
   const stop = () => { clearTimeout(timer); timer = null; };
@@ -389,6 +389,7 @@ function approvalPolicySection() {
       const proposals = detail ? [detail] : (await api(endpoint))?.proposals ?? [];
       await naming;
       if (!live(token)) return;
+      if (retrying) { retrying = false; status.replaceChildren(); }
       shown = detail || null;
       body.replaceChildren(detail ? approvalPolicyDetail(detail, { repo, base, names, view, canConfigure, onApply: apply, onReject: reject }) : approvalPolicyList(proposals, repo, names));
       schedule(proposals);
@@ -398,6 +399,7 @@ function approvalPolicySection() {
       const verdict = typeof pollAfterError === 'function' ? pollAfterError(error, delay) : { terminal: true, delay: 0 };
       if (verdict.terminal) { delay = 0; announce(approvalPolicyText('read.failed', { reason: approvalPolicyErrorText(error) }), { retry: true }); return; }
       delay = verdict.delay;
+      retrying = true;
       announce(approvalPolicyText('retrying'));
       timer = setTimeout(() => { timer = null; void load(false); }, delay);
     }
@@ -414,7 +416,7 @@ function approvalPolicySection() {
     const token = epoch, proposal = shown;
     const confirmed = typeof askConfirm === 'function' && await askConfirm({
       title: approvalPolicyText('apply.title', { number: String(proposal?.proposal_number ?? '') }),
-      body: [...approvalPolicyDiffSummary(proposal?.diff), ...approvalPolicyReplayLines(proposal?.replay_report), approvalPolicyText('apply.note')],
+      body: [...approvalPolicyDiffSummary(proposal?.diff, proposal?.candidate_risk_types), ...approvalPolicyReplayLines(proposal?.replay_report), approvalPolicyText('apply.note')],
       action: approvalPolicyApplyText(String(proposal?.proposal_number ?? '')),
     });
     if (!confirmed || !live(token)) return;
