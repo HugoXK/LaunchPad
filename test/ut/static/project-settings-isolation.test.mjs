@@ -4,9 +4,9 @@ import { loadConsole } from '../../fixtures/console-page.mjs';
 
 const scripts = ['static/i18n.js', 'static/app.js', 'static/views.js', 'static/project.js', 'static/manager.js'];
 
-test('project settings catalog exposes 7 role-uniform business sections including automation and moves roles entry under AI team role pool', () => {
+test('project settings catalog exposes 8 role-uniform business sections including automation and moves roles entry under AI team role pool', () => {
   const page = loadConsole(scripts, () => [200, {}]);
-  const expectedKeys = ['basic', 'automation', 'model', 'machine', 'schedules', 'members', 'integrations'];
+  const expectedKeys = ['basic', 'automation', 'model', 'machine', 'schedules', 'members', 'integrations', 'approval-policy'];
 
   for (const role of ['project_admin', 'super_admin']) {
     page.run(`me = { id: 'u-${role}', role: '${role}' }`);
