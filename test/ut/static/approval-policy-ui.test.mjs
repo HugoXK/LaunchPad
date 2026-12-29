@@ -60,6 +60,8 @@ async function open({ proposals = [], detail = null, hash = detail ? `${BASE}?pr
     location.hash = ${JSON.stringify(hash)}; var confirmations, timers = []; const CONFIRM = ${confirm}; ${STAND_INS}
     // The page's own reads-again are captured instead of run, so a test states when the page would read again.
     setTimeout = (task, ms) => { timers.push({ task, ms }); return timers.length; }; clearTimeout = () => {};
+    // A browser knows whether a node is still in the document; the stand-in works it out from the parents.
+    Object.defineProperty(Node.prototype, 'isConnected', { configurable: true, get() { for (let node = this; node; node = node.parentElement) if (node === document.body) return true; return false; } });
     var section = approvalPolicySection(); document.body.append(section[0]);`);
   await settle();
   const root = page.run('section[0]');
@@ -289,6 +291,50 @@ test('the page reads again while a proposal is drafted or waits, and stops when 
   assert.deepEqual(drafting.planned(), [5000]);
   const settled = await open({ proposals: [proposal({ state: 'applied', decided_by: 'u1', decided_at: '2026-12-29T02:00:00Z' })] });
   assert.deepEqual(settled.planned(), []);
+});
+
+test('once the person has left the page, a read the page had planned is neither made nor planned again', async () => {
+  // Leaving for a page that keeps this repository current replaces the section and leaves `current` as it was.
+  const left = await open({ proposals: [proposal({ state: 'drafting' })] });
+  assert.deepEqual(left.planned(), [5000], 'a proposal being drafted is read again soon');
+  const asked = left.page.requests.length;
+  left.page.run('section[0].remove()');
+  await left.readAgain();
+  assert.equal(left.page.requests.length, asked, 'neither the proposals nor the members are asked again');
+  assert.deepEqual(left.planned(), [], 'and nothing further is planned');
+  // A read that was to be tried again after a failure is dropped the same way.
+  let failing = true;
+  const retrying = await open({ proposals: [proposal()], respond: (method, path) => method === 'GET' && path === ENDPOINT && failing ? (failing = false, [500, { error: 'upstream_unavailable' }]) : null });
+  assert.deepEqual(retrying.planned(), [5000], 'a read that may clear on its own is tried again soon');
+  const beforeRetry = retrying.page.requests.length;
+  retrying.page.run('section[0].remove()');
+  await retrying.readAgain();
+  assert.equal(retrying.page.requests.length, beforeRetry, 'the retry is not made once the page is gone');
+  assert.deepEqual(retrying.planned(), []);
+});
+
+test('a confirmation outlives the reads the page makes meanwhile, and still ends in its request', async () => {
+  // The person takes longer than one interval to decide, and the page keeps reading while the dialog is open.
+  const decided = await open({ detail: proposal() });
+  decided.page.run('var decide; askConfirm = options => { confirmations.push(options); return new Promise(resolve => { decide = resolve; }); };');
+  // The control is clicked without waiting for its action, because the action is what waits for the person here.
+  decided.page.run("section[0].querySelector('[data-testid=approval-policy-apply]').click()");
+  await settle();
+  assert.equal(decided.confirmations().length, 1, 'the page asked before anything was sent');
+  assert.deepEqual(decided.planned(), [30000], 'the page plans to read the proposal again while the person decides');
+  await decided.readAgain();
+  decided.page.run('decide(true)');
+  await settle();
+  assert.deepEqual(decided.page.requests.filter(request => !request.endsWith('/members')), [`GET ${ENDPOINT}/${ID}`, `GET ${ENDPOINT}/${ID}`, `POST ${ENDPOINT}/${ID}/apply`, `GET ${ENDPOINT}/${ID}`], 'the read made during the confirmation is followed by the apply and one read after it');
+  assert.deepEqual(statusTexts(decided), ['提案 #7 已应用。']);
+  // Leaving the page while the dialog is open still cancels the request: there is no page left to tell.
+  const gone = await open({ detail: proposal() });
+  gone.page.run('var decide; askConfirm = () => new Promise(resolve => { decide = resolve; });');
+  gone.page.run("section[0].querySelector('[data-testid=approval-policy-apply]').click()");
+  await settle();
+  gone.page.run('section[0].remove(); decide(true)');
+  await settle();
+  assert.deepEqual(gone.page.requests.filter(request => request.startsWith('POST')), [], 'nothing is applied for a page the person has left');
 });
 
 test('a read that may clear on its own is tried again, and the page settles once it does', async () => {
