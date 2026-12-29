@@ -1,0 +1,1181 @@
+{
+ "width": 390,
+ "diff": {
+  "document": {
+   "scrollWidth": 390,
+   "clientWidth": 390
+  },
+  "panel": {
+   "clientWidth": 366,
+   "scrollWidth": 441,
+   "overflowX": "auto",
+   "left": 12,
+   "right": 378,
+   "width": 366,
+   "height": 437
+  },
+  "table": {
+   "left": 12,
+   "right": 453,
+   "width": 441,
+   "height": 437
+  },
+  "header": [
+   {
+    "left": 13,
+    "right": 109,
+    "width": 96,
+    "height": 31
+   },
+   {
+    "left": 109,
+    "right": 221,
+    "width": 112,
+    "height": 31
+   },
+   {
+    "left": 221,
+    "right": 293,
+    "width": 72,
+    "height": 31
+   },
+   {
+    "left": 293,
+    "right": 453,
+    "width": 160,
+    "height": 31
+   }
+  ],
+  "cells": [
+   [
+    {
+     "text": "风险类型",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "字段",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "变更前",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "变更后",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 49,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 49,
+     "lines": 1
+    },
+    {
+     "text": "（新增）",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 49,
+     "lines": 2
+    },
+    {
+     "text": "密钥泄露",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 49,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "说明",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "密钥、令牌或凭据进入仓库：新增的访问密钥、API",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 85,
+     "lines": 4
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "正向示例",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "新增的 AWS 访问密钥、写进配置文件的 Git",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 85,
+     "lines": 4
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "所需审批人数",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "2",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "允许 AI 审批",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "是",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "必需信号",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "lint、unit、e2e",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "typo",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "typo",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "（移除）",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "build",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "所需审批人数",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "1",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "2",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "build",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "允许 AI 审批",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "是",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "否",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ]
+  ],
+  "confirm": null
+ },
+ "confirm": {
+  "document": {
+   "scrollWidth": 390,
+   "clientWidth": 390
+  },
+  "panel": {
+   "clientWidth": 366,
+   "scrollWidth": 441,
+   "overflowX": "auto",
+   "left": 12,
+   "right": 378,
+   "width": 366,
+   "height": 437
+  },
+  "table": {
+   "left": 12,
+   "right": 453,
+   "width": 441,
+   "height": 437
+  },
+  "header": [
+   {
+    "left": 13,
+    "right": 109,
+    "width": 96,
+    "height": 31
+   },
+   {
+    "left": 109,
+    "right": 221,
+    "width": 112,
+    "height": 31
+   },
+   {
+    "left": 221,
+    "right": 293,
+    "width": 72,
+    "height": 31
+   },
+   {
+    "left": 293,
+    "right": 453,
+    "width": 160,
+    "height": 31
+   }
+  ],
+  "cells": [
+   [
+    {
+     "text": "风险类型",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "字段",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "变更前",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "变更后",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 49,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 49,
+     "lines": 1
+    },
+    {
+     "text": "（新增）",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 49,
+     "lines": 2
+    },
+    {
+     "text": "密钥泄露",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 49,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "说明",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "密钥、令牌或凭据进入仓库：新增的访问密钥、API",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 85,
+     "lines": 4
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "正向示例",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "新增的 AWS 访问密钥、写进配置文件的 Git",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 85,
+     "lines": 4
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "所需审批人数",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "2",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "允许 AI 审批",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "是",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "必需信号",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "lint、unit、e2e",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "typo",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "typo",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "（移除）",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "build",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "所需审批人数",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "1",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "2",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "build",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "允许 AI 审批",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "是",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "否",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ]
+  ],
+  "confirm": {
+   "left": 16,
+   "right": 374,
+   "width": 358,
+   "height": 504,
+   "inViewport": true,
+   "applyClickable": false,
+   "rejectClickable": false
+  }
+ },
+ "readOnly": {
+  "document": {
+   "scrollWidth": 390,
+   "clientWidth": 390
+  },
+  "panel": {
+   "clientWidth": 366,
+   "scrollWidth": 441,
+   "overflowX": "auto",
+   "left": 12,
+   "right": 378,
+   "width": 366,
+   "height": 437
+  },
+  "table": {
+   "left": 12,
+   "right": 453,
+   "width": 441,
+   "height": 437
+  },
+  "header": [
+   {
+    "left": 13,
+    "right": 109,
+    "width": 96,
+    "height": 31
+   },
+   {
+    "left": 109,
+    "right": 221,
+    "width": 112,
+    "height": 31
+   },
+   {
+    "left": 221,
+    "right": 293,
+    "width": 72,
+    "height": 31
+   },
+   {
+    "left": 293,
+    "right": 453,
+    "width": 160,
+    "height": 31
+   }
+  ],
+  "cells": [
+   [
+    {
+     "text": "风险类型",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "字段",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "变更前",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "变更后",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 49,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 49,
+     "lines": 1
+    },
+    {
+     "text": "（新增）",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 49,
+     "lines": 2
+    },
+    {
+     "text": "密钥泄露",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 49,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "说明",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "密钥、令牌或凭据进入仓库：新增的访问密钥、API",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 85,
+     "lines": 4
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "正向示例",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 85,
+     "lines": 1
+    },
+    {
+     "text": "新增的 AWS 访问密钥、写进配置文件的 Git",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 85,
+     "lines": 4
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "所需审批人数",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "2",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "允许 AI 审批",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "是",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "secrets",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "必需信号",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "lint、unit、e2e",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "typo",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "—",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "typo",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "（移除）",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "build",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "所需审批人数",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "1",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "2",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ],
+   [
+    {
+     "text": "build",
+     "left": 13,
+     "right": 109,
+     "width": 96,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "允许 AI 审批",
+     "left": 109,
+     "right": 221,
+     "width": 112,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "是",
+     "left": 221,
+     "right": 293,
+     "width": 72,
+     "height": 31,
+     "lines": 1
+    },
+    {
+     "text": "否",
+     "left": 293,
+     "right": 453,
+     "width": 160,
+     "height": 31,
+     "lines": 1
+    }
+   ]
+  ],
+  "confirm": null
+ }
+}
