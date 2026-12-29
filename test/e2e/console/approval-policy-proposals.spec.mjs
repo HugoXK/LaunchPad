@@ -76,3 +76,52 @@ test('project administrators review a pending approval policy proposal and apply
     expect(errors).toEqual([]);
   } finally { await h.stop(); }
 });
+
+/** Whether anything on the page is wider than the window, which would make the whole page scroll sideways. */
+const pageOverflowsSideways = page => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+
+/** Proposals in the states the list shows, one of them with a type it adds, so that the page has long and short rows to lay out. */
+async function seedProposals(h, actor, at) {
+  const secrets = { id: 'secrets', name: '密钥泄露', description: '密钥、令牌或凭据进入仓库：新增的访问密钥、API 令牌与私钥文件。', positive_examples: ['新增的 AWS 访问密钥', '写进配置文件的 GitHub 个人访问令牌', '提交里的私钥文件'], required_approvals: 2, ai_approval_allowed: true, required_signals: ['lint', 'unit', 'e2e'] };
+  const added = { added: ['secrets'], removed: ['typo'], unchanged: 3, changed: [{ id: 'build', fields: { required_approvals: { before: 1, after: 2 }, ai_approval_allowed: { before: true, after: false } } }] };
+  const insert = (number, id, state, candidate, difference, report, decidedAt, category = null) => h.store.pg.sql.unsafe(
+    `INSERT INTO approval_policy_change_proposals
+      (repository_id, proposal_number, id, base_revision, candidate_risk_types, instruction_text, diff, replay_report,
+       state, source, requested_by, created_at, expires_at, decided_at, failure_category)
+      VALUES ('101', $1, $2, 0, $3::jsonb, $4, $5::jsonb, $6::jsonb, $7, 'console_assistant', $8, $9, $10, $11, $12)`,
+    [number, id, JSON.stringify(candidate), '新增密钥泄露类型，并把构建类变更的审批人数提高到两人', JSON.stringify(difference), JSON.stringify(report), state,
+      actor.id, at(-number * 3600e3), at(86400e3), decidedAt, category]);
+  await insert(1, 'd'.repeat(48), 'pending', [secrets, risk('build', 1)], added, replay, null);
+  await insert(2, 'e'.repeat(48), 'failed', [risk('docs', 1)], { added: [], removed: [], changed: [], unchanged: 5 }, null, at(-3600e3), 'draft_timeout');
+  await insert(3, 'f'.repeat(48), 'expired', [risk('docs', 1)], { added: [], removed: [], changed: [{ id: 'docs', fields: { required_approvals: { before: 1, after: 2 } } }], unchanged: 5 }, replay, at(0));
+}
+
+// The page is read on a phone as well as on a desk. At both widths the list, the difference (a table with four
+// columns, the widest thing the page shows) and the confirmation of an apply stay inside the window.
+for (const [width, height] of [[390, 844], [1440, 960]]) {
+  test(`the approval policy page fits a ${width}px wide window: list, difference and confirmation do not make it scroll sideways`, async ({ page }) => {
+    test.setTimeout(60000);
+    const h = await harness();
+    try {
+      const { admin } = await setup(h);
+      await repository(admin, (await account(admin)).id, '101');
+      const actor = (await admin('/api/users')).value.users.find(user => user.username === 'administrator');
+      const now = Date.now(), at = offset => new Date(now + offset).toISOString();
+      await seedProposals(h, actor, at);
+
+      await useSetupSession(page, admin);
+      await page.setViewportSize({ width, height });
+      await page.goto(h.admin + '/#/projects/101/approval-policy');
+      const root = page.locator('[data-testid=approval-policy]');
+      await expect(root.locator('[data-testid=approval-policy-row]')).toHaveCount(3);
+      expect(await pageOverflowsSideways(page)).toBe(false);
+      await root.locator('[data-testid=approval-policy-row][data-state=pending]').click();
+      const detail = root.locator('[data-testid=approval-policy-detail]');
+      await expect(detail.locator('[data-testid=approval-policy-diff] table')).toBeVisible();
+      expect(await pageOverflowsSideways(page)).toBe(false);
+      await detail.locator('[data-testid=approval-policy-apply]').click();
+      await expect(page.locator('.confirm-form')).toBeVisible();
+      expect(await pageOverflowsSideways(page)).toBe(false);
+    } finally { await h.stop(); }
+  });
+}
