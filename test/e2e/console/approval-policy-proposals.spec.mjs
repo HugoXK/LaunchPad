@@ -97,7 +97,7 @@ async function seedProposals(h, actor, at) {
 }
 
 /** The smallest width, in pixels, that each column of the difference keeps: the type, the field, the value before and the value after. */
-const DIFFERENCE_COLUMN_MIN_WIDTHS = [96, 112, 72, 72];
+const DIFFERENCE_COLUMN_MIN_WIDTHS = [96, 112, 72, 160];
 
 /** Whether `inner` is drawn completely inside `outer`, to within half a pixel (as close as boxes get rounded). */
 const inside = (outer, inner) => ['left', 'top'].every(side => inner[side] >= outer[side] - 0.5) && ['right', 'bottom'].every(side => inner[side] <= outer[side] + 0.5);
@@ -116,9 +116,13 @@ const differenceLayout = panel => panel.evaluate(node => {
       range.setStart(text, word.index); range.setEnd(text, word.index + word[0].length);
       return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size > 1;
     }).map(word => word[0]));
-  const shown = box(node), edge = shown.left + node.clientLeft;
+  const shown = box(node), edge = shown.left + node.clientLeft, lastCells = () => [...node.querySelectorAll('th:last-child, td:last-child')].map(box);
+  // Scrolled to its end, the panel has to show the last column in full; a panel that only lets the table spill out of it cannot.
+  node.scrollLeft = node.scrollWidth;
+  const lastColumn = lastCells();
+  node.scrollLeft = 0;
   return {
-    shown, scrolled: node.scrollWidth > node.clientWidth,
+    shown, scrolled: node.scrollWidth > node.clientWidth, overflowX: getComputedStyle(node).overflowX, lastColumn,
     area: { left: edge, right: edge + node.scrollWidth, top: shown.top, bottom: shown.bottom },
     table: box(node.querySelector('table')),
     columns: [...node.querySelectorAll('th')].map(box),
@@ -131,8 +135,9 @@ const differenceLayout = panel => panel.evaluate(node => {
 
 /**
  * The page not scrolling sideways is not enough: squeezed until every column is a few letters wide, the table still
- * fits. The table keeps the width of its columns, stays inside the panel that scrolls for it, and that panel inside
- * the window. `scrolls`, when given, is whether the panel scrolls for the table at the width of the window.
+ * fits, and so does a table that spills out of a panel which does not scroll. The table keeps the width of its columns
+ * and stays inside the panel, the panel inside the window; the panel is what scrolls for the table, and scrolled to its
+ * end it shows the last column. `scrolls` is whether the panel scrolls for the table at the width of the window.
  */
 async function expectReadableDifference(page, width, scrolls) {
   const layout = await differenceLayout(page.locator('[data-testid=approval-policy-diff]'));
@@ -140,11 +145,13 @@ async function expectReadableDifference(page, width, scrolls) {
   expect(layout.shown.right, 'the panel of the difference ends inside the window').toBeLessThanOrEqual(width);
   expect(inside(layout.area, layout.table) && layout.rows.every(row => inside(layout.area, row)) && layout.cells.every(cell => inside(layout.area, cell)),
     'the table of the difference, its rows and its cells stay inside the panel of the difference').toBe(true);
+  expect(layout.overflowX, 'the panel of the difference is the container that scrolls for its table').toBe('auto');
+  expect(layout.lastColumn.every(cell => inside(layout.shown, cell)), 'scrolled to its end, the panel of the difference shows the last column in full').toBe(true);
   expect(layout.columns, 'the difference has its four columns').toHaveLength(DIFFERENCE_COLUMN_MIN_WIDTHS.length);
   layout.columns.forEach((column, index) => expect(column.width, `column ${index + 1} of the difference is at least ${DIFFERENCE_COLUMN_MIN_WIDTHS[index]}px wide`)
     .toBeGreaterThanOrEqual(DIFFERENCE_COLUMN_MIN_WIDTHS[index]));
   expect(layout.names.filter(name => name.brokenWords.length).map(name => name.text), 'no name in the difference is broken in the middle').toEqual([]);
-  if (scrolls !== undefined) expect(layout.scrolled, 'the panel of the difference scrolls for its table only on a narrow window').toBe(scrolls);
+  expect(layout.scrolled, 'the panel of the difference scrolls for its table only on a narrow window').toBe(scrolls);
 }
 
 /** The confirmation is drawn inside the window, and nothing is drawn over either of its two buttons. */
@@ -167,9 +174,9 @@ async function expectReachableConfirmation(page, width, height) {
 
 // The page is read on a phone as well as on a desk. At both widths the list, the difference (a table with four
 // columns, the widest thing the page shows) and the confirmation of an apply stay inside the window, and the columns
-// of the difference keep room for a name. `scrolls` is said only where it is known: a desk is wide enough for the whole
-// table; on a phone the panel scrolls only when the widths chosen for the columns need more room than the panel has.
-for (const [width, height, scrolls] of [[390, 844], [1440, 960, false]]) {
+// of the difference keep room for a name. `scrolls` says whether the panel of the difference scrolls for its table at
+// this width: a phone is narrower than the table, a desk is not.
+for (const [width, height, scrolls] of [[390, 844, true], [1440, 960, false]]) {
   test(`the approval policy page fits a ${width}px wide window: list, difference and confirmation do not make it scroll sideways`, async ({ page }) => {
     test.setTimeout(60000);
     const h = await harness();
