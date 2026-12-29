@@ -368,13 +368,16 @@ function approvalPolicySection() {
   root.append(approvalPolicyIntro(repo), status, body);
   const owner = approvalPolicyOwner(), names = new Map(), canConfigure = current.canConfigure !== false;
   let epoch = 0, timer = null, delay = 0, busy = false, shown = null, retrying = false;
+  // The section on screen: the one drawn last, still in the document, and the page still shows this section of this
+  // repository to the same person. Once the person has left the page, nothing here reads again.
+  const mounted = () => approvalPolicyMounted === root && root.isConnected !== false && approvalPolicyOwner() === owner && current?.id === repo && current.section === 'approval-policy';
   // A read that belongs to an earlier visit, to another repository or to a section the page has replaced is dropped.
-  const live = token => approvalPolicyMounted === root && approvalPolicyOwner() === owner && current?.id === repo && current.section === 'approval-policy' && token === epoch;
+  const live = token => mounted() && token === epoch;
   const stop = () => { clearTimeout(timer); timer = null; };
   const schedule = proposals => {
     stop();
     const wait = approvalPolicyNextDelay(proposals);
-    if (wait) timer = setTimeout(() => { timer = null; void load(false); }, wait);
+    if (wait) timer = setTimeout(() => { timer = null; if (mounted()) void load(false); }, wait);
   };
   const announce = (text, { retry = false, success = false } = {}) => {
     status.replaceChildren(element('p', text, success ? 'view-success' : 'view-error'));
@@ -401,33 +404,36 @@ function approvalPolicySection() {
       delay = verdict.delay;
       retrying = true;
       announce(approvalPolicyText('retrying'));
-      timer = setTimeout(() => { timer = null; void load(false); }, delay);
+      timer = setTimeout(() => { timer = null; if (mounted()) void load(false); }, delay);
     }
   }
+  // A confirmation is about the proposal the page showed when it asked for it. The reads made while the person decides
+  // do not cancel it; whether the proposal may still be applied or rejected is for the service to answer.
+  const showing = proposal => mounted() && shown?.id === proposal?.id;
   // An action confirms first, then tells the person how the service answered and reads the proposal again.
   const run = action => async () => {
     if (busy) return;
     busy = true;
     try { await action(); }
-    catch (error) { if (live(epoch)) { announce(approvalPolicyErrorText(error)); await load(false); } }
+    catch (error) { if (mounted()) { announce(approvalPolicyErrorText(error)); await load(false); } }
     finally { busy = false; }
   };
   const apply = run(async () => {
-    const token = epoch, proposal = shown;
+    const proposal = shown;
     const confirmed = typeof askConfirm === 'function' && await askConfirm({
       title: approvalPolicyText('apply.title', { number: String(proposal?.proposal_number ?? '') }),
       body: [...approvalPolicyDiffSummary(proposal?.diff, proposal?.candidate_risk_types), ...approvalPolicyReplayLines(proposal?.replay_report), approvalPolicyText('apply.note')],
       action: approvalPolicyApplyText(String(proposal?.proposal_number ?? '')),
     });
-    if (!confirmed || !live(token)) return;
+    if (!confirmed || !showing(proposal)) return;
     await api(`${endpoint}/${encodeURIComponent(String(proposal?.id ?? ''))}/apply`, 'POST', {});
     announce(approvalPolicyText('apply.done', { number: String(proposal?.proposal_number ?? '') }), { success: true });
     await load(false);
   });
   const reject = run(async () => {
-    const token = epoch, proposal = shown;
+    const proposal = shown;
     const confirmed = typeof askConfirm === 'function' && await askConfirm({ title: approvalPolicyText('reject.title', { number: String(proposal?.proposal_number ?? '') }), body: [approvalPolicyText('reject.body')], action: approvalPolicyText('reject.action') });
-    if (!confirmed || !live(token)) return;
+    if (!confirmed || !showing(proposal)) return;
     await api(`${endpoint}/${encodeURIComponent(String(proposal?.id ?? ''))}/reject`, 'POST', {});
     announce(approvalPolicyText('reject.done', { number: String(proposal?.proposal_number ?? '') }), { success: true });
     await load(false);
