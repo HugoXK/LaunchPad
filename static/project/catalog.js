@@ -18,9 +18,10 @@ const projectSections = [
   ['schedules', '定时与通知'],
   ['members', '成员与权限'],
   ['integrations', '接入与对外'],
+  ['approval-policy', '审批策略'],
   ['board-editor', '公开看板编辑器'],
 ];
-// Seven role-uniform project settings categories organized purely by business domain (role configuration is entered from AI 团队 → 角色池).
+// Eight role-uniform project settings categories organized purely by business domain (role configuration is entered from AI 团队 → 角色池).
 const projectSettingsSections = [
   ['basic', '基本与自动化', '项目概况、权限上限、自动合并、分支标签与危险操作'],
   ['automation', '自动化规则', '0 LLM 离线建议、统一确定性规则与脚本、事件来源、Actions 兜底与 AI 分派提示词'],
@@ -29,6 +30,7 @@ const projectSettingsSections = [
   ['schedules', '定时与通知', '项目定时任务与飞书通知订阅'],
   ['members', '成员与权限', '项目成员授权来源与本地项目管理员分配'],
   ['integrations', '接入与对外', 'GitHub 处理账号、公开看板与外部执行端'],
+  ['approval-policy', '审批策略', '审批策略变更提案、回放对比与确认应用'],
 ];
 function isSuperAdminUser() { return typeof me !== 'undefined' && me?.role === 'super_admin'; }
 function visibleProjectSettingsSections() {

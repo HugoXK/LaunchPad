@@ -3,6 +3,7 @@
  * project/fields.js
  * project/release-advice.js
  * project/settings-form.js
+ * project/approval-policy.js
  * project/page.js
  * project/basic.js
  * project/board.js
