@@ -490,7 +490,7 @@ test.describe('flatten-settings-nav', () => {
           expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
         }
       }
-      await page.reload(); await expect(categories.locator('[aria-current=page]')).toHaveText('接入与对外');
+      await page.reload(); await expect(categories.locator('[aria-current=page]')).toHaveText('审批策略');
 
       // Non-super-admin project_admin sees the exact same 6 business categories, and legacy #/projects/101/admin redirects to basic.
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } }), member = await ctx.newPage();
