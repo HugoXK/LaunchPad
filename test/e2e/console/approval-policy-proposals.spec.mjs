@@ -96,9 +96,80 @@ async function seedProposals(h, actor, at) {
   await insert(3, 'f'.repeat(48), 'expired', [risk('docs', 1)], { added: [], removed: [], changed: [{ id: 'docs', fields: { required_approvals: { before: 1, after: 2 } } }], unchanged: 5 }, replay, at(0));
 }
 
+/** The smallest width, in pixels, that each column of the difference keeps: the type, the field, the value before and the value after. */
+const DIFFERENCE_COLUMN_MIN_WIDTHS = [96, 112, 72, 72];
+
+/** Whether `inner` is drawn completely inside `outer`, to within half a pixel (as close as boxes get rounded). */
+const inside = (outer, inner) => ['left', 'top'].every(side => inner[side] >= outer[side] - 0.5) && ['right', 'bottom'].every(side => inner[side] <= outer[side] + 0.5);
+
+/**
+ * Where the panel of the difference, its table, the rows and the cells are drawn, and which names of the first two
+ * columns (the type and the field) are broken in the middle. The panel scrolls for the table, so the place the table
+ * has to stay inside is as wide as the panel can scroll, which is wider than the panel shows on a phone.
+ */
+const differenceLayout = panel => panel.evaluate(node => {
+  const box = element => { const { left, right, top, bottom, width } = element.getBoundingClientRect(); return { left, right, top, bottom, width }; };
+  // A word broken in the middle is drawn on more than one line.
+  const brokenWords = cell => [...cell.childNodes].filter(child => child.nodeType === 3).flatMap(text =>
+    [...text.textContent.matchAll(/\S+/g)].filter(word => {
+      const range = document.createRange();
+      range.setStart(text, word.index); range.setEnd(text, word.index + word[0].length);
+      return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size > 1;
+    }).map(word => word[0]));
+  const shown = box(node), edge = shown.left + node.clientLeft;
+  return {
+    shown, scrolled: node.scrollWidth > node.clientWidth,
+    area: { left: edge, right: edge + node.scrollWidth, top: shown.top, bottom: shown.bottom },
+    table: box(node.querySelector('table')),
+    columns: [...node.querySelectorAll('th')].map(box),
+    rows: [...node.querySelectorAll('tr')].map(box),
+    cells: [...node.querySelectorAll('th, td')].map(box),
+    // Only the type and the field are names that must stay whole; a value can be a sentence, which wraps anywhere.
+    names: [...node.querySelectorAll('th, td')].filter(cell => cell.cellIndex < 2).map(cell => ({ text: cell.textContent, brokenWords: brokenWords(cell) })),
+  };
+});
+
+/**
+ * The page not scrolling sideways is not enough: squeezed until every column is a few letters wide, the table still
+ * fits. The table keeps the width of its columns, stays inside the panel that scrolls for it, and that panel inside
+ * the window. `scrolls`, when given, is whether the panel scrolls for the table at the width of the window.
+ */
+async function expectReadableDifference(page, width, scrolls) {
+  const layout = await differenceLayout(page.locator('[data-testid=approval-policy-diff]'));
+  expect(layout.shown.left, 'the panel of the difference starts inside the window').toBeGreaterThanOrEqual(0);
+  expect(layout.shown.right, 'the panel of the difference ends inside the window').toBeLessThanOrEqual(width);
+  expect(inside(layout.area, layout.table) && layout.rows.every(row => inside(layout.area, row)) && layout.cells.every(cell => inside(layout.area, cell)),
+    'the table of the difference, its rows and its cells stay inside the panel of the difference').toBe(true);
+  expect(layout.columns, 'the difference has its four columns').toHaveLength(DIFFERENCE_COLUMN_MIN_WIDTHS.length);
+  layout.columns.forEach((column, index) => expect(column.width, `column ${index + 1} of the difference is at least ${DIFFERENCE_COLUMN_MIN_WIDTHS[index]}px wide`)
+    .toBeGreaterThanOrEqual(DIFFERENCE_COLUMN_MIN_WIDTHS[index]));
+  expect(layout.names.filter(name => name.brokenWords.length).map(name => name.text), 'no name in the difference is broken in the middle').toEqual([]);
+  if (scrolls !== undefined) expect(layout.scrolled, 'the panel of the difference scrolls for its table only on a narrow window').toBe(scrolls);
+}
+
+/** The confirmation is drawn inside the window, and nothing is drawn over either of its two buttons. */
+async function expectReachableConfirmation(page, width, height) {
+  const dialog = page.locator('.confirm-form'), box = await dialog.boundingBox();
+  expect(box.x, 'the confirmation starts inside the window').toBeGreaterThanOrEqual(0);
+  expect(box.y, 'the confirmation starts inside the window').toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width, 'the confirmation ends inside the window').toBeLessThanOrEqual(width);
+  expect(box.y + box.height, 'the confirmation ends inside the window').toBeLessThanOrEqual(height);
+  const buttons = dialog.locator('.confirm-actions button');
+  await expect(buttons).toHaveCount(2);
+  for (const button of await buttons.all()) {
+    const reached = await button.evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect(), hit = document.elementFromPoint(x + width / 2, y + height / 2);
+      return hit === element || element.contains(hit);
+    });
+    expect(reached, `the button "${(await button.textContent()).trim()}" of the confirmation can be clicked`).toBe(true);
+  }
+}
+
 // The page is read on a phone as well as on a desk. At both widths the list, the difference (a table with four
-// columns, the widest thing the page shows) and the confirmation of an apply stay inside the window.
-for (const [width, height] of [[390, 844], [1440, 960]]) {
+// columns, the widest thing the page shows) and the confirmation of an apply stay inside the window, and the columns
+// of the difference keep room for a name. `scrolls` is said only where it is known: a desk is wide enough for the whole
+// table; on a phone the panel scrolls only when the widths chosen for the columns need more room than the panel has.
+for (const [width, height, scrolls] of [[390, 844], [1440, 960, false]]) {
   test(`the approval policy page fits a ${width}px wide window: list, difference and confirmation do not make it scroll sideways`, async ({ page }) => {
     test.setTimeout(60000);
     const h = await harness();
@@ -119,9 +190,11 @@ for (const [width, height] of [[390, 844], [1440, 960]]) {
       const detail = root.locator('[data-testid=approval-policy-detail]');
       await expect(detail.locator('[data-testid=approval-policy-diff] table')).toBeVisible();
       expect(await pageOverflowsSideways(page)).toBe(false);
+      await expectReadableDifference(page, width, scrolls);
       await detail.locator('[data-testid=approval-policy-apply]').click();
       await expect(page.locator('.confirm-form')).toBeVisible();
       expect(await pageOverflowsSideways(page)).toBe(false);
+      await expectReachableConfirmation(page, width, height);
     } finally { await h.stop(); }
   });
 }
