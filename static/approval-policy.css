@@ -1,0 +1,31 @@
+/* #46: the approval policy proposals page. It consumes the public design tokens of shell.css and declares none. */
+.approval-policy{display:grid;gap:var(--space-4);min-width:0}
+.approval-policy-status:empty{display:none}
+.approval-policy-status{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3);border:1px solid var(--color-border);border-radius:var(--radius-control);background:var(--color-surface)}
+.approval-policy-status p{margin:0}
+.approval-policy-intro{display:grid;gap:var(--space-2);padding:var(--space-3) var(--space-4);border:1px solid var(--color-info-border);border-radius:var(--radius-card);background:var(--color-info-bg)}
+.approval-policy-intro p{margin:0}
+.approval-policy-sample{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);min-width:0}
+.approval-policy-sample-label{color:var(--color-text-muted);font-size:var(--font-size-label)}
+.approval-policy-example{flex:1 1 320px;min-width:0;padding:var(--space-1) var(--space-2);border:1px solid var(--color-border);border-radius:var(--radius-1);background:var(--color-surface);font-size:var(--font-size-row);overflow-wrap:anywhere}
+.approval-policy-body{display:grid;gap:var(--space-4);min-width:0}
+.approval-policy-rows{display:grid;gap:var(--space-2);list-style:none;margin:0;padding:0}
+.approval-policy-row-link{display:grid;gap:var(--space-1);min-width:0;padding:var(--space-3) var(--space-4);border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-surface);color:var(--color-text);text-decoration:none}
+.approval-policy-row-link:hover,.approval-policy-row-link:focus-visible{border-color:var(--color-brand);box-shadow:var(--shadow-card)}
+.approval-policy-row-head,.approval-policy-times{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.approval-policy-number{font-weight:600}
+.approval-policy-source,.approval-policy-times{color:var(--color-text-muted);font-size:var(--font-size-label)}
+.approval-policy-row-facts{display:grid;gap:var(--space-1);min-width:0}
+.approval-policy-instruction{overflow-wrap:anywhere}
+.approval-policy-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:var(--space-3);margin:0}
+.approval-policy-fact{display:grid;gap:var(--space-1);min-width:0}
+.approval-policy-fact dt{color:var(--color-text-muted);font-size:var(--font-size-label)}
+.approval-policy-fact dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.approval-policy-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-block-start:var(--space-3)}
+.approval-policy-table{width:100%;border-collapse:collapse;font-size:var(--font-size-row)}
+.approval-policy-table th,.approval-policy-table td{padding:var(--space-2) var(--space-3);border:1px solid var(--color-border-subtle);text-align:start;vertical-align:top;overflow-wrap:anywhere}
+.approval-policy-table th{background:var(--color-surface-alt);color:var(--color-text-muted);font-weight:600}
+.approval-policy-replay{display:grid;gap:var(--space-1);margin:0;padding-inline-start:var(--space-5)}
+.approval-policy-start{display:inline-flex;align-items:center;min-height:var(--control-min);padding:0 var(--space-3);border:1px solid var(--color-brand);border-radius:var(--radius-control);background:var(--color-brand-weak);color:var(--color-brand);font-weight:600;text-decoration:none}
+.approval-policy-start:focus-visible{outline:var(--focus-ring);outline-offset:2px}
+.approval-policy-back{justify-self:start}
