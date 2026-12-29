@@ -30,7 +30,8 @@
 .approval-policy-panel:has(> .approval-policy-table){overflow-x:auto}
 .approval-policy-table th:nth-child(1),.approval-policy-table td:nth-child(1){min-width:96px}
 .approval-policy-table th:nth-child(2),.approval-policy-table td:nth-child(2){min-width:112px}
-.approval-policy-table th:nth-child(3),.approval-policy-table td:nth-child(3),.approval-policy-table th:nth-child(4),.approval-policy-table td:nth-child(4){min-width:72px}
+.approval-policy-table th:nth-child(3),.approval-policy-table td:nth-child(3){min-width:72px}
+.approval-policy-table th:nth-child(4),.approval-policy-table td:nth-child(4){min-width:160px}
 .approval-policy-replay{display:grid;gap:var(--space-1);margin:0;padding-inline-start:var(--space-5)}
 .approval-policy-start{display:inline-flex;align-items:center;min-height:var(--control-min);padding:0 var(--space-3);border:1px solid var(--color-brand);border-radius:var(--radius-control);background:var(--color-brand-weak);color:var(--color-brand);font-weight:600;text-decoration:none}
 .approval-policy-start:focus-visible{outline:var(--focus-ring);outline-offset:2px}
