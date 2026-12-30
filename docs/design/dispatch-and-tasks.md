@@ -184,6 +184,19 @@ flowchart LR
 - **事件路径**：`queueWebhook`（`src/review/queue.ts`）在项目启用时调用 `recordStewardDefaultBranchEvent` 解析 `push`/`workflow_run`/`check_suite`/`check_run`/`status`。红灯将仓库置为暂停并把失败检查键并入 `required_checks`；推送到新 head 清理旧 head 的检查记录但保留暂停与 `required_checks`；当前 head 上无红灯且所有 `required_checks` 均已绿灯时恢复并把状态置为 `green`。旧 head 的迟到检查返回 `ignored: 'stale_head'`。`recordEvent`（`src/dispatch/store.ts`）入口统一拦截 `pull_request.checks_failed`/`pull_request.conflicted`/`pull_request.patrol`，当项目开启且处于暂停时写入 `steward_pending_events` 并返回 0，其余事件不受影响。
 - **恢复语义与并发**：恢复后 `queueWebhook` 与 `BotPrWakeScanner.tick` 调用 `releaseStewardPendingEvents` / `drainStewardPendingEvents`。重放在一个事务中以 `DELETE ... USING (SELECT ... ORDER BY priority DESC, deferred_at ASC, event_key ASC LIMIT 3 FOR UPDATE SKIP LOCKED)` 先认领再逐条调用 `recordEvent`，避免并发重复投递；单批上限为 `STEWARD_RESUME_BATCH = 3`，失败的事件会重新挂起。当前 `stewardEventPriority` 恒为 0（审批优先排序与限流策略留待后续切片），`required_checks` 只覆盖暂停期间失败过的检查键（未知的新检查不会被推断为必过）。
 
+### 本人授权与同意面（`src/steward/`，切片 2 的授权部分）
+
+- **职责与边界**：`src/steward/authorizations.ts` 保存授权记录，判定一次请求能否改动某个 PR，在推送前复核同意，并在不允许推送时改为发出一条建议评论；`src/steward/api.ts` 在 `/api/me/steward-authorizations` 上提供本人授权的列出、设定与撤销，由 `src/server.ts` 在个人代理路由之前挂载。本模块不推送、不批准、不合入：推送随执行切片经 `github_write` 交付。
+- **存储**（迁移 `db/migrations/control/0114_steward_authorizations.sql`，三张新增表，只在控制面）：
+  - `steward_authorizations`：主键 `(github_user_id, repository_id)`，三项能力各一个布尔列，默认 false，并约束一行至少有一项为 true。撤销即删除该行，所以留存的每一行都是有效授权。`github_user_id` 是作者在 GitHub 上的数字用户 ID，来自账号已验证的 GitHub 身份（`resolvePersonalIdentityByPrincipal`），不是控制台账号。
+  - `steward_actions`：账本。每次判定或动作一行，包括被拒绝的请求，记录 `kind`、作者、判定所依据的 `head_sha`（完整 40 位提交 ID）、`scope_tags`、`result` 与 `reason`。`result` 取 `denied`、`suggested`、`cancelled`、`allowed`、`pushed`、`failed` 之一；前三者必须带 `reason`，其余不得带。两个索引分别支持按仓库的时限计数和按 PR 的顺序读取，后续的预算与熔断从这些行派生，不另建表。
+  - `steward_pr_pauses`：主键 `(repository_id, pr_number)`，只有暂停人和暂停时间，没有自动恢复字段。
+- **判定协议**：`decideStewardAction(store, request)` 每次都直接读库，不缓存，顺序固定为：该 PR 已暂停 → 项目 `steward_enabled` 未开启 → 作者未授权该项能力 → PR 来自 Fork。返回 `{ mode, refusal, code }`：`mode` 为 `push`、`suggestion` 或 `none`；两道门禁任一不满足时 `code` 同为 `steward_unauthorized`，`refusal` 则分别记为 `steward_disabled` 与 `no_authorization`；Fork 的 `code` 为 `fork_pull_request`；已暂停的 PR 为 `mode: none`，不做任何动作。
+- **账本写入**：`recordStewardAction(sql, request, outcome, { refusal, head_sha, scope_tags })` 由调用方写明实际结果，拒绝类结果与原因必须同时出现。`assessStewardAction` 用于请求到来时：判定为已暂停的请求当场记一条 `denied` / `paused`；允许推送的请求由执行切片在创建任务时记 `allowed` 并写入 `scope_tags`。
+- **撤销即时生效**：`pushWithStewardConsent(store, request, push)` 在调用 `push` 之前重新执行一次判定；不是 `push` 时不调用 `push`，并记一条带原因的 `denied`。暂停、关闭项目开关或撤销授权都会让进行中的动作在此停下。
+- **建议评论的写出口**：`suggestInsteadOfPush` 只接受 `mode: suggestion` 的判定。评论正文由 `inlineCommentBody(…, 'review')` 生成，带 `dept-bot-finding:steward-<摘要>` 标记和可选的 `suggestion` 块，并通过唯一的受控写出口 `githubWrite` 发送：身份为 `{ kind: 'steward' }`，层级为 `comment`，`allowed` 只放行 `POST /pulls/{n}/comments`，因此项目权限上限低于评论时发不出去。写入范围固定为 `steward:<仓库>/<PR>`，键为评论内容与位置的摘要，同一位置的同一评论只到达 GitHub 一次。`github_writes.actor` 记为 `{"kind":"steward"}`，项目审计中的操作者记为 `role:steward`。`WriteActor` 中的 `steward` 只是一种新的调用方身份，不改变原有五种身份的行为；针对它的「永不批准、永不合并」拒绝随执行切片加入。
+- **授权接口**：`stewardAuthorizationApi` 只处理本人的授权。没有已验证 GitHub 身份的账号列表为空、不能设定（`409 github_identity_required`），撤销时返回 `revoked: false`。每次设定与撤销各写一条项目审计。
+
 ## 5. 审批策略引擎与平台确定性安全底线（`src/approval/`，切片 1）
 
 - **模块职责**：`src/approval/policy.ts` 校验并规范化策略文档（严格字段白名单、尺寸上限、风险类型 ID 不得使用保留的 `platform:` 前缀；非法文档返回 `400 approval_policy_invalid` 及 `detail.errors`）；`src/approval/floor.ts` 只做确定性路径/标志检测（路径先转为 POSIX 并解析 `.`/`..` 与反斜杠，保护 `.github/workflows`、根 `AGENTS.md`/`CLAUDE.md`、`.agents/skills`、`.pi/skills`、`.launchpad/approval-policy*` 与 `.launchpad/approval/`）；`src/approval/engine.ts` 是纯确定性合成器；`src/approval/storage.ts` 管理版本化修订；`src/approval/api.ts` 暴露控制台 API。
