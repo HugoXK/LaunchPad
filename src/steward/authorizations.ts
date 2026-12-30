@@ -154,15 +154,17 @@ export async function decideStewardAction(store: Store, request: StewardRequest)
 
 /**
  * What the steward did about one request. `denied`: nothing. `suggested`: no push, a suggestion comment instead.
- * `cancelled`: a queued action was dropped. `allowed`: the gates passed. `pushed` and `failed`: how a push ended.
+ * `cancelled`: a queued action was dropped. `unknown`: a write was sent whose outcome could not be confirmed, so it may
+ * have reached GitHub. `allowed`: the gates passed. `pushed` and `failed`: how a push ended.
  */
-export type StewardOutcome = 'denied' | 'suggested' | 'cancelled' | 'allowed' | 'pushed' | 'failed';
+export type StewardOutcome = 'denied' | 'suggested' | 'cancelled' | 'unknown' | 'allowed' | 'pushed' | 'failed';
 
-const comesFromARefusal = (outcome: StewardOutcome): boolean => outcome === 'denied' || outcome === 'suggested' || outcome === 'cancelled';
+const comesFromARefusal = (outcome: StewardOutcome): boolean => outcome === 'denied' || outcome === 'suggested' || outcome === 'cancelled' || outcome === 'unknown';
 
 /**
  * Writes one row to the ledger, so the reason a person was not helped is on record. A row that says nothing was done,
- * or that a suggestion or a cancellation took the place of a push, names the refusal it came from; every other row names none.
+ * that a suggestion or a cancellation took the place of a push, or that a write was sent in place of a push and its result
+ * is unknown, names the refusal it came from; every other row names none.
  */
 export async function recordStewardAction(
   sql: Queryable,
@@ -241,15 +243,20 @@ export function stewardRefusalText(decision: StewardDecision): string {
  *
  * The comment goes through the one controlled GitHub write, like every other write. The project's capability ceiling must
  * allow comments, and the write is in the GitHub write ledger under the steward's name. The same comment posted twice
- * reaches GitHub once. The steward ledger says `suggested` once the comment is out, and `denied` when it could not be posted.
+ * reaches GitHub once. The steward ledger says `suggested` once the comment is out, `denied` when it could not be posted,
+ * and `unknown` when the result of the write could not be confirmed.
  */
+export type StewardSuggestionResult =
+  /** `sent: true`: the comment is out. `sent: false`: it is not out, and `error` says why. `unknown: true`: it may be out. */
+  { sent: boolean; error?: string; unknown?: true };
+
 export async function suggestInsteadOfPush(
   store: Store,
   request: StewardRequest,
   decision: StewardDecision,
   suggestion: StewardSuggestion,
   options: { guard?: () => Promise<void>; apiUrl?: string } = {},
-): Promise<{ sent: boolean; error?: string }> {
+): Promise<StewardSuggestionResult> {
   assertPullRequest(request);
   if (decision.mode !== 'suggestion') return fail(400, 'steward_decision_not_suggestion');
   const text = stewardRefusalText(decision);
@@ -262,14 +269,20 @@ export async function suggestInsteadOfPush(
     {
       store, repository, redactor: new Redactor(), guard: options.guard ?? (async () => {}), ...(options.apiUrl ? { apiUrl: options.apiUrl } : {}),
       scope: `steward:${request.repository_id}/${request.pr_number}`, actor: { kind: 'steward' },
-      // The steward may send this one comment and nothing else: not a review, not a merge, not a branch.
-      tier: () => 'comment', allowed: check => check.method === 'POST' && check.resource === 'pull_requests' && check.operation === 'reply',
+      // The steward may send this one comment and nothing else: not a review, not a merge, not a branch. The path is part of
+      // what is allowed, because a review is sent the same way as a comment.
+      tier: () => 'comment',
+      allowed: check => check.method === 'POST' && check.resource === 'pull_requests' && check.operation === 'reply'
+        && check.path === `/pulls/${request.pr_number}/comments`,
     },
     { method: 'POST', path: `/pulls/${request.pr_number}/comments`, body: { body, ...suggestion.position }, key: `suggestion:${name}` },
   );
   if (sent?.error) {
-    await recordStewardAction(store.pg.sql, request, 'denied', { refusal: decision.refusal });
-    return { sent: false, error: String(sent.error) };
+    const error = String(sent.error);
+    // A write whose result is unknown may have reached GitHub. The ledger must say so, not that nothing was done.
+    const unknown = error === 'github_write_unknown';
+    await recordStewardAction(store.pg.sql, request, unknown ? 'unknown' : 'denied', { refusal: decision.refusal });
+    return unknown ? { sent: false, error, unknown: true } : { sent: false, error };
   }
   await recordStewardAction(store.pg.sql, request, 'suggested', { refusal: decision.refusal });
   return { sent: true };
