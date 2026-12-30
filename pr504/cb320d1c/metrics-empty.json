@@ -1,0 +1,34 @@
+{
+ "390": {
+  "document": {
+   "scrollWidth": 390,
+   "clientWidth": 390
+  },
+  "empty": {
+   "visible": true,
+   "text": "还没有提案本仓库还没有审批策略变更提案。在管理助手里描述要调整的审批要求，助手会起草提案并回放评估影响。在管理助手发起提案",
+   "left": 12,
+   "right": 378,
+   "top": 557,
+   "bottom": 714,
+   "width": 366,
+   "height": 157
+  }
+ },
+ "1440": {
+  "document": {
+   "scrollWidth": 1440,
+   "clientWidth": 1440
+  },
+  "empty": {
+   "visible": true,
+   "text": "还没有提案本仓库还没有审批策略变更提案。在管理助手里描述要调整的审批要求，助手会起草提案并回放评估影响。在管理助手发起提案",
+   "left": 256,
+   "right": 1408,
+   "top": 285,
+   "bottom": 421,
+   "width": 1152,
+   "height": 135
+  }
+ }
+}
