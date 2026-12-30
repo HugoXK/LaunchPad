@@ -20,9 +20,11 @@ const MEMBER = /^\/api\/me\/steward-authorizations\/([^/]+)$/;
  *   it does not name are withdrawn there.
  * - `DELETE /{repository_id}` withdraws every consent on that repository. It takes effect before the steward's next write.
  *
- * A consent belongs to the person's GitHub identity, because that is what the author of a pull request is known by. A
- * person without an active GitHub identity has no consents and cannot give one. A consent lets a person do nothing in a
- * repository: it only lets the steward help with the person's own pull requests, and only where the project switched it on.
+ * A consent belongs to the person's GitHub identity, because that is what the author of a pull request is known by. Only
+ * an active GitHub identity can give a consent. A consent already given stays in force while the identity is bound, so
+ * the person can still see it and withdraw it while the identity is `pending_verification`; unbinding the identity ends
+ * the consent with it (`revokeIdentityRows`). A consent lets a person do nothing in a repository: it only lets the steward
+ * help with the person's own pull requests, and only where the project switched it on.
  */
 export async function stewardAuthorizationApi(
   store: Store,
@@ -35,16 +37,19 @@ export async function stewardAuthorizationApi(
   if (path !== COLLECTION && !MEMBER.test(path)) return null;
   const principalId = actor.context?.principal_id || actor.id;
   const github = resolvePersonalIdentityByPrincipal(store, principalId)?.github;
-  const githubUserId = github?.status === 'active' ? github.github_user_id : null;
+  // A consent is in force as long as its identity is bound, so it must stay visible and withdrawable while the identity
+  // is `pending_verification`. Only giving a consent takes an identity that is `active`.
+  const boundGithubUserId = github && (github.status === 'active' || github.status === 'pending_verification') ? github.github_user_id : null;
 
   if (path === COLLECTION && method === 'GET') {
-    const authorizations = githubUserId ? await listStewardAuthorizations(store.pg.sql, githubUserId) : [];
+    const authorizations = boundGithubUserId ? await listStewardAuthorizations(store.pg.sql, boundGithubUserId) : [];
     return { status: 200, body: { authorizations } };
   }
 
   if (path === COLLECTION && method === 'POST') {
     fields(input, ['repository_id', 'capabilities']);
-    if (!githubUserId) return fail(409, 'github_identity_required');
+    if (github?.status !== 'active') return fail(409, 'github_identity_required');
+    const githubUserId = github.github_user_id;
     const repositoryId = typeof input.repository_id === 'string' ? input.repository_id.trim() : '';
     if (!repositoryId) return fail(400, 'invalid_repository_id');
     const capabilities = input.capabilities;
@@ -61,8 +66,11 @@ export async function stewardAuthorizationApi(
 
   const member = MEMBER.exec(path);
   if (member && method === 'DELETE') {
-    const repositoryId = decodeURIComponent(member[1]!);
-    const revoked = githubUserId ? await revokeStewardAuthorization(store.pg.sql, githubUserId, repositoryId) : false;
+    // A repository id that is not a valid path segment is a bad request, like on the other routes, and never reaches the database.
+    let repositoryId: string;
+    try { repositoryId = decodeURIComponent(member[1]!); } catch { return fail(400, 'invalid_repository_id'); }
+    if (repositoryId.includes('\0')) return fail(400, 'invalid_repository_id');
+    const revoked = boundGithubUserId ? await revokeStewardAuthorization(store.pg.sql, boundGithubUserId, repositoryId) : false;
     if (revoked) store.audit(principalId, 'steward_authorization.revoke', repositoryId, repositoryId);
     return { status: 200, body: { repository_id: repositoryId, revoked } };
   }

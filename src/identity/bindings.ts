@@ -147,6 +147,9 @@ export async function revokeIdentityRows(sql: Queryable, principal: string, row:
       WHERE principal_id = ${principal}
         AND status <> 'revoked'
         AND (identity_id = ${id} OR (${actorId} <> '' AND github_user_id = ${actorId}))`;
+    // A consent to the steward belongs to this GitHub user and is in force until it is withdrawn. Once the identity is
+    // gone the account can no longer withdraw it, so it ends here, in the same transaction.
+    if (actorId) await sql`DELETE FROM steward_authorizations WHERE github_user_id = ${actorId}`;
   }
   await sql`DELETE FROM sessions WHERE identity_id = ${id}`;
 }
