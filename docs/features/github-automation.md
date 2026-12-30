@@ -107,7 +107,25 @@ PR Steward 的第一切片只做**默认分支 CI 红灯时的全局协调熔断
 - **健康状态来源**：控制面根据项目的默认分支（`base_branch`，空值按 `main`）接收 `push`、`workflow_run`、`check_suite`、`check_run` 与 `status` Webhook。`push` 将当前 head 置为 `pending`；完成态检查中 `failure`/`timed_out`/`startup_failure`/`action_required`/`error` 记为红灯，`success` 记为绿灯；非完成态或非默认分支事件被忽略。同一 head 上任一红灯检查都会让仓库进入暂停（`paused`）；只有当前 head 上所有红灯检查（以及暂停前失败、在新 head 上必须重新通过的检查键）都变绿后才恢复。
 - **暂停范围**：暂停期间，自动 PR 维护事件（`pull_request.checks_failed`、`pull_request.conflicted`、`pull_request.patrol`）不会立即分派，而是按事件键去重写入持久挂起队列；人工触发的事件（评论、mention、标签、开 PR 等）和项目被禁用/未开启 `steward_enabled` 时的行为完全不变。
 - **恢复与限流**：默认分支转绿后，按 `priority DESC, deferred_at ASC, event_key ASC` 的确定性顺序重放，单次最多释放 3 条；余下事件由后台巡检每轮继续按批排空。新 head 推送后保持暂停，直到此前失败的检查在新 head 上重新通过，避免被无关的第一条绿灯检查提前放行。
-- **边界与后续切片**：本切片只做默认分支红灯的健康闸门、挂起/恢复状态机与事件延后释放，不授予任何批准或合入权限，也不自动强推或改动 `.github/workflows/`。**尚未实现**：按“已获批准优先”排序（当前所有挂起事件优先级相同）、暂停发生时已在既有分派队列里的 pending 事件迁移、基于本人显式授权的人类 PR 协助（授权看护/解冲突/落实简单检视意见、未授权或 Fork 降级 suggestion）、身份与执行解耦及精准推送防护；这些留待后续切片。
+- **边界与后续切片**：本切片只做默认分支红灯的健康闸门、挂起/恢复状态机与事件延后释放，不授予任何批准或合入权限，也不自动强推或改动 `.github/workflows/`。**尚未实现**：按“已获批准优先”排序（当前所有挂起事件优先级相同）、暂停发生时已在既有分派队列里的 pending 事件迁移、人类 PR 协助的看护执行与推送（授权与同意面见下节）、身份与执行解耦及精准推送防护；这些留待后续切片。
+
+## 7. PR Steward：本人授权与同意面（切片 2）
+
+PR Steward 帮助的对象是**人自己的 PR**。是否允许帮助由两道门禁共同决定，本切片交付授权的记录、判定与接口；实际看护与推送随执行切片交付，目前还没有任何推送发生。
+
+- **授权模型**：三项能力各自独立授权——`ci_failure_watch`（看 CI 失败）、`conflict_sync`（同步冲突）、`simple_review_fix`（落实简单的检视意见）。授权按「GitHub 用户 × 仓库 × 能力」记录，默认全部未授权。
+- **双重门禁**：项目已开启 `steward_enabled`，**并且** PR 作者本人对该项能力已授权，两者缺一，PR Steward 都不改动这个 PR。
+- **判定顺序与对外口径**：先查项目开关，再查作者本人的授权。任一不满足时，对外是同一个结果「未授权」，不透露缺的是哪一环；完整原因只记入内部账本。
+- **撤销即时生效**：撤销授权后，在下一次写入之前生效。已经进行到一半的动作会在推送前重新读取授权，读不到就停下。
+- **按 PR 暂停**：被暂停的 PR 上，PR Steward 不做任何动作，连建议评论也不发；暂停只能由人恢复，不会自动恢复；恢复之后按当时的状态重新判定。暂停与恢复的数据和判定已就绪，操作入口随执行切片交付。
+- **降级为建议**：来自 Fork 的 PR 永远不推送，即使作者已授权；同仓库的 PR 缺任一门禁时同样不推送。这两种情况都只在 PR 上发一条 `suggestion` 评论，由作者自己决定是否一键应用，不会自动重跑 CI 或修复。评论只说明「未获授权」或「Fork 的 PR 不推送」，同样不透露缺的是哪一环。
+- **授权接口**（控制台页面随界面切片交付，目前通过 API 操作）：
+  - `GET /api/me/steward-authorizations`：列出本人的全部授权。
+  - `POST /api/me/steward-authorizations`，请求体 `{ repository_id, capabilities }`：设定在该仓库上的授权；没有列出的能力在该仓库上视为撤回。
+  - `DELETE /api/me/steward-authorizations/{repository_id}`：撤销在该仓库上的全部授权；重复撤销返回 `revoked: false`。
+  - 授权绑定到账号的 GitHub 身份（GitHub 数字用户 ID），因为这是 PR 作者在 GitHub 上的标识。账号没有已验证的 GitHub 身份时不能授权（返回 `409 github_identity_required`），也看不到任何授权。
+  - 每次设定和撤销都记入项目审计（`steward_authorization.save`、`steward_authorization.revoke`）。
+- **本切片不包含**：看护的执行与推送、预算与失败熔断、「永不批准、永不合并」的写入断言、控制台上的授权页面与按 PR 暂停入口。
 
 ## 接口变更后的文档与技能检查
 
