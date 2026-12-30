@@ -35,11 +35,12 @@ CREATE TABLE steward_actions (
   scope_tags jsonb NOT NULL DEFAULT '[]',
   -- `denied`: nothing was done. `suggested`: no push, a suggestion comment instead. `cancelled`: a queued action was
   -- dropped. `allowed`: the gates passed and the push may go on. `pushed` and `failed`: how the push itself ended.
-  result TEXT NOT NULL CHECK (result IN ('denied', 'suggested', 'cancelled', 'allowed', 'pushed', 'failed')),
+  -- `unknown`: a write was sent whose outcome could not be confirmed, so it may have reached GitHub.
+  result TEXT NOT NULL CHECK (result IN ('denied', 'suggested', 'cancelled', 'unknown', 'allowed', 'pushed', 'failed')),
   -- The complete reason of a refusal. A person is told only that the steward is not authorized.
   reason TEXT CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 64),
   created_at timestamptz NOT NULL DEFAULT now(),
-  CHECK ((result IN ('denied', 'suggested', 'cancelled')) = (reason IS NOT NULL))
+  CHECK ((result IN ('denied', 'suggested', 'cancelled', 'unknown')) = (reason IS NOT NULL))
 );
 -- The budgets count a repository's actions inside a time window, and one pull request's actions in order.
 CREATE INDEX steward_actions_repository_time_idx ON steward_actions (repository_id, created_at);
