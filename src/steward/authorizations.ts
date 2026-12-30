@@ -1,0 +1,191 @@
+import { fail } from '../core/security.js';
+import type { Queryable } from '../db/database.js';
+import { readPolicy } from '../projects/repo/configuration.js';
+import type { Row, Store } from '../storage/database.js';
+
+/** What a person may let the steward do on their own pull requests. Each one is consented to on its own. */
+export const STEWARD_CAPABILITIES = ['ci_failure_watch', 'conflict_sync', 'simple_review_fix'] as const;
+export type StewardCapability = typeof STEWARD_CAPABILITIES[number];
+
+/**
+ * The one code for a decision that lacks consent. Whether the project switched the steward off or the author never
+ * consented stays in the ledger (#47): a person is told no more than that the steward is not authorized.
+ */
+export const STEWARD_UNAUTHORIZED = 'steward_unauthorized';
+
+/** Why the steward may not push. The ledger keeps the reason that came first, in the order the gates are read. */
+export type StewardRefusal = 'paused' | 'steward_disabled' | 'no_authorization' | 'fork_pull_request';
+
+export interface StewardAuthorization {
+  repository_id: string;
+  ci_failure_watch: boolean;
+  conflict_sync: boolean;
+  simple_review_fix: boolean;
+  /** The console account that gave or last changed the consent. */
+  updated_by: string;
+  updated_at: string;
+}
+
+function toAuthorization(row: Row): StewardAuthorization {
+  return {
+    repository_id: String(row.repository_id),
+    ci_failure_watch: Boolean(row.ci_failure_watch),
+    conflict_sync: Boolean(row.conflict_sync),
+    simple_review_fix: Boolean(row.simple_review_fix),
+    updated_by: String(row.updated_by),
+    updated_at: new Date(row.updated_at as Date).toISOString(),
+  };
+}
+
+/** Every consent of one person, by GitHub numeric id, in the order of the repository ids. */
+export async function listStewardAuthorizations(sql: Queryable, githubUserId: string): Promise<StewardAuthorization[]> {
+  const rows = await sql`SELECT repository_id, ci_failure_watch, conflict_sync, simple_review_fix, updated_by, updated_at
+    FROM steward_authorizations WHERE github_user_id = ${githubUserId} ORDER BY repository_id`;
+  return rows.map(toAuthorization);
+}
+
+/** Consents to exactly the capabilities named on one repository; the other capabilities are withdrawn there. */
+export async function saveStewardAuthorization(
+  sql: Queryable,
+  consent: { github_user_id: string; repository_id: string; capabilities: readonly StewardCapability[]; updated_by: string; now?: Date },
+): Promise<StewardAuthorization> {
+  const has = (capability: StewardCapability): boolean => consent.capabilities.includes(capability);
+  const [row] = await sql`INSERT INTO steward_authorizations
+      (github_user_id, repository_id, ci_failure_watch, conflict_sync, simple_review_fix, updated_by, updated_at)
+    VALUES (${consent.github_user_id}, ${consent.repository_id}, ${has('ci_failure_watch')}, ${has('conflict_sync')},
+      ${has('simple_review_fix')}, ${consent.updated_by}, ${consent.now ?? new Date()})
+    ON CONFLICT (github_user_id, repository_id) DO UPDATE SET
+      ci_failure_watch = EXCLUDED.ci_failure_watch, conflict_sync = EXCLUDED.conflict_sync,
+      simple_review_fix = EXCLUDED.simple_review_fix, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at
+    RETURNING repository_id, ci_failure_watch, conflict_sync, simple_review_fix, updated_by, updated_at`;
+  if (!row) return fail(500, 'steward_authorization_not_saved');
+  return toAuthorization(row);
+}
+
+/** Withdraws every consent of one person on one repository. Returns whether there was one to withdraw. */
+export async function revokeStewardAuthorization(sql: Queryable, githubUserId: string, repositoryId: string): Promise<boolean> {
+  const rows = await sql`DELETE FROM steward_authorizations
+    WHERE github_user_id = ${githubUserId} AND repository_id = ${repositoryId} RETURNING repository_id`;
+  return rows.length > 0;
+}
+
+/** Whether the person consented to this capability on the repository, read from the database now. */
+export async function hasStewardConsent(
+  sql: Queryable,
+  request: { repository_id: string; github_user_id: string; capability: StewardCapability },
+): Promise<boolean> {
+  const [row] = await sql`SELECT ci_failure_watch, conflict_sync, simple_review_fix FROM steward_authorizations
+    WHERE github_user_id = ${request.github_user_id} AND repository_id = ${request.repository_id}`;
+  return Boolean(row?.[request.capability]);
+}
+
+/** Leaves a pull request alone from now on. Pausing it again keeps who paused it first, and when. */
+export async function pauseStewardPullRequest(
+  sql: Queryable,
+  pullRequest: { repository_id: string; pr_number: number; paused_by: string; now?: Date },
+): Promise<void> {
+  await sql`INSERT INTO steward_pr_pauses (repository_id, pr_number, paused_by, paused_at)
+    VALUES (${pullRequest.repository_id}, ${pullRequest.pr_number}, ${pullRequest.paused_by}, ${pullRequest.now ?? new Date()})
+    ON CONFLICT (repository_id, pr_number) DO NOTHING`;
+}
+
+/** Lets the steward work on a pull request again. Only a person calls it; nothing resumes a pause by itself. */
+export async function resumeStewardPullRequest(sql: Queryable, pullRequest: { repository_id: string; pr_number: number }): Promise<boolean> {
+  const rows = await sql`DELETE FROM steward_pr_pauses WHERE repository_id = ${pullRequest.repository_id} AND pr_number = ${pullRequest.pr_number}
+    RETURNING repository_id`;
+  return rows.length > 0;
+}
+
+export async function isStewardPullRequestPaused(sql: Queryable, pullRequest: { repository_id: string; pr_number: number }): Promise<boolean> {
+  const [row] = await sql`SELECT repository_id FROM steward_pr_pauses
+    WHERE repository_id = ${pullRequest.repository_id} AND pr_number = ${pullRequest.pr_number}`;
+  return Boolean(row);
+}
+
+/** One thing the steward was asked to do on one pull request. */
+export interface StewardRequest {
+  repository_id: string;
+  pr_number: number;
+  /** The author of the pull request, by GitHub numeric id: the person whose consent is read. */
+  github_user_id: string;
+  capability: StewardCapability;
+  /** Whether the head of the pull request lives in a fork. A fork is never pushed to, consent or not. */
+  fork: boolean;
+}
+
+/** `push`: the steward may change the branch. `suggestion`: it may only leave a comment the person applies. `none`: it does nothing. */
+export type StewardMode = 'push' | 'suggestion' | 'none';
+
+export interface StewardDecision {
+  mode: StewardMode;
+  /** Why the steward may not push, or null when it may. */
+  refusal: StewardRefusal | null;
+  /** What a person is told: the one unauthorized code for either gate, or that a fork is never pushed to. */
+  code: typeof STEWARD_UNAUTHORIZED | 'fork_pull_request' | null;
+}
+
+function assertPullRequest(request: StewardRequest): void {
+  if (!STEWARD_CAPABILITIES.includes(request.capability)) return fail(400, 'invalid_capability');
+  if (!Number.isInteger(request.pr_number) || request.pr_number < 1) return fail(400, 'invalid_pull_request');
+  if (!request.repository_id || !request.github_user_id) return fail(400, 'invalid_request');
+}
+
+/**
+ * The two gates and the two refusals that need no gate, read from the database now:
+ * 1. A paused pull request gets nothing from the steward.
+ * 2. The project must have switched the steward on.
+ * 3. The author must have consented to this capability. Both gates answer with the same code (#47).
+ * 4. A pull request from a fork is never pushed to, even with every consent.
+ * A refused request still gets a suggestion comment, unless it is paused: the person can apply that themselves.
+ */
+export async function decideStewardAction(store: Store, request: StewardRequest): Promise<StewardDecision> {
+  assertPullRequest(request);
+  const sql = store.pg.sql;
+  if (await isStewardPullRequestPaused(sql, request)) return { mode: 'none', refusal: 'paused', code: null };
+  const policy = await readPolicy(store, request.repository_id);
+  if (!policy?.enabled || !Number(policy.steward_enabled)) return { mode: 'suggestion', refusal: 'steward_disabled', code: STEWARD_UNAUTHORIZED };
+  if (!(await hasStewardConsent(sql, request))) return { mode: 'suggestion', refusal: 'no_authorization', code: STEWARD_UNAUTHORIZED };
+  if (request.fork) return { mode: 'suggestion', refusal: 'fork_pull_request', code: 'fork_pull_request' };
+  return { mode: 'push', refusal: null, code: null };
+}
+
+/** What the ledger says the steward did about a decision. */
+const resultOf = (decision: StewardDecision): 'allowed' | 'suggested' | 'denied' =>
+  decision.mode === 'push' ? 'allowed' : decision.mode === 'suggestion' ? 'suggested' : 'denied';
+
+/** Writes one decision to the ledger, refusals included, so the reason a person was not helped is on record. */
+export async function recordStewardDecision(
+  sql: Queryable,
+  request: StewardRequest,
+  decision: StewardDecision,
+  change: { head_sha?: string | null; scope_tags?: readonly string[] } = {},
+): Promise<number> {
+  assertPullRequest(request);
+  const [row] = await sql`INSERT INTO steward_actions
+      (repository_id, pr_number, kind, github_user_id, head_sha, scope_tags, result, reason)
+    VALUES (${request.repository_id}, ${request.pr_number}, ${request.capability}, ${request.github_user_id},
+      ${change.head_sha ?? null}, ${sql.json(change.scope_tags ?? [])}, ${resultOf(decision)}, ${decision.refusal})
+    RETURNING id`;
+  return Number(row?.id);
+}
+
+export type StewardPushOutcome<T> = { pushed: false; decision: StewardDecision } | { pushed: true; value: T };
+
+/**
+ * Runs a push only while the consent still holds at the moment it is about to happen. The gates are read again here,
+ * right before `push` runs: a consent withdrawn, a steward switched off or a pause added since the action began stops
+ * the push, and the stop goes to the ledger with its reason. A push that is not allowed never calls `push`.
+ */
+export async function pushWithStewardConsent<T>(
+  store: Store,
+  request: StewardRequest,
+  push: () => Promise<T>,
+  change: { head_sha?: string | null; scope_tags?: readonly string[] } = {},
+): Promise<StewardPushOutcome<T>> {
+  const decision = await decideStewardAction(store, request);
+  if (decision.mode !== 'push') {
+    await recordStewardDecision(store.pg.sql, request, decision, change);
+    return { pushed: false, decision };
+  }
+  return { pushed: true, value: await push() };
+}
