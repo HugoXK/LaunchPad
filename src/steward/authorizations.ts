@@ -17,7 +17,8 @@ export type StewardCapability = typeof STEWARD_CAPABILITIES[number];
 export const STEWARD_UNAUTHORIZED = 'steward_unauthorized';
 
 /** Why the steward may not push. The ledger keeps the reason that came first, in the order the gates are read. */
-export type StewardRefusal = 'paused' | 'steward_disabled' | 'no_authorization' | 'fork_pull_request';
+// `write_error`: the write exit raised instead of returning, so whether the write reached GitHub is not known.
+export type StewardRefusal = 'paused' | 'steward_disabled' | 'no_authorization' | 'fork_pull_request' | 'write_error';
 
 export interface StewardAuthorization {
   repository_id: string;
@@ -70,6 +71,14 @@ export async function revokeStewardAuthorization(sql: Queryable, githubUserId: s
   const rows = await sql`DELETE FROM steward_authorizations
     WHERE github_user_id = ${githubUserId} AND repository_id = ${repositoryId} RETURNING repository_id`;
   return rows.length > 0;
+}
+
+/**
+ * Ends every consent given under the given GitHub users. It runs, in the caller's transaction, where the account that
+ * could have withdrawn them goes away or can no longer act: a GitHub identity is unbound, or the account is deleted.
+ */
+export async function endStewardConsents(sql: Queryable, githubUserIds: readonly string[]): Promise<void> {
+  if (githubUserIds.length) await sql`DELETE FROM steward_authorizations WHERE github_user_id = ANY(${githubUserIds as string[]})`;
 }
 
 /** Whether the person consented to this capability on the repository, read from the database now. */
@@ -154,8 +163,9 @@ export async function decideStewardAction(store: Store, request: StewardRequest)
 
 /**
  * What the steward did about one request. `denied`: nothing. `suggested`: no push, a suggestion comment instead.
- * `cancelled`: a queued action was dropped. `unknown`: a write was sent whose outcome could not be confirmed, so it may
- * have reached GitHub. `allowed`: the gates passed. `pushed` and `failed`: how a push ended.
+ * `cancelled`: a queued action was dropped. `unknown`: a write may have reached GitHub and its fate could not be
+ * confirmed, because the write exit could not confirm it or raised instead of answering. `allowed`: the gates passed.
+ * `pushed` and `failed`: how a push ended.
  */
 export type StewardOutcome = 'denied' | 'suggested' | 'cancelled' | 'unknown' | 'allowed' | 'pushed' | 'failed';
 
@@ -265,7 +275,9 @@ export async function suggestInsteadOfPush(
   const body = inlineCommentBody({ id: `steward-${name}`, body: text, suggested_replacement: suggestion.replacement }, 'review');
   const [repository] = await store.pg.sql`SELECT * FROM repositories WHERE id = ${request.repository_id}`;
   if (!repository) return fail(404, 'repository_not_found');
-  const sent = await githubWrite(
+  let sent: Awaited<ReturnType<typeof githubWrite>>;
+  try {
+    sent = await githubWrite(
     {
       store, repository, redactor: new Redactor(), guard: options.guard ?? (async () => {}), ...(options.apiUrl ? { apiUrl: options.apiUrl } : {}),
       scope: `steward:${request.repository_id}/${request.pr_number}`, actor: { kind: 'steward' },
@@ -275,14 +287,24 @@ export async function suggestInsteadOfPush(
       allowed: check => check.method === 'POST' && check.resource === 'pull_requests' && check.operation === 'reply'
         && check.path === `/pulls/${request.pr_number}/comments`,
     },
-    { method: 'POST', path: `/pulls/${request.pr_number}/comments`, body: { body, ...suggestion.position }, key: `suggestion:${name}` },
-  );
+      { method: 'POST', path: `/pulls/${request.pr_number}/comments`, body: { body, ...suggestion.position }, key: `suggestion:${name}` },
+    );
+  } catch (error) {
+    // The write exit can raise after the request went out, for example when it cannot record the write. Whether the comment
+    // reached GitHub is then unknown, so the ledger says so before the error goes on. It keeps a fixed reason, never the
+    // error's text; and if the ledger itself cannot be written, the error raised is still the write exit's.
+    try { await recordStewardAction(store.pg.sql, request, 'unknown', { refusal: 'write_error' }); }
+    catch { /* The write exit's error is the one to report. */ }
+    throw error;
+  }
   if (sent?.error) {
-    const error = String(sent.error);
-    // A write whose result is unknown may have reached GitHub. The ledger must say so, not that nothing was done.
-    const unknown = error === 'github_write_unknown';
+    // The write exit says itself whether it could not confirm the write (`unknown: true`). Such a comment may have reached
+    // GitHub, so the ledger says so, not that nothing was done. Every other error is a write that was not sent.
+    const unknown = sent.unknown === true;
     await recordStewardAction(store.pg.sql, request, unknown ? 'unknown' : 'denied', { refusal: decision.refusal });
-    return unknown ? { sent: false, error, unknown: true } : { sent: false, error };
+    const result: StewardSuggestionResult = { sent: false, error: String(sent.error) };
+    if (unknown) result.unknown = true;
+    return result;
   }
   await recordStewardAction(store.pg.sql, request, 'suggested', { refusal: decision.refusal });
   return { sent: true };

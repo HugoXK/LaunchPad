@@ -450,9 +450,9 @@ export async function githubWrite(context: WriteContext, args: unknown): Promise
     ? digest(JSON.stringify([String(repository.id), method, path, body ?? null, mediaPlan.paths]))
     : digest(JSON.stringify([String(repository.id), method, path, body ?? null]));
   const responseFields = (response: any) => response && typeof response === 'object' && !Array.isArray(response) ? response : { result: response };
-  const unverified = () => ({ error: 'github_write_unknown', detail: `An earlier call with key "${key}" may have reached GitHub. Verify its result before taking another action.` });
+  const unverified = () => ({ error: 'github_write_unknown', unknown: true, detail: `An earlier call with key "${key}" may have reached GitHub. Verify its result before taking another action.` });
   const settleEarlier = (row: NonNullable<Awaited<ReturnType<typeof priorWriteClaim>>>) => {
-    if (row.frozen) return { error: 'github_write_unknown', detail: `Multiple earlier writes with key "${key}" may have reached GitHub. The key is frozen for verification.` };
+    if (row.frozen) return { error: 'github_write_unknown', unknown: true, detail: `Multiple earlier writes with key "${key}" may have reached GitHub. The key is frozen for verification.` };
     if (row.request_digest !== request.digest) return { error: 'github_write_key_conflict', detail: `Key "${key}" was already used for ${row.method} ${row.path} with another body. Use a new key for a different write.` };
     if (row.state === 'sent') return { ...responseFields(JSON.parse(String(row.response ?? 'null'))), status: row.status, replayed: true };
     return null;
@@ -767,8 +767,9 @@ export async function githubWrite(context: WriteContext, args: unknown): Promise
       // A stopped caller (cancelled task, revoked binding) ends; a rate limit waits like reads do; GitHub's refusals are observations.
       if (error.code === 'github_rate_limited') throw error;
       await context.guard();
+      // `unknown: true` marks a write whose fate this exit could not confirm: it may have reached GitHub. No other result carries it.
       return { error: error.code, detail: redactor.text(error.detail || 'GitHub refused the write.'),
-        ...(unknown ? { instruction: 'The write may have reached GitHub. Read GitHub to check before writing again with a new key.' } : {}) };
+        ...(unknown ? { unknown: true, instruction: 'The write may have reached GitHub. Read GitHub to check before writing again with a new key.' } : {}) };
     }
   } catch (error) {
     // Failures before anything was sent: a missing installation permission, a revoked installation, an unreachable GitHub.

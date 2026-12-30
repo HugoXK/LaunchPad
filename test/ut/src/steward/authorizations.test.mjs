@@ -167,19 +167,23 @@ test('the ledger keeps the reason of every refusal and the head and scope of eve
   // A decision that may push has no reason; one refused has exactly the reason of its refusal.
   await recordStewardAction(sql, f.request(), 'allowed', { head_sha: head, scope_tags: ['mainline-sync'] });
   await recordStewardAction(sql, f.request({ pr_number: 8 }), 'suggested', { refusal: 'steward_disabled' });
+  await recordStewardAction(sql, f.request({ pr_number: 9 }), 'unknown', { refusal: 'no_authorization' });
   assert.deepEqual(await f.ledger(), [
     { pr_number: 7, kind: 'ci_failure_watch', github_user_id: '501', head_sha: head, scope_tags: ['mainline-sync'], result: 'allowed', reason: null },
     { pr_number: 8, kind: 'ci_failure_watch', github_user_id: '501', head_sha: null, scope_tags: [], result: 'suggested', reason: 'steward_disabled' },
+    { pr_number: 9, kind: 'ci_failure_watch', github_user_id: '501', head_sha: null, scope_tags: [], result: 'unknown', reason: 'no_authorization' },
   ]);
   // The ledger function refuses a row whose outcome and reason do not go together: a refusal without its reason, or a
-  // push that never happened carrying one.
+  // push that never happened carrying one. A write of unknown outcome counts with the refusals.
   await assert.rejects(() => recordStewardAction(sql, f.request(), 'denied'), refusal(400, 'invalid_steward_outcome'));
+  await assert.rejects(() => recordStewardAction(sql, f.request(), 'unknown'), refusal(400, 'invalid_steward_outcome'));
   await assert.rejects(() => recordStewardAction(sql, f.request(), 'pushed', { refusal: 'paused' }), refusal(400, 'invalid_steward_outcome'));
-  assert.equal((await f.ledger()).length, 2);
+  assert.equal((await f.ledger()).length, 3);
 
   // The table itself refuses a head that is not a full commit id, and a refusal without a reason.
   await assert.rejects(() => sql`INSERT INTO steward_actions (repository_id, pr_number, kind, github_user_id, head_sha, result) VALUES ('r', 7, 'ci_failure_watch', '501', 'abc', 'allowed')`, error => error.code === '23514');
   await assert.rejects(() => sql`INSERT INTO steward_actions (repository_id, pr_number, kind, github_user_id, result) VALUES ('r', 7, 'ci_failure_watch', '501', 'denied')`, error => error.code === '23514');
+  await assert.rejects(() => sql`INSERT INTO steward_actions (repository_id, pr_number, kind, github_user_id, result) VALUES ('r', 7, 'ci_failure_watch', '501', 'unknown')`, error => error.code === '23514');
   // ... a capability or a result outside the vocabulary, and a pull request number below 1.
   for (const [kind, result] of [['approve', 'allowed'], ['ci_failure_watch', 'merged']]) {
     await assert.rejects(() => sql`INSERT INTO steward_actions (repository_id, pr_number, kind, github_user_id, result) VALUES ('r', 7, ${kind}, '501', ${result})`, error => error.code === '23514');
