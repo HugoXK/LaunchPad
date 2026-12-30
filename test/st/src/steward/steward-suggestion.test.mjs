@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { openStore, seed } from '../../../fixtures/store.mjs';
+import { decideStewardAction, pauseStewardPullRequest, saveStewardAuthorization, stewardRefusalText, suggestInsteadOfPush } from '../../../../dist/steward/authorizations.js';
+
+// #47: when the steward may not push, it leaves one suggestion comment instead, through the one controlled GitHub write,
+// and sends nothing else. The comment never says which gate is missing.
+
+const HEAD = 'a'.repeat(40);
+
+// A repository with the steward switched on, and a GitHub that answers what the write exit asks before a review comment.
+async function fixture(t) {
+  const store = await openStore(':memory:', Buffer.alloc(32, 9)); t.after(() => store.close());
+  await seed(store, "INSERT INTO accounts(id,name,type,app_id,credentials,created_at) VALUES('a','fixture','bot_account',NULL,?,'now')", store.secrets.seal({ token: 'fixture-bot-token' }, 'account:a'));
+  await seed(store, "INSERT INTO repositories VALUES('r','fixture/r','10','a')");
+  await seed(store, "INSERT INTO policies(repository_id,enabled,capability_ceiling,auto_merge_policy,direct_branch_writes,steward_enabled) VALUES('r',1,'merge','allow_all',1,1)");
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const path = new URL(req.url, 'http://fixture').pathname;
+    if (req.method !== 'GET') requests.push({ method: req.method, path, body: raw ? JSON.parse(raw) : null });
+    const send = (value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+    if (path === '/repositories/r') return send({ id: 'r', owner: { id: '10' }, full_name: 'fixture/r', default_branch: 'main' });
+    if (path === '/user') return send({ id: 900, login: 'fixture-bot' });
+    let match;
+    if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/issues\/(\d+)$/.exec(path))) return send({ number: Number(match[1]), pull_request: {} });
+    if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/pulls\/(\d+)$/.exec(path))) return send({ number: Number(match[1]), node_id: 'PR_' + match[1], html_url: 'https://github.com/fixture/r/pull/' + match[1], state: 'open', user: { id: 501, login: 'author', type: 'User' }, head: { sha: HEAD }, base: { ref: 'main' } });
+    if (req.method === 'GET') return send({ message: 'Not Found' }, 404);
+    send({ id: 31, html_url: 'https://github.com/fixture/r/pull/7#discussion_r31' }, 201);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const apiUrl = 'http://127.0.0.1:' + server.address().port;
+  const request = (overrides = {}) => ({ repository_id: 'r', pr_number: 7, github_user_id: '501', capability: 'ci_failure_watch', fork: false, ...overrides });
+  const consent = () => saveStewardAuthorization(store.pg.sql, { github_user_id: '501', repository_id: 'r', capabilities: ['ci_failure_watch'], updated_by: 'console-1' });
+  const onLine = { replacement: 'const answer = 42;', position: { commit_id: HEAD, path: 'src/a.ts', line: 3 } };
+  const suggest = (req, decision, suggestion = onLine) => suggestInsteadOfPush(store, req, decision, suggestion, { apiUrl });
+  const ledger = async () => (await store.pg.sql`SELECT pr_number, result, reason FROM steward_actions ORDER BY id`).map(row => ({ ...row }));
+  const writes = async () => (await store.pg.sql`SELECT actor, method, path FROM github_writes ORDER BY seq`).map(row => ({ ...row }));
+  const changesRepository = request => /\/(contents|git|merges|reviews|merge|update-branch|actions|ref)\/?/.test(request.path);
+  return { store, requests, request, consent, onLine, suggest, ledger, writes, changesRepository };
+}
+
+test('a pull request from a fork gets one suggestion comment and nothing else, with every consent in place', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request({ fork: true });
+  const decision = await decideStewardAction(f.store, request);
+  assert.equal(decision.refusal, 'fork_pull_request');
+
+  assert.deepEqual(await f.suggest(request, decision), { sent: true });
+
+  // One review comment on the line: why nothing was pushed, then the change as a suggestion the person applies.
+  assert.deepEqual(f.requests.map(sent => [sent.method, sent.path]), [['POST', '/repos/fixture/r/pulls/7/comments']]);
+  const comment = f.requests[0].body;
+  assert.deepEqual([comment.path, comment.line, comment.commit_id], ['src/a.ts', 3, HEAD]);
+  assert.ok(comment.body.startsWith('The steward does not push to a pull request from a fork, so nothing was changed.\n\n'), comment.body);
+  assert.ok(comment.body.includes('```suggestion\nconst answer = 42;\n```'), comment.body);
+  assert.ok(comment.body.includes('<!-- dept-bot-finding:steward-'), 'the comment is marked as the bot\'s own');
+  // Nothing that could change the repository was asked for.
+  assert.equal(f.requests.filter(sent => f.changesRepository(sent)).length, 0);
+
+  // The write is in the GitHub write ledger under the steward's name, and the steward ledger says a suggestion was left.
+  assert.deepEqual((await f.writes()).map(write => [Object.keys(JSON.parse(write.actor)), JSON.parse(write.actor).kind, write.method, write.path]),
+    [[['kind'], 'steward', 'POST', '/pulls/7/comments']]);
+  assert.deepEqual(await f.ledger(), [{ pr_number: 7, result: 'suggested', reason: 'fork_pull_request' }]);
+
+  // The same suggestion posted again reaches GitHub once.
+  assert.deepEqual(await f.suggest(request, decision), { sent: true });
+  assert.equal(f.requests.length, 1);
+});
+
+test('with a gate missing the comment is the same for both gates and does not say which one is missing', async t => {
+  const f = await fixture(t);
+  await f.store.pg.sql`UPDATE policies SET steward_enabled=0 WHERE repository_id='r'`;
+  await f.consent();
+  const switchedOff = await decideStewardAction(f.store, f.request());
+  assert.deepEqual(await f.suggest(f.request(), switchedOff), { sent: true });
+
+  await f.store.pg.sql`UPDATE policies SET steward_enabled=1 WHERE repository_id='r'`;
+  const neverConsented = await decideStewardAction(f.store, f.request({ pr_number: 8, github_user_id: '999' }));
+  assert.deepEqual(await f.suggest(f.request({ pr_number: 8, github_user_id: '999' }), neverConsented), { sent: true });
+
+  // The ledger keeps the two reasons apart; the person reads one and the same sentence.
+  assert.deepEqual([switchedOff.refusal, neverConsented.refusal], ['steward_disabled', 'no_authorization']);
+  assert.deepEqual(await f.ledger(), [{ pr_number: 7, result: 'suggested', reason: 'steward_disabled' }, { pr_number: 8, result: 'suggested', reason: 'no_authorization' }]);
+  assert.equal(stewardRefusalText(switchedOff), stewardRefusalText(neverConsented));
+  assert.equal(f.requests.length, 2);
+  for (const [index, sent] of f.requests.entries()) {
+    assert.equal(sent.path, `/repos/fixture/r/pulls/${index === 0 ? 7 : 8}/comments`);
+    assert.ok(sent.body.body.startsWith('The steward is not authorized to change this pull request, so nothing was changed.'), sent.body.body);
+    assert.doesNotMatch(sent.body.body, /fork|consent|switch|steward_enabled/i);
+  }
+});
+
+test('a comment that cannot be posted reaches nobody and is on record as nothing done', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  // The project's capability ceiling does not allow comments.
+  await seed(f.store, "UPDATE policies SET capability_ceiling='read' WHERE repository_id='r'");
+  const request = f.request({ fork: true });
+  const decision = await decideStewardAction(f.store, request);
+  assert.deepEqual(await f.suggest(request, decision), { sent: false, error: 'capability_ceiling' });
+  assert.deepEqual(f.requests, []);
+  // Like every call, the refused one is in the write ledger, as the steward's. It never reached GitHub.
+  assert.deepEqual((await f.writes()).map(write => [JSON.parse(write.actor).kind, write.method, write.path]), [['steward', 'POST', '/pulls/7/comments']]);
+  assert.deepEqual(await f.ledger(), [{ pr_number: 7, result: 'denied', reason: 'fork_pull_request' }]);
+});
+
+test('a suggestion is left only for a refusal, as a reply or on a line, and only with a change to offer', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request();
+  const refusal = (status, code) => error => error.status === status && error.code === code;
+
+  // A decision that may push is not turned into a suggestion.
+  await assert.rejects(async () => f.suggest(request, await decideStewardAction(f.store, request)), refusal(400, 'steward_decision_not_suggestion'));
+  // A paused pull request gets no comment either.
+  await pauseStewardPullRequest(f.store.pg.sql, { repository_id: 'r', pr_number: 7, paused_by: 'console-1' });
+  await assert.rejects(async () => f.suggest(request, await decideStewardAction(f.store, request)), refusal(400, 'steward_decision_not_suggestion'));
+  await f.store.pg.sql`DELETE FROM steward_pr_pauses`;
+  assert.deepEqual(f.requests, []);
+
+  // As a reply to the person's own review comment, the suggestion rides on that comment's line.
+  const fork = await decideStewardAction(f.store, f.request({ fork: true }));
+  assert.deepEqual(await f.suggest(f.request({ fork: true }), fork, { replacement: 'const answer = 42;', position: { in_reply_to: 31 } }), { sent: true });
+  // With no change to offer, the comment only says that nothing was changed.
+  assert.deepEqual(await f.suggest(f.request({ fork: true, pr_number: 8 }), fork, { position: { in_reply_to: 32 } }), { sent: true });
+  assert.deepEqual(f.requests.map(sent => [sent.path, sent.body.in_reply_to, 'commit_id' in sent.body]), [['/repos/fixture/r/pulls/7/comments', 31, false], ['/repos/fixture/r/pulls/8/comments', 32, false]]);
+  assert.ok(f.requests[0].body.body.includes('```suggestion\nconst answer = 42;\n```'));
+  assert.ok(!f.requests[1].body.body.includes('suggestion'), f.requests[1].body.body);
+});

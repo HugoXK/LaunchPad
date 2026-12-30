@@ -1,5 +1,8 @@
-import { fail } from '../core/security.js';
+import { Redactor } from '../agent/common.js';
+import { digest, fail } from '../core/security.js';
 import type { Queryable } from '../db/database.js';
+import { inlineCommentBody } from '../github/inline-comment.js';
+import { githubWrite } from '../github/write.js';
 import { readPolicy } from '../projects/repo/configuration.js';
 import type { Row, Store } from '../storage/database.js';
 
@@ -209,4 +212,65 @@ export async function pushWithStewardConsent<T>(
     return { pushed: false, decision };
   }
   return { pushed: true, value: await push() };
+}
+
+/** Where on the pull request a suggestion goes: as a reply to one review comment, or on one line of the difference. */
+export type StewardSuggestionPosition =
+  | { in_reply_to: number }
+  | { commit_id: string; path: string; line: number; side?: 'LEFT' | 'RIGHT' };
+
+export interface StewardSuggestion {
+  /** The change, as the exact content of the lines it replaces. Left out when there is nothing to offer. */
+  replacement?: string;
+  position: StewardSuggestionPosition;
+}
+
+/**
+ * What a person reads on a pull request that got no push. It says that nothing was changed, and for a fork why. It never
+ * says which gate is missing: the project's switch and the person's own consent read the same.
+ */
+export function stewardRefusalText(decision: StewardDecision): string {
+  if (decision.code === 'fork_pull_request') return 'The steward does not push to a pull request from a fork, so nothing was changed.';
+  if (decision.code === STEWARD_UNAUTHORIZED) return 'The steward is not authorized to change this pull request, so nothing was changed.';
+  return fail(400, 'steward_decision_not_suggestion');
+}
+
+/**
+ * What the steward does instead of a push: one review comment that says nothing was changed and, when there is a change,
+ * offers it as a suggestion the person applies themselves. Nothing else is sent: no commit, no rerun, no fix.
+ *
+ * The comment goes through the one controlled GitHub write, like every other write. The project's capability ceiling must
+ * allow comments, and the write is in the GitHub write ledger under the steward's name. The same comment posted twice
+ * reaches GitHub once. The steward ledger says `suggested` once the comment is out, and `denied` when it could not be posted.
+ */
+export async function suggestInsteadOfPush(
+  store: Store,
+  request: StewardRequest,
+  decision: StewardDecision,
+  suggestion: StewardSuggestion,
+  options: { guard?: () => Promise<void>; apiUrl?: string } = {},
+): Promise<{ sent: boolean; error?: string }> {
+  assertPullRequest(request);
+  if (decision.mode !== 'suggestion') return fail(400, 'steward_decision_not_suggestion');
+  const text = stewardRefusalText(decision);
+  // The same comment in the same place has the same name, so posting it again does not post it twice.
+  const name = digest(JSON.stringify([text, suggestion.replacement ?? null, suggestion.position])).slice(0, 32);
+  const body = inlineCommentBody({ id: `steward-${name}`, body: text, suggested_replacement: suggestion.replacement }, 'review');
+  const [repository] = await store.pg.sql`SELECT * FROM repositories WHERE id = ${request.repository_id}`;
+  if (!repository) return fail(404, 'repository_not_found');
+  const sent = await githubWrite(
+    {
+      store, repository, redactor: new Redactor(), guard: options.guard ?? (async () => {}), ...(options.apiUrl ? { apiUrl: options.apiUrl } : {}),
+      scope: `steward:${request.repository_id}/${request.pr_number}`, actor: { kind: 'steward' },
+      // The steward may send this one comment and nothing else: not a review, not a merge, not a branch.
+      tier: () => 'comment', allowed: check => check.method === 'POST' && check.resource === 'pull_requests' && check.operation === 'reply',
+    },
+    { method: 'POST', path: `/pulls/${request.pr_number}/comments`, body: { body, ...suggestion.position }, key: `suggestion:${name}` },
+  );
+  if (sent?.error) {
+    await recordStewardAction(store.pg.sql, request, 'denied', { refusal: decision.refusal });
+    return { sent: false, error: String(sent.error) };
+  }
+  await recordStewardAction(store.pg.sql, request, 'suggested', { refusal: decision.refusal });
+  return { sent: true };
 }
