@@ -149,24 +149,45 @@ export async function decideStewardAction(store: Store, request: StewardRequest)
   return { mode: 'push', refusal: null, code: null };
 }
 
-/** What the ledger says the steward did about a decision. */
-const resultOf = (decision: StewardDecision): 'allowed' | 'suggested' | 'denied' =>
-  decision.mode === 'push' ? 'allowed' : decision.mode === 'suggestion' ? 'suggested' : 'denied';
+/**
+ * What the steward did about one request. `denied`: nothing. `suggested`: no push, a suggestion comment instead.
+ * `cancelled`: a queued action was dropped. `allowed`: the gates passed. `pushed` and `failed`: how a push ended.
+ */
+export type StewardOutcome = 'denied' | 'suggested' | 'cancelled' | 'allowed' | 'pushed' | 'failed';
 
-/** Writes one decision to the ledger, refusals included, so the reason a person was not helped is on record. */
-export async function recordStewardDecision(
+const comesFromARefusal = (outcome: StewardOutcome): boolean => outcome === 'denied' || outcome === 'suggested' || outcome === 'cancelled';
+
+/**
+ * Writes one row to the ledger, so the reason a person was not helped is on record. A row that says nothing was done,
+ * or that a suggestion or a cancellation took the place of a push, names the refusal it came from; every other row names none.
+ */
+export async function recordStewardAction(
   sql: Queryable,
   request: StewardRequest,
-  decision: StewardDecision,
-  change: { head_sha?: string | null; scope_tags?: readonly string[] } = {},
+  outcome: StewardOutcome,
+  detail: { refusal?: StewardRefusal | null; head_sha?: string | null; scope_tags?: readonly string[] } = {},
 ): Promise<number> {
   assertPullRequest(request);
+  const refusal = detail.refusal ?? null;
+  if (comesFromARefusal(outcome) !== (refusal !== null)) return fail(400, 'invalid_steward_outcome');
   const [row] = await sql`INSERT INTO steward_actions
       (repository_id, pr_number, kind, github_user_id, head_sha, scope_tags, result, reason)
     VALUES (${request.repository_id}, ${request.pr_number}, ${request.capability}, ${request.github_user_id},
-      ${change.head_sha ?? null}, ${sql.json(change.scope_tags ?? [])}, ${resultOf(decision)}, ${decision.refusal})
+      ${detail.head_sha ?? null}, ${sql.json(detail.scope_tags ?? [])}, ${outcome}, ${refusal})
     RETURNING id`;
-  return Number(row?.id);
+  if (!row) return fail(500, 'steward_action_not_recorded');
+  return Number(row.id);
+}
+
+/**
+ * What a new request gets. A request that may push goes on to the caller. One that gets a suggestion goes on to whoever
+ * leaves the comment, which writes the ledger row once the comment is out. A paused pull request gets nothing, so its
+ * row is written here: the ledger then says why the steward did nothing.
+ */
+export async function assessStewardAction(store: Store, request: StewardRequest): Promise<StewardDecision> {
+  const decision = await decideStewardAction(store, request);
+  if (decision.mode === 'none') await recordStewardAction(store.pg.sql, request, 'denied', { refusal: decision.refusal });
+  return decision;
 }
 
 export type StewardPushOutcome<T> = { pushed: false; decision: StewardDecision } | { pushed: true; value: T };
@@ -184,7 +205,7 @@ export async function pushWithStewardConsent<T>(
 ): Promise<StewardPushOutcome<T>> {
   const decision = await decideStewardAction(store, request);
   if (decision.mode !== 'push') {
-    await recordStewardDecision(store.pg.sql, request, decision, change);
+    await recordStewardAction(store.pg.sql, request, 'denied', { refusal: decision.refusal, ...change });
     return { pushed: false, decision };
   }
   return { pushed: true, value: await push() };
