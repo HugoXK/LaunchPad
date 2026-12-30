@@ -187,7 +187,7 @@ flowchart LR
 ### 本人授权与同意面（`src/steward/`，切片 2 的授权部分）
 
 - **职责与边界**：`src/steward/authorizations.ts` 保存授权记录，判定一次请求能否改动某个 PR，在推送前复核同意，并在不允许推送时改为发出一条建议评论；`src/steward/api.ts` 在 `/api/me/steward-authorizations` 上提供本人授权的列出、设定与撤销，由 `src/server.ts` 在个人代理路由之前挂载。本模块不推送、不批准、不合入：推送随执行切片经 `github_write` 交付。
-- **存储**（迁移 `db/migrations/control/0114_steward_authorizations.sql`，三张新增表，只在控制面）：
+- **存储**（迁移 `db/migrations/control/0115_steward_authorizations.sql`，三张新增表，只在控制面）：
   - `steward_authorizations`：主键 `(github_user_id, repository_id)`，三项能力各一个布尔列，默认 false，并约束一行至少有一项为 true。撤销即删除该行，所以留存的每一行都是有效授权。`github_user_id` 是作者在 GitHub 上的数字用户 ID，来自账号已绑定的 GitHub 身份（`resolvePersonalIdentityByPrincipal`），不是控制台账号。账号无法再自行撤销授权时，授权随身份一起删除，由 `endStewardConsents` 在调用方的事务里统一执行，共三种情况：用户显式解绑 GitHub 身份（`revokeIdentityRows`，`src/identity/bindings.ts`）；登录用的 App 被撤销导致身份解绑（`src/app/webhook.ts` 调用同一个 `revokeIdentityRows`）；删除控制台账号（`deleteUser`，`src/identity/users.ts`）。
   - `steward_actions`：账本。每次判定或动作一行，包括被拒绝的请求，记录 `kind`、作者、判定所依据的 `head_sha`（完整 40 位提交 ID）、`scope_tags`、`result` 与 `reason`。`result` 取 `denied`、`suggested`、`cancelled`、`unknown`、`allowed`、`pushed`、`failed` 之一；前四者必须带 `reason`，其余不得带。`unknown` 表示一次可能已经到达 GitHub 的写入：写出口无法确认结果，或者在请求发出后抛出异常（此时 `reason` 为 `write_error`）。两个索引分别支持按仓库的时限计数和按 PR 的顺序读取，后续的预算与熔断从这些行派生，不另建表。
   - `steward_pr_pauses`：主键 `(repository_id, pr_number)`，只有暂停人和暂停时间，没有自动恢复字段。
