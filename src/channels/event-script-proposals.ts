@@ -1,5 +1,4 @@
 import { fail, HttpError, randomId, text, type Json } from '../core/security.js';
-import { resolvePrincipalActor } from '../identity/authorization.js';
 import type { Row, Store } from '../storage/database.js';
 import { validateFilterScript } from '../events/sandbox.js';
 import { channelGet, channelRun, channelTransaction } from './repo.js';
@@ -335,11 +334,13 @@ export async function handleEventScriptProposalCardCallback(
   }
   let clickingActor;
   try {
-    // The third argument is the TENANT to narrow the actor to, not the channel: a card click has no session to read a tenant
-    // from, so the actor keeps every active scope and `assertCanManageChat` authorizes each resource of this chat on its own
-    // (as the console does). A tenant id here would drop every tenant-scoped grant and refuse a governor who may configure
-    // this group, leaving only the binding's own owner and platform administrators able to confirm a proposal.
-    clickingActor = resolvePrincipalActor(service.store, clickingPrincipalId, null, undefined, 'im');
+    // The person's own actor for this chat: every active scope of theirs, confined to the organizations this Feishu app is
+    // allowlisted for (a restricted app must never act on another organization's projects, #424). A card click has no session
+    // to read a tenant from, so no tenant is chosen here and `assertCanManageChat` authorizes the chat's own resources on
+    // their own. `resolvePrincipalActor` with a tenant would drop every tenant-scoped grant and refuse a governor who may
+    // configure this group, leaving only the binding's own owner and platform administrators able to confirm a proposal;
+    // without any confinement a person of another organization could confirm one for a chat whose app is restricted.
+    clickingActor = service.personalActor(clickingPrincipalId, chat, 'im');
     await service.eventSubscriptions.assertCanManageChat(clickingActor, chat);
   } catch (error) {
     const errCode = error instanceof HttpError ? error.code : 'channel_event_subscription_forbidden';
