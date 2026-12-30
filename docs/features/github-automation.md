@@ -123,8 +123,10 @@ PR Steward 帮助的对象是**人自己的 PR**。是否允许帮助由两道�
   - `GET /api/me/steward-authorizations`：列出本人的全部授权。
   - `POST /api/me/steward-authorizations`，请求体 `{ repository_id, capabilities }`：设定在该仓库上的授权；没有列出的能力在该仓库上视为撤回。
   - `DELETE /api/me/steward-authorizations/{repository_id}`：撤销在该仓库上的全部授权；重复撤销返回 `revoked: false`。
-  - 授权绑定到账号的 GitHub 身份（GitHub 数字用户 ID），因为这是 PR 作者在 GitHub 上的标识。账号没有已验证的 GitHub 身份时不能授权（返回 `409 github_identity_required`），也看不到任何授权。
+  - 授权绑定到账号的 GitHub 身份（GitHub 数字用户 ID），因为这是 PR 作者在 GitHub 上的标识。只有 GitHub 身份已验证（`active`）的账号能授权，否则返回 `409 github_identity_required`。身份处于等待重新确认（`pending_verification`）的状态时，已有的授权仍然生效，所以仍然看得到、撤得回。账号没有绑定 GitHub 身份时看不到任何授权。
+  - `POST` 接受任何已登记的仓库 id。授权只对调用者本人署名的 PR 生效，并且仍受项目开关约束，所以没有项目权限的贡献者也可以为自己的 PR 授权。
   - 每次设定和撤销都记入项目审计（`steward_authorization.save`、`steward_authorization.revoke`）。
+- **授权随账号结束**：解绑 GitHub 身份、登录用的 GitHub App 被撤销，或者账号被删除时，这个 GitHub 用户的授权随之删除，并在下一次写入之前生效，不会留下已经没有人能撤销、却仍在生效的授权。
 - **本切片不包含**：看护的执行与推送、预算与失败熔断、「永不批准、永不合并」的写入断言、控制台上的授权页面与按 PR 暂停入口。
 
 ## 接口变更后的文档与技能检查
