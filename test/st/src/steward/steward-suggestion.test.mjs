@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { openStore, seed } from '../../../fixtures/store.mjs';
+import { TaskError } from '../../../../dist/agent/common.js';
 import { decideStewardAction, pauseStewardPullRequest, saveStewardAuthorization, stewardRefusalText, suggestInsteadOfPush } from '../../../../dist/steward/authorizations.js';
 
 // #47: when the steward may not push, it leaves one suggestion comment instead, through the one controlled GitHub write,
@@ -17,6 +18,8 @@ async function fixture(t) {
   await seed(store, "INSERT INTO repositories VALUES('r','fixture/r','10','a')");
   await seed(store, "INSERT INTO policies(repository_id,enabled,capability_ceiling,auto_merge_policy,direct_branch_writes,steward_enabled) VALUES('r',1,'merge','allow_all',1,1)");
   const requests = [];
+  // What GitHub answers to a write from now on: a status code, or `drop` for a connection that ends before any answer.
+  let failure = null;
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const path = new URL(req.url, 'http://fixture').pathname;
@@ -28,6 +31,8 @@ async function fixture(t) {
     if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/issues\/(\d+)$/.exec(path))) return send({ number: Number(match[1]), pull_request: {} });
     if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/pulls\/(\d+)$/.exec(path))) return send({ number: Number(match[1]), node_id: 'PR_' + match[1], html_url: 'https://github.com/fixture/r/pull/' + match[1], state: 'open', user: { id: 501, login: 'author', type: 'User' }, head: { sha: HEAD }, base: { ref: 'main' } });
     if (req.method === 'GET') return send({ message: 'Not Found' }, 404);
+    if (failure === 'drop') return req.socket.destroy();
+    if (failure) return send({ message: 'fixture failure' }, failure);
     send({ id: 31, html_url: 'https://github.com/fixture/r/pull/7#discussion_r31' }, 201);
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -40,7 +45,7 @@ async function fixture(t) {
   const ledger = async () => (await store.pg.sql`SELECT pr_number, result, reason FROM steward_actions ORDER BY id`).map(row => ({ ...row }));
   const writes = async () => (await store.pg.sql`SELECT actor, method, path FROM github_writes ORDER BY seq`).map(row => ({ ...row }));
   const changesRepository = request => /\/(contents|git|merges|reviews|merge|update-branch|actions|ref)\/?/.test(request.path);
-  return { store, requests, request, consent, onLine, suggest, ledger, writes, changesRepository };
+  return { store, requests, request, consent, onLine, suggest, ledger, writes, changesRepository, apiUrl, fail: mode => { failure = mode; }, recover: () => { failure = null; } };
 }
 
 test('a pull request from a fork gets one suggestion comment and nothing else, with every consent in place', async t => {
@@ -107,6 +112,52 @@ test('a comment that cannot be posted reaches nobody and is on record as nothing
   // Like every call, the refused one is in the write ledger, as the steward's. It never reached GitHub.
   assert.deepEqual((await f.writes()).map(write => [JSON.parse(write.actor).kind, write.method, write.path]), [['steward', 'POST', '/pulls/7/comments']]);
   assert.deepEqual(await f.ledger(), [{ pr_number: 7, result: 'denied', reason: 'fork_pull_request' }]);
+});
+
+test('a comment the write exit could not confirm is on record as unknown, not as nothing done', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request({ fork: true });
+  const decision = await decideStewardAction(f.store, request);
+  const states = async () => (await f.store.pg.sql`SELECT state FROM github_writes ORDER BY seq`).map(row => row.state);
+
+  // GitHub's answer could not be read, so the comment may be out. The write exit says so itself, and its mark is what
+  // the steward ledger follows.
+  f.fail(502);
+  assert.deepEqual(await f.suggest(request, decision), { sent: false, error: 'github_response_unknown', unknown: true });
+  // Asked again, the write exit looks for the comment on GitHub, does not find it and cannot tell. It sends nothing.
+  assert.deepEqual(await f.suggest(request, decision), { sent: false, error: 'github_write_unknown', unknown: true });
+  // An answer that timed out is just as unknown.
+  f.fail(408);
+  const other = { ...f.onLine, replacement: 'const answer = 43;' };
+  assert.deepEqual(await f.suggest(request, decision, other), { sent: false, error: 'github_http_408', unknown: true });
+  f.recover();
+
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual((await f.ledger()).map(row => [row.result, row.reason]), [['unknown', 'fork_pull_request'], ['unknown', 'fork_pull_request'], ['unknown', 'fork_pull_request']]);
+  assert.deepEqual([...new Set(await states())], ['unknown']);
+
+  // What the write exit does confirm is still a suggestion, and a refusal it returns before sending anything is still
+  // nothing done. Neither carries the mark.
+  const fresh = { ...f.onLine, replacement: 'const answer = 44;' };
+  assert.deepEqual(await f.suggest(request, decision, fresh), { sent: true });
+  await f.store.pg.sql`UPDATE policies SET capability_ceiling='read' WHERE repository_id='r'`;
+  const elsewhere = f.request({ pr_number: 8, fork: true });
+  assert.deepEqual(await f.suggest(elsewhere, await decideStewardAction(f.store, elsewhere), fresh), { sent: false, error: 'capability_ceiling' });
+  assert.deepEqual((await f.ledger()).map(row => [row.pr_number, row.result]), [[7, 'unknown'], [7, 'unknown'], [7, 'unknown'], [7, 'suggested'], [8, 'denied']]);
+
+  // When the write exit raises instead of answering, the comment may be out all the same. The ledger says so with a fixed
+  // reason, and the error still reaches the caller.
+  await f.store.pg.sql`UPDATE policies SET capability_ceiling='merge' WHERE repository_id='r'`;
+  f.fail(422);
+  const raised = new TaskError('task_cancelled', 'The caller was stopped.');
+  const sent = f.requests.length;
+  const last = { ...f.onLine, replacement: 'const answer = 45;' };
+  // The guard lets the write exit get as far as sending the comment, and raises when the exit comes back to it.
+  const stopped = suggestInsteadOfPush(f.store, request, decision, last, { apiUrl: f.apiUrl, guard: async () => { if (f.requests.length > sent) throw raised; } });
+  await assert.rejects(stopped, error => error === raised);
+  f.recover();
+  assert.deepEqual(await f.ledger().then(rows => rows.at(-1)), { pr_number: 7, result: 'unknown', reason: 'write_error' });
 });
 
 test('a suggestion is left only for a refusal, as a reply or on a line, and only with a change to offer', async t => {

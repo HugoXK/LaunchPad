@@ -264,7 +264,8 @@ test('github_write from a task files an Issue once per key, sends mentions and c
   // An answer that never arrived: the key is held as unknown and never sent again.
   const lost = await write({ method: 'POST', path: '/issues', key: 'report-1', body });
   assert.equal(lost.error, 'github_response_unknown'); assert.match(lost.instruction, /new key/);
-  assert.equal((await write({ method: 'POST', path: '/issues', key: 'report-1', body })).error, 'github_write_unknown'); assert.equal(writes, 1);
+  const held = await write({ method: 'POST', path: '/issues', key: 'report-1', body });
+  assert.deepEqual([held.error, held.unknown], ['github_write_unknown', true]); assert.equal(writes, 1);
   const filed = await write({ method: 'POST', path: '/issues', key: 'report-2', body });
   assert.deepEqual([filed.number, filed.html_url, filed.status, filed.replayed], [2, 'https://example.invalid/issues/2', 201, undefined]);
   assert.deepEqual(await write({ method: 'POST', path: '/issues', key: 'report-2', body }), { ...filed, replayed: true }); assert.equal(writes, 2);
@@ -273,7 +274,8 @@ test('github_write from a task files an Issue once per key, sends mentions and c
   assert.equal(issues[1].title, 'Observed defect');
   assert.match(issues[1].body, /^Report to @maintainer; seen with \[REDACTED\]\.\n\n```yaml\n- uses: actions\/checkout@v4\n```\n\n<!-- dept-bot-write:[a-f0-9]{24} -->$/);
   assert.equal(await queueWebhook(s, 'r', 'issues', { action: 'opened', issue: { ...issues[1], state: 'open' }, sender: { id: 9, type: 'User', login: 'fixture-bot' } }, 'echo'), 0);
-  assert.equal((await write({ method: 'POST', path: '/issues', key: 'report-2', body: { ...body, title: 'Changed intent' } })).error, 'github_write_key_conflict');
+  const conflict = await write({ method: 'POST', path: '/issues', key: 'report-2', body: { ...body, title: 'Changed intent' } });
+  assert.deepEqual([conflict.error, conflict.unknown], ['github_write_key_conflict', undefined]);
   // Who, where and what, for every call.
   const ledger = copyAll(s, 'SELECT * FROM github_writes WHERE scope=? ORDER BY rowid', 'task:' + task.id);
   assert.deepEqual(ledger.map(row => [row.key, row.state, row.status]), [['report-1', 'unknown', null], ['report-2', 'sent', 201]]);
@@ -394,4 +396,47 @@ test('all delegating callers unify created tasks onto the Task Manager team with
   assert.equal(copyGet(s, 'SELECT executor_role FROM task_origins WHERE task_id=?', other.id).executor_role, null);
   assert.equal(JSON.parse(copyGet(s, 'SELECT input FROM tasks WHERE id=?', other.id).input).executor_role, undefined);
   void commands;
+});
+
+test('github_write marks every answer it cannot confirm as unknown, and nothing else', async t => {
+  const { s, save, caller, create } = await fixture(t); let answer = 500;
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const path = new URL(req.url, 'http://fixture').pathname;
+    const send = (value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+    if (path === '/repositories/r') return send({ id: 'r', owner: { id: '10' }, full_name: 'fixture/r', default_branch: 'main' });
+    // Every write is answered with `answer` until the test changes it: a status code, or `invalid` for a body that is not JSON.
+    if (path === '/repos/fixture/r/issues' && req.method === 'POST') {
+      if (answer === 'invalid') return res.end('not json');
+      return send(answer === 201 ? { number: 1, state: 'open', html_url: 'https://example.invalid/issues/1', user: { id: 9 } } : { message: 'fixture answer' }, answer);
+    }
+    send({ message: 'Not Found' }, 404);
+  }); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(r => { server.close(r); server.closeAllConnections(); }));
+  await save('reviewer', { github_issues: 'write' });
+  const task = copyGet(s, 'SELECT * FROM tasks WHERE id=?', (await create(caller(), 'Report Issue')).id), url = 'http://127.0.0.1:' + server.address().port;
+  const write = taskGithubWrite(s, task, new Redactor(), async () => {}, url), body = { title: 'Observed defect', body: 'Report.' };
+  // A write the exit could not confirm carries the mark, whatever GitHub answered; a caller never has to tell the codes apart.
+  // Six results are marked by one line in src/github/write.ts (its `unknown` flag). This test reaches
+  // `github_response_unknown`, `github_http_408` and `github_invalid_response`; `github_response_too_large` (an answer over
+  // 48 MiB) and `github_graphql_error` (a GraphQL route) are not built here.
+  for (const [status, code] of [[500, 'github_response_unknown'], [408, 'github_http_408'], ['invalid', 'github_invalid_response']]) {
+    answer = status;
+    const result = await write({ method: 'POST', path: '/issues', key: 'report-' + code, body });
+    assert.deepEqual([result.error, result.unknown], [code, true], String(status));
+  }
+  // An earlier write with the same key that is still unresolved carries it too.
+  const held = await write({ method: 'POST', path: '/issues', key: 'report-github_invalid_response', body });
+  assert.deepEqual([held.error, held.unknown], ['github_write_unknown', true]);
+  // The third place the mark is set is a key frozen because earlier writes with it may have reached GitHub.
+  await s.pg.sql`INSERT INTO github_write_claims (scope, key, frozen) VALUES (${'task:' + task.id}, 'report-frozen', true)`;
+  const frozen = await write({ method: 'POST', path: '/issues', key: 'report-frozen', body });
+  assert.deepEqual([frozen.error, frozen.unknown], ['github_write_unknown', true]);
+  // A confirmed write and a write refused before it was sent do not.
+  answer = 201;
+  const filed = await write({ method: 'POST', path: '/issues', key: 'report-filed', body });
+  assert.deepEqual([filed.number, filed.status, filed.unknown], [1, 201, undefined]);
+  assert.equal((await write({ method: 'POST', path: '/issues', key: 'report-filed', body })).replayed, true);
+  const conflict = await write({ method: 'POST', path: '/issues', key: 'report-filed', body: { ...body, title: 'Changed intent' } });
+  assert.deepEqual([conflict.error, conflict.unknown], ['github_write_key_conflict', undefined]);
 });
