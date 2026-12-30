@@ -63,7 +63,9 @@ export interface WriteCheck { resource: WriteResource; operation?: WriteOperatio
 /** Who asked for a write: kept in the ledger and the audit. */
 // principal_id: the person who asked (management assistant); grantor_id: the person whose authority a group binding uses.
 export interface WriteActor {
-  kind: 'task' | 'manager' | 'service' | 'management' | 'script';
+  // `steward`: the steward helping with a person's own pull request (#47). It is given no route by its kind; what it may
+  // send is decided by its caller, as for every other kind.
+  kind: 'task' | 'manager' | 'service' | 'management' | 'script' | 'steward';
   role?: string | null;
   task_id?: string | null;
   event_id?: string | null;
