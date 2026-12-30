@@ -1,6 +1,7 @@
 import { sshTargetsApi } from './projects/ssh-targets.js';
 import { describeAutomationScriptSdk, describeEventSchemas, EVENT_SURFACES, type EventSurface } from './events/index.js';
 import { personalMeApi } from './personal-delegates/api.js';
+import { stewardAuthorizationApi } from './steward/api.js';
 import { PersonalDelegateEngine, type PersonalDelegateEngineOptions } from './personal-delegates/runner.js';
 import { beginWorkingAppDelegateOAuth, completeWorkingAppDelegateOAuth, isDelegateOAuthState } from './personal-delegates/auth.js';
 import { onboardingObject } from './onboarding/settings.js';
@@ -942,6 +943,10 @@ export function createControlPlane(options: Options, security: { trustedProxies?
       respond(res, 200, describeAutomationScriptSdk({ include_templates: includeTemplates }));
       return;
     }
+    // #47: a person's own consent to the steward. It answers only its own path; every other /api/me/* path goes on to
+    // the personal-delegate routes below.
+    const stewardResult = await stewardAuthorizationApi(store, user, method, url, input);
+    if (stewardResult) { respond(res, stewardResult.status, stewardResult.body); return; }
     // #78: /api/me/profile is the owner's private presentation, served by profileApi in the guarded
     // dispatch chain below. The personal-delegates console routes take every other /api/me/* path.
     if (path.startsWith('/api/me/') && path !== '/api/me/profile') {
