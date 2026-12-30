@@ -110,3 +110,103 @@ test('a person consents under their own GitHub identity, sees and withdraws only
   assert.deepEqual((await sql`SELECT user_id, action FROM audit WHERE action LIKE 'steward_authorization.%' ORDER BY created_at, id`).map(row => [row.user_id, row.action]),
     [[author.principal.id, 'steward_authorization.save'], [author.principal.id, 'steward_authorization.revoke'], [author.principal.id, 'steward_authorization.save']]);
 });
+
+// A console account with one GitHub identity, signed in with its password, on a repository where the steward is switched on.
+async function consenter(h, admin, username, githubUserId) {
+  const sql = h.store.pg.sql;
+  const password = testPassword();
+  assert.equal((await admin('/api/users', 'POST', { username, password, role: 'project_admin', repository_ids: ['301'] })).status, 201);
+  const client = h.client();
+  assert.equal((await client('/api/auth/login', 'POST', { username, password })).status, 200);
+  const principal = (await admin('/api/users')).value.users.find(user => user.username === username);
+  const identity = `gh-${username}`;
+  await sql`INSERT INTO external_identities (id, principal_id, provider, host, connector, external_tenant, external_actor, display_name, status, verified_at)
+    VALUES (${identity}, ${principal.id}, 'github', 'github.com', '', '', ${githubUserId}, ${username}, 'active', now())`;
+  const identityNow = async status => {
+    if (status) await sql`UPDATE external_identities SET status = ${status} WHERE id = ${identity}`;
+    await usersChanged(h.store);
+    await h.store.directory.changed(['users', 'principals', 'external_identities']);
+  };
+  await identityNow();
+  return {
+    client, principal, identity, identityNow,
+    consent: { repository_id: '301', capabilities: ['ci_failure_watch'] },
+    request: { repository_id: '301', pr_number: 7, github_user_id: githubUserId, capability: 'ci_failure_watch', fork: false },
+    consents: async () => (await sql`SELECT repository_id FROM steward_authorizations ORDER BY repository_id`).map(row => row.repository_id),
+  };
+}
+
+// Counts the pushes the steward is allowed on the person's pull request.
+function pushCounter(h, request) {
+  let pushes = 0;
+  const push = async () => { pushes++; };
+  return {
+    push, count: () => pushes,
+    refused: async () => {
+      const before = pushes;
+      assert.equal((await pushWithStewardConsent(h.store, request, push)).pushed, false);
+      assert.equal(pushes, before);
+    },
+  };
+}
+
+test('a consent stays visible and withdrawable while its GitHub identity awaits verification, and ends when the identity is unbound', async t => {
+  const h = await harness(t);
+  const { admin } = await setup(h);
+  const acc = await account(admin);
+  await repository(admin, acc.id, '301');
+  await h.store.pg.sql`UPDATE policies SET steward_enabled=1 WHERE repository_id='301'`;
+  const person = await consenter(h, admin, 'steward-author', '60601');
+  const steward = pushCounter(h, person.request);
+
+  // A repository id that is not a valid path segment is a bad request, and it changes nothing.
+  for (const member of ['%ZZ', '%00']) {
+    const bad = await person.client(`${PATH}/${member}`, 'DELETE', {});
+    assert.deepEqual([bad.status, bad.value.error], [400, 'invalid_repository_id'], member);
+  }
+
+  // Given while the identity is active, the consent lets the steward push.
+  assert.equal((await person.client(PATH, 'POST', person.consent)).status, 200);
+  assert.equal((await pushWithStewardConsent(h.store, person.request, steward.push)).pushed, true);
+
+  // GitHub could not be asked about the identity, so it awaits verification. The consent is still in force: the person
+  // still sees it and can withdraw it, and cannot give one meanwhile.
+  await person.identityNow('pending_verification');
+  assert.deepEqual((await person.client(PATH)).value.authorizations.map(row => row.repository_id), ['301']);
+  const notGiven = await person.client(PATH, 'POST', { repository_id: '301', capabilities: ['conflict_sync'] });
+  assert.deepEqual([notGiven.status, notGiven.value.error], [409, 'github_identity_required']);
+  assert.equal((await pushWithStewardConsent(h.store, person.request, steward.push)).pushed, true);
+  assert.deepEqual((await person.client(`${PATH}/301`, 'DELETE', {})).value, { repository_id: '301', revoked: true });
+  assert.deepEqual(await person.consents(), []);
+  await steward.refused();
+
+  // Given again once the identity is active, the consent ends with the identity. Unbinding the identity deletes the
+  // consent, because the account cannot withdraw it afterwards, and the steward no longer pushes on it.
+  await person.identityNow('active');
+  assert.equal((await person.client(PATH, 'POST', person.consent)).status, 200);
+  assert.deepEqual((await person.client(`/api/identity/bindings/${person.identity}`, 'DELETE', {})).value, { ok: true });
+  assert.deepEqual(await person.consents(), []);
+  assert.deepEqual((await person.client(PATH)).value, { authorizations: [] });
+  assert.deepEqual((await person.client(`${PATH}/301`, 'DELETE', {})).value, { repository_id: '301', revoked: false });
+  await steward.refused();
+  assert.equal(steward.count(), 2);
+});
+
+test('deleting the account deletes its consent with it, and the steward no longer pushes on it', async t => {
+  const h = await harness(t);
+  const { admin } = await setup(h);
+  const acc = await account(admin);
+  await repository(admin, acc.id, '301');
+  await h.store.pg.sql`UPDATE policies SET steward_enabled=1 WHERE repository_id='301'`;
+  const person = await consenter(h, admin, 'steward-deleted', '60602');
+  const steward = pushCounter(h, person.request);
+  assert.equal((await person.client(PATH, 'POST', person.consent)).status, 200);
+  assert.equal((await pushWithStewardConsent(h.store, person.request, steward.push)).pushed, true);
+
+  // The account that could withdraw the consent is gone, so the consent must not outlive it.
+  const deleted = await admin(`/api/users/${person.principal.id}`, 'DELETE', { confirm: true });
+  assert.deepEqual([deleted.status, deleted.value.deleted], [200, true]);
+  assert.deepEqual(await person.consents(), []);
+  await steward.refused();
+  assert.equal(steward.count(), 1);
+});
