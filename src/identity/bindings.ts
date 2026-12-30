@@ -1,6 +1,7 @@
 import type { Store } from '../storage/database.js';
 import { digest, fail, randomId } from '../core/security.js';
 import type { Queryable } from '../db/database.js';
+import { endStewardConsents } from '../steward/authorizations.js';
 import { invalidate, listEffectiveScopes, resolveActor, resolvePrincipalActor, restrictActor, type ActorContext } from './authorization.js';
 
 export interface ExternalSubject { provider: string; host: string; connector: string; external_tenant: string; external_actor: string }
@@ -149,7 +150,7 @@ export async function revokeIdentityRows(sql: Queryable, principal: string, row:
         AND (identity_id = ${id} OR (${actorId} <> '' AND github_user_id = ${actorId}))`;
     // A consent to the steward belongs to this GitHub user and is in force until it is withdrawn. Once the identity is
     // gone the account can no longer withdraw it, so it ends here, in the same transaction.
-    if (actorId) await sql`DELETE FROM steward_authorizations WHERE github_user_id = ${actorId}`;
+    if (actorId) await endStewardConsents(sql, [actorId]);
   }
   await sql`DELETE FROM sessions WHERE identity_id = ${id}`;
 }

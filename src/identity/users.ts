@@ -2,6 +2,7 @@ import type { Queryable } from '../db/database.js';
 import type { Store } from '../storage/database.js';
 import { digest, fail, randomId } from '../core/security.js';
 import { raiseRevisions } from './records.js';
+import { endStewardConsents } from '../steward/authorizations.js';
 
 // Console users and their sessions in PostgreSQL (design/postgresql W1 §4.4). What SQLite triggers did on the users
 // table is an explicit step of the same transaction here: a user comes with its human principal, disabling or demoting
@@ -43,8 +44,12 @@ export async function setUserActive(sql: Queryable, id: string, active: boolean)
   }
 }
 
-/** Deletes a user: its sessions and delegations go with it, its principal stays inactive and its identities revoked. */
+/** Deletes a user: its sessions and delegations go with it, its principal stays inactive, and its identities are revoked together with the consents given under them. */
 export async function deleteUser(sql: Queryable, id: string): Promise<void> {
+  // The account can no longer withdraw its consents to the steward, so they end here, under the GitHub users of its identities.
+  const githubUsers = (await sql`SELECT external_actor FROM external_identities WHERE principal_id = ${id} AND provider = 'github' AND external_actor IS NOT NULL AND external_actor <> ''`)
+    .map(row => String(row.external_actor));
+  await endStewardConsents(sql, githubUsers);
   await sql`UPDATE principals SET active = false, authorization_revision = authorization_revision + 1 WHERE user_id = ${id}`;
   await sql`UPDATE external_identities SET status = 'revoked', credentials = NULL WHERE principal_id = ${id}`;
   await sql`UPDATE personal_github_delegations SET status = 'revoked', credentials = NULL, revoked_at = now(), updated_at = now()
