@@ -44,10 +44,12 @@ export async function setUserActive(sql: Queryable, id: string, active: boolean)
   }
 }
 
-/** Deletes a user: its sessions and delegations go with it, its principal stays inactive, and its identities are revoked together with the consents given under them. */
+/** Deletes a user: its sessions and delegations go with it, its principal stays inactive, and the identities it still holds are revoked together with the consents given under them. */
 export async function deleteUser(sql: Queryable, id: string): Promise<void> {
-  // The account can no longer withdraw its consents to the steward, so they end here, under the GitHub users of its identities.
-  const githubUsers = (await sql`SELECT external_actor FROM external_identities WHERE principal_id = ${id} AND provider = 'github' AND external_actor IS NOT NULL AND external_actor <> ''`)
+  // The account can no longer withdraw its consents to the steward, so they end here, under the GitHub users of the
+  // identities it still holds. An identity it unbound earlier is history: that GitHub user may be bound to another
+  // account by now, and the consents under it ended at the unbinding.
+  const githubUsers = (await sql`SELECT external_actor FROM external_identities WHERE principal_id = ${id} AND provider = 'github' AND external_actor IS NOT NULL AND external_actor <> '' AND status <> 'revoked'`)
     .map(row => String(row.external_actor));
   await endStewardConsents(sql, githubUsers);
   await sql`UPDATE principals SET active = false, authorization_revision = authorization_revision + 1 WHERE user_id = ${id}`;

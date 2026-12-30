@@ -210,3 +210,35 @@ test('deleting the account deletes its consent with it, and the steward no longe
   await steward.refused();
   assert.equal(steward.count(), 1);
 });
+
+test('deleting an account leaves the consent given under a GitHub identity it had unbound earlier, which another account holds now', async t => {
+  const h = await harness(t);
+  const { admin } = await setup(h);
+  const acc = await account(admin);
+  await repository(admin, acc.id, '301');
+  await h.store.pg.sql`UPDATE policies SET steward_enabled=1 WHERE repository_id='301'`;
+  const sql = h.store.pg.sql;
+
+  // Account A unbinds its GitHub identity. The identity row stays as history, marked revoked, and the consent given
+  // under it ended with the unbinding.
+  const former = await consenter(h, admin, 'steward-former', '60703');
+  assert.equal((await former.client(PATH, 'POST', former.consent)).status, 200);
+  assert.deepEqual((await former.client(`/api/identity/bindings/${former.identity}`, 'DELETE', {})).value, { ok: true });
+  assert.deepEqual(await former.consents(), []);
+  assert.equal((await sql`SELECT status FROM external_identities WHERE id = ${former.identity}`)[0].status, 'revoked');
+
+  // The same GitHub user is bound to account B, which consents on its own behalf.
+  const holder = await consenter(h, admin, 'steward-rebound', '60703');
+  const steward = pushCounter(h, holder.request);
+  assert.equal((await holder.client(PATH, 'POST', holder.consent)).status, 200);
+  assert.equal((await pushWithStewardConsent(h.store, holder.request, steward.push)).pushed, true);
+
+  // Deleting A ends only what A could still withdraw. It holds nothing under that GitHub user any more, so B's consent
+  // stays: as a row, in B's own view, and in force for the steward's next push.
+  const deleted = await admin(`/api/users/${former.principal.id}`, 'DELETE', { confirm: true });
+  assert.deepEqual([deleted.status, deleted.value.deleted], [200, true]);
+  assert.deepEqual(await holder.consents(), ['301']);
+  assert.deepEqual((await holder.client(PATH)).value.authorizations.map(row => row.repository_id), ['301']);
+  assert.equal((await pushWithStewardConsent(h.store, holder.request, steward.push)).pushed, true);
+  assert.equal(steward.count(), 2);
+});
