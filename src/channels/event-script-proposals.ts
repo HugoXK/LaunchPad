@@ -335,7 +335,11 @@ export async function handleEventScriptProposalCardCallback(
   }
   let clickingActor;
   try {
-    clickingActor = resolvePrincipalActor(service.store, clickingPrincipalId, 'feishu');
+    // The third argument is the TENANT to narrow the actor to, not the channel: a card click has no session to read a tenant
+    // from, so the actor keeps every active scope and `assertCanManageChat` authorizes each resource of this chat on its own
+    // (as the console does). A tenant id here would drop every tenant-scoped grant and refuse a governor who may configure
+    // this group, leaving only the binding's own owner and platform administrators able to confirm a proposal.
+    clickingActor = resolvePrincipalActor(service.store, clickingPrincipalId, null, undefined, 'im');
     await service.eventSubscriptions.assertCanManageChat(clickingActor, chat);
   } catch (error) {
     const errCode = error instanceof HttpError ? error.code : 'channel_event_subscription_forbidden';

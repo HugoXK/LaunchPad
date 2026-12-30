@@ -1099,6 +1099,67 @@ function filter(event, helpers) {
   assert.equal(Number((await channelGet(f.h.store, 'SELECT revision FROM channel_event_subscriptions WHERE id=?', sub.id)).revision), 2);
 });
 
+test('script proposal card: a governor of the bound scope may confirm it, an administrator of another project may not', async t => {
+  const f = await channelFixture(t);
+  await repositoryAssistant(f, { github_write: 'develop', github_issues: 'read' });
+  const group = await boundGroup(f, ['101']);
+
+  const initialScript = 'function filter(event) { return { decision: "unknown", reason: "待研判" }; }';
+  const refinedScript = 'function filter(event) { return { decision: "match", reason: "认证相关" }; }';
+  const created = await f.admin('/api/channels/chats/' + group.id + '/event-subscriptions', 'POST', {
+    name: '群聊脚本筛选',
+    prompt: '简报。',
+    filter_script: initialScript,
+    projects: ['agent-test-zone/admin-fixture-101'],
+    events: ['issue.opened'],
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.value));
+  const sub = created.value.subscription;
+
+  // The card the assistant would have sent: a pending proposal at the subscription's current revision.
+  const proposalId = 'proposal-governor';
+  await seed(f.h.store, `INSERT INTO channel_event_script_proposals
+      (id, subscription_id, chat_id, connector_id, expected_revision, current_script, proposed_script, summary, status, expires_at, created_at)
+    VALUES(?,?,?,?,?,?,?,?,'pending',?,?)`,
+  proposalId, sub.id, group.id, group.connector_id, 1, initialScript, refinedScript, '把未知问题归入认证类', Date.now() + 3600000, Date.now());
+
+  const click = (eventId, openId, act) => {
+    const e = envelope();
+    e.header.event_id = eventId;
+    e.header.event_type = 'card.action.trigger';
+    e.event = {
+      operator: { open_id: openId, tenant_key: 'actor-tenant' },
+      context: { open_chat_id: group.chat_id, open_message_id: 'om_proposal' },
+      action: { tag: 'button', value: { card: `escript:${proposalId}`, act } },
+    };
+    return e;
+  };
+  const revision = async () => Number((await channelGet(f.h.store, 'SELECT revision FROM channel_event_subscriptions WHERE id=?', sub.id)).revision);
+
+  // Neither of them owns the binding or administers the platform: their authority is a project grant, which only the
+  // chat's own resources may be checked against.
+  const governor = await f.member('script-proposal-governor', { repository_ids: ['101'] });
+  await bindFixture(f.h, f.id, governor.id, 'ou_governor');
+  const outsider = await f.member('script-proposal-outsider', { repository_ids: ['201'] });
+  await bindFixture(f.h, f.id, outsider.id, 'ou_outsider');
+
+  const refused = await post(f.h, f.id, click('ev_card_outsider', 'ou_outsider', 'apply'));
+  assert.equal(refused.status, 200);
+  assert.equal(refused.value.toast.type, 'error');
+  assert.equal(refused.value.toast.content, '你没有管理当前会话事件订阅的权限');
+  assert.equal(await revision(), 1);
+  assert.equal((await channelGet(f.h.store, 'SELECT status FROM channel_event_script_proposals WHERE id=?', proposalId)).status, 'pending');
+
+  const applied = await post(f.h, f.id, click('ev_card_governor', 'ou_governor', 'apply'));
+  assert.equal(applied.status, 200, JSON.stringify(applied.value));
+  assert.equal(applied.value.toast.type, 'success', JSON.stringify(applied.value));
+  assert.equal(await revision(), 2);
+  assert.equal((await channelGet(f.h.store, 'SELECT filter_script FROM channel_event_subscriptions WHERE id=?', sub.id)).filter_script, refinedScript);
+  const consumed = await channelGet(f.h.store, 'SELECT status, consumed_by_principal_id FROM channel_event_script_proposals WHERE id=?', proposalId);
+  assert.equal(consumed.status, 'applied');
+  assert.equal(consumed.consumed_by_principal_id, governor.id);
+});
+
 test('QuickJS filter_script error fingerprint folding, daily circuit breaker alert, and edited-script pending reconciliation', async t => {
   let now = Date.parse('2026-12-22T08:00:00Z');
   const f = await channelFixture(t, { channels: { clock: () => now } });
