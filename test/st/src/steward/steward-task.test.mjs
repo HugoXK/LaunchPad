@@ -6,7 +6,8 @@ import { openStore, seed } from '../../../fixtures/store.mjs';
 import { harness, setup, account, repository } from '../../../fixtures/helpers.mjs';
 import { Redactor } from '../../../../dist/agent/common.js';
 import { GitHub } from '../../../../dist/github/client.js';
-import { pauseStewardPullRequest, saveStewardAuthorization } from '../../../../dist/steward/authorizations.js';
+import { pauseStewardPullRequest, saveStewardAuthorization, StewardWriteRefused } from '../../../../dist/steward/authorizations.js';
+import { readStewardBudgets } from '../../../../dist/steward/limits.js';
 import { registerStewardAction, runStewardTask, stewardTaskSettlement } from '../../../../dist/steward/execution.js';
 import { readStewardTask, STEWARD_TASK_MARKER } from '../../../../dist/steward/task-marker.js';
 import { insertTask } from '../../../../dist/tasks/repo/tasks.js';
@@ -36,9 +37,12 @@ async function fixture(t) {
     let match;
     if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/issues\/(\d+)$/.exec(path))) return send({ number: Number(match[1]), pull_request: {} });
     if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/pulls\/(\d+)$/.exec(path))) {
-      const fork = Number(match[1]) === 8;
-      return send({ number: Number(match[1]), node_id: 'PR_' + match[1], html_url: 'https://github.com/fixture/r/pull/' + match[1], state: 'open',
-        user: { id: 501, login: 'author', type: 'User' }, head: fork ? { sha: HEAD, repo: { id: 'fork', fork: true } } : { sha: HEAD, repo: { id: 'r' } }, base: { ref: 'main', repo: { id: 'r' } } });
+      const number = Number(match[1]);
+    // Pull request 8 has its head in another repository. 9 is opened inside a repository that is itself a fork, from a
+    // branch whose name has a slash. 10 has its head in another repository that GitHub does not call a fork.
+    const headRepo = number === 8 ? { id: 'fork', fork: true } : number === 9 ? { id: 'r', fork: true } : number === 10 ? { id: 'other' } : { id: 'r' };
+      return send({ number, node_id: 'PR_' + number, html_url: 'https://github.com/fixture/r/pull/' + number, state: 'open',
+        user: { id: 501, login: 'author', type: 'User' }, head: { sha: HEAD, ref: number === 9 ? 'feature/pr-9' : 'pr-' + number, repo: headRepo }, base: { ref: 'main', repo: { id: 'r' } } });
     }
     if (req.method === 'GET') return send({ message: 'Not Found' }, 404);
     send({ id: 31, html_url: 'https://github.com/fixture/r/pull/7#discussion_r31' }, 201);
@@ -54,7 +58,8 @@ async function fixture(t) {
   // `inputOverride` replaces keys of the input, the marker included; `more` replaces other columns of the task.
   const own = (id, inputOverride = {}, more = {}) => insertTask(store, { id, repository_id: 'r', kind: 'task.request', status: 'queued', summary: 'steward', input: input({ [STEWARD_TASK_MARKER]: MARKER, ...inputOverride }), object_number: 7, ...more }, { steward: true });
   const task = async id => ({ ...(await store.pg.sql`SELECT * FROM tasks WHERE id=${id}`)[0] });
-  const FILE = { method: 'PUT', path: '/contents/src/new-file.ts', body: { message: 'steward', content: Buffer.from('export const answer = 42;\n').toString('base64') }, key: 'test:file' };
+  // A write of a file of the head branch of pull request 7.
+  const FILE = { method: 'PUT', path: '/contents/src/new-file.ts', body: { message: 'steward', branch: 'pr-7', content: Buffer.from('export const answer = 42;\n').toString('base64') }, key: 'test:file' };
   const onLine = { replacement: 'const answer = 42;', position: { commit_id: HEAD, path: 'src/a.ts', line: 3 } };
   const ledger = async () => (await store.pg.sql`SELECT pr_number, result, reason FROM steward_actions ORDER BY id`).map(row => ({ ...row }));
   const writes = async () => (await store.pg.sql`SELECT actor, method, path FROM github_writes ORDER BY seq`).map(row => ({ ...row }));
@@ -252,4 +257,136 @@ test('the route agents and tools use to create a task cannot make a steward task
   assert.equal(created.status, 201, JSON.stringify(created.value));
   const row = { kind: 'task.request', ...(await h.store.pg.sql`SELECT * FROM tasks WHERE id=${created.value.id}`)[0] };
   assert.equal(readStewardTask(h.store, row).state, 'absent');
+});
+
+// #585 review: what a steward action may write, and how a refused or a replayed write is settled. Each test runs one
+// action that asks for its writes in turn on one pull request.
+
+const CONTENT = Buffer.from('export const answer = 42;\n').toString('base64');
+// A write of a file, of the head branch unless `fields` names another one or none.
+const file = (key, fields = {}) => ({ method: 'PUT', path: '/contents/src/new-file.ts', key, body: { message: 'steward', branch: 'pr-7', content: CONTENT, ...fields } });
+// An update of the ref of a branch.
+const ref = (path, key, fields = {}) => ({ method: 'PATCH', path, key, body: { sha: HEAD, ...fields } });
+
+// What each push came back with: the code of its refusal, `sent` when it was made, or `not pushed` when the ledger
+// allowed no push. A push refused by the ledger is not an error.
+const outcome = answer => answer.error instanceof StewardWriteRefused ? answer.error.code
+  : answer.error ? 'raised: ' + String(answer.error.message ?? answer.error) : answer.value.pushed === false ? 'not pushed' : 'sent';
+
+async function asking(t, writes, { number = 7, policy } = {}) {
+  const f = await fixture(t);
+  if (policy) await seed(f.store, `UPDATE policies SET ${policy} WHERE repository_id = 'r'`);
+  await f.consent();
+  const answers = [];
+  const calls = f.action(async context => {
+    for (const write of writes) answers.push(await context.push(write).then(value => ({ value }), error => ({ error })));
+  });
+  await f.own('t1', {}, { object_number: number });
+  const run = await f.run(await f.task('t1'), await f.connect());
+  const sent = () => f.requests.map(request => request.method + ' ' + request.path);
+  const outcomes = () => answers.map(outcome);
+  const ledger = async () => (await f.store.pg.sql`SELECT result, reason, write_refusal_code, write_replayed FROM steward_actions ORDER BY id`).map(row => ({ ...row }));
+  const budgets = async () => {
+    const read = await readStewardBudgets(f.store.pg.sql, { repository_id: 'r', pr_number: number });
+    return [read.repository_pushes.used, read.pull_request_actions.used, read.consecutive_failures.used];
+  };
+  return { ...f, answers, calls, run, sent, outcomes, ledger, budgets };
+}
+
+test('a refusal the write exit returns as a value is never taken for a push that went out: the row keeps its code, no budget counts it, and it is one failure', async t => {
+  // The project's ceiling is below the tier of a push. The ledger does not read the ceiling; the write exit refuses the
+  // write with a value, as it answers most refusals.
+  const f = await asking(t, [file('test:file')], { policy: "capability_ceiling = 'develop'" });
+  assert.equal(f.calls[0].mode, 'push');
+  assert.ok(f.answers[0].error instanceof StewardWriteRefused, String(f.answers[0].error ?? f.answers[0].value));
+  assert.equal(f.answers[0].error.code, 'capability_ceiling');
+  assert.deepEqual(f.sent(), []);
+  assert.deepEqual(await f.ledger(), [{ result: 'unknown', reason: 'write_error', write_refusal_code: 'capability_ceiling', write_replayed: false }]);
+  // The repository's hour and the pull request's day count nothing; the failure counts.
+  assert.deepEqual(await f.budgets(), [0, 0, 1]);
+});
+
+test('the steward writes the head branch only: a file of another branch and the ref of another branch are refused before anything is sent', async t => {
+  const f = await asking(t, [file('test:file-main', { branch: 'main' }), file('test:file'), ref('/git/refs/heads/main', 'test:ref-main')]);
+  assert.deepEqual(f.outcomes(), ['steward_write_not_allowed', 'sent', 'steward_write_not_allowed']);
+  assert.deepEqual(f.sent(), ['PUT /repos/fixture/r/contents/src/new-file.ts']);
+  // A refused write costs the day nothing and counts as one failure; the push that went out ends the run of failures.
+  assert.deepEqual((await f.ledger()).map(row => [row.result, row.reason, row.write_refusal_code]),
+    [['unknown', 'write_error', 'steward_write_not_allowed'], ['pushed', null, null], ['unknown', 'write_error', 'steward_write_not_allowed']]);
+  assert.deepEqual(await f.budgets(), [1, 1, 1]);
+});
+
+test('a branch name is compared whole: a name that only begins alike is another branch, and so is a file write that names no branch', async t => {
+  // A file write that names no branch goes to the repository's default branch.
+  const f = await asking(t, [file('test:file-alike', { branch: 'pr-7x' }), file('test:file-1'), file('test:file-none', { branch: undefined }), file('test:file-2'), ref('/git/refs/heads/pr-7x', 'test:ref-alike')]);
+  assert.deepEqual(f.outcomes(), ['steward_write_not_allowed', 'sent', 'steward_write_not_allowed', 'sent', 'steward_write_not_allowed']);
+  assert.deepEqual(f.sent(), ['PUT /repos/fixture/r/contents/src/new-file.ts', 'PUT /repos/fixture/r/contents/src/new-file.ts']);
+});
+
+test('nothing else is written: creating a ref, deleting the ref of the head branch and creating a tag are refused', async t => {
+  const f = await asking(t, [
+    { method: 'POST', path: '/git/refs', key: 'test:new-ref', body: { ref: 'refs/heads/pr-7-copy', sha: HEAD } },
+    file('test:file-1'),
+    { method: 'DELETE', path: '/git/refs/heads/pr-7', key: 'test:delete-ref', body: {} },
+    file('test:file-2'),
+    { method: 'POST', path: '/git/tags', key: 'test:tag', body: { tag: 'v9', sha: HEAD } },
+  ]);
+  assert.deepEqual(f.outcomes(), ['steward_write_not_allowed', 'sent', 'steward_write_not_allowed', 'sent', 'steward_write_not_allowed']);
+  assert.deepEqual(f.sent(), ['PUT /repos/fixture/r/contents/src/new-file.ts', 'PUT /repos/fixture/r/contents/src/new-file.ts']);
+});
+
+test('the head branch is never force-updated: `force` must be absent, null or false', async t => {
+  const f = await asking(t, [ref('/git/refs/heads/pr-7', 'test:ref-forced', { force: true }), ref('/git/refs/heads/pr-7', 'test:ref-plain'),
+    ref('/git/refs/heads/pr-7', 'test:ref-unforced', { force: false }), file('test:file-forced', { force: true })]);
+  assert.deepEqual(f.outcomes(), ['steward_write_not_allowed', 'sent', 'sent', 'steward_write_not_allowed']);
+  assert.deepEqual(f.sent(), ['PATCH /repos/fixture/r/git/refs/heads/pr-7', 'PATCH /repos/fixture/r/git/refs/heads/pr-7']);
+});
+
+test('a route that merges the pull request is refused, whatever resource the write exit files it under', async t => {
+  const f = await asking(t, [
+    { method: 'PUT', path: '/pulls/7/merge', key: 'test:merge', body: {} },
+    { method: 'POST', path: '/merges', key: 'test:merge-2', body: { base: 'main', head: 'pr-7' } },
+  ]);
+  assert.deepEqual(f.outcomes(), ['steward_write_not_allowed', 'steward_write_not_allowed']);
+  assert.deepEqual(f.sent(), []);
+  assert.deepEqual((await f.ledger()).map(row => row.write_refusal_code), ['steward_write_not_allowed', 'steward_write_not_allowed']);
+});
+
+test('a Git object may be created, and a head branch whose name has a slash is matched whole', async t => {
+  // The head branch of pull request 9 is `feature/pr-9`.
+  const f = await asking(t, [
+    ref('/git/refs/heads/feature/pr-9/extra', 'test:ref-longer'),
+    { method: 'POST', path: '/git/blobs', key: 'test:blob', body: { content: Buffer.from('answer').toString('base64'), encoding: 'base64' } },
+    ref('/git/refs/heads/feature/pr-9', 'test:ref-head'),
+    file('test:file-9', { branch: 'feature/pr-9' }),
+  ], { number: 9 });
+  assert.deepEqual(f.outcomes(), ['steward_write_not_allowed', 'sent', 'sent', 'sent']);
+  assert.deepEqual(f.sent(), ['POST /repos/fixture/r/git/blobs', 'PATCH /repos/fixture/r/git/refs/heads/feature/pr-9', 'PUT /repos/fixture/r/contents/src/new-file.ts']);
+});
+
+test('a push the write exit answers with the result of an earlier one is a replayed write: it reaches GitHub once and costs the day nothing', async t => {
+  const f = await asking(t, [file('test:file'), file('test:file')]);
+  assert.deepEqual(f.outcomes(), ['sent', 'sent']);
+  assert.equal(f.answers[1].value.value.replayed, true);
+  assert.deepEqual(f.sent(), ['PUT /repos/fixture/r/contents/src/new-file.ts']);
+  assert.deepEqual((await f.ledger()).map(row => [row.result, row.write_replayed]), [['pushed', false], ['pushed', true]]);
+  // The repository's hour counts both pushes; the pull request's day counts the one that reached GitHub.
+  assert.deepEqual(await f.budgets(), [2, 1, 0]);
+});
+
+test('a pull request opened inside a repository that is itself a fork is not from a fork: with the author\'s consent the action may push', async t => {
+  // GitHub says of the repository of pull request 9 that it is a fork. Its head and its base are that repository.
+  const f = await asking(t, [file('test:file-9', { branch: 'feature/pr-9' })], { number: 9 });
+  assert.equal(f.calls[0].mode, 'push');
+  assert.equal(f.calls[0].request.fork, false);
+  assert.deepEqual(f.outcomes(), ['sent']);
+});
+
+test('a pull request whose head is another repository than its base is from a fork, whether or not GitHub calls that repository a fork', async t => {
+  const f = await asking(t, [file('test:file-10', { branch: 'pr-10' })], { number: 10 });
+  assert.equal(f.calls[0].mode, 'suggestion');
+  assert.equal(f.calls[0].request.fork, true);
+  // The action asked for a push all the same: the ledger allowed a suggestion, so nothing is written to the branch.
+  assert.deepEqual(f.outcomes(), ['not pushed']);
+  assert.deepEqual(f.sent(), []);
 });

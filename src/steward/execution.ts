@@ -1,7 +1,7 @@
 import { Redactor } from '../agent/common.js';
 import { fail } from '../core/security.js';
 import type { GitHub } from '../github/client.js';
-import { githubWrite, type WriteContext } from '../github/write.js';
+import { githubWrite } from '../github/write.js';
 import type { Row, Store } from '../storage/database.js';
 import {
   assessStewardAction, pushWithStewardConsent, raiseStewardWriteRefusal, suggestInsteadOfPush, STEWARD_CAPABILITIES,
@@ -27,8 +27,9 @@ export interface StewardActionContext {
   /**
    * The one way an action changes the pull request's branch. Each call is one push of the steward ledger, through
    * `pushWithStewardConsent`: reserved before the write, settled after it, counted against the budgets, and refused when
-   * the gates no longer allow it. The write goes out as the steward, through the one controlled GitHub write, and only
-   * to the contents of the repository (files, Git objects and refs): never a review, a merge, a comment or a workflow file.
+   * the gates no longer allow it. The write goes out as the steward, through the one controlled GitHub write, and only to
+   * the pull request's head branch: a file of that branch, that branch's ref, or a Git object no branch points to yet.
+   * Never another branch, never a forced update, never a merge, a review, a comment or a workflow file.
    * A refusal the write exit answers with a value is raised here as `StewardWriteRefused`, so that it is never taken for
    * a push that went out.
    */
@@ -50,36 +51,84 @@ export function registerStewardAction(capability: StewardCapability, action: Ste
 }
 
 /**
- * Who wrote the pull request, and whether its head lives in a fork, read from GitHub now. Neither is taken from the task's
- * input: the consent that is read is the author's own, so the author is whoever GitHub says wrote the pull request. A pull
- * request GitHub does not answer for, or whose author it does not name, gets nothing.
+ * Who wrote the pull request, whether its head is in another repository than its base, and the name of its head branch,
+ * read from GitHub now. None of it is taken from the task's input: the consent that is read is the author's own, so the
+ * author is whoever GitHub says wrote the pull request. A pull request is from a fork when its head and its base are two
+ * repositories. Whether the repository is itself a fork says nothing: a pull request opened from one branch of it to
+ * another is not from a fork. A pull request GitHub does not answer for, or whose author it does not name, gets nothing.
  */
-export async function stewardPullRequestFacts(github: GitHub, prNumber: number): Promise<Pick<StewardRequest, 'github_user_id' | 'fork'> | null> {
+export interface StewardPullRequestFacts extends Pick<StewardRequest, 'github_user_id' | 'fork'> {
+  /** The head branch of the pull request, exactly as GitHub names it. Null when GitHub does not name it: no branch write is then allowed. */
+  head_ref: string | null;
+}
+
+export async function stewardPullRequestFacts(github: GitHub, prNumber: number): Promise<StewardPullRequestFacts | null> {
   const pull = await github.request('GET', github.path(`/pulls/${prNumber}`), undefined, true).catch(() => null) as any;
   const author = pull?.user?.id;
   if (!pull || typeof pull !== 'object' || author === undefined || author === null || !Number.isFinite(Number(author))) return null;
-  const head = pull.head?.repo, base = pull.base?.repo;
-  // A head that GitHub no longer has a repository for cannot be pushed to either.
-  const fork = !head || head.fork === true || (base?.id !== undefined && base.id !== null && head.id !== base.id);
-  return { github_user_id: String(author), fork };
+  const head = repositoryIdentity(pull.head?.repo), base = repositoryIdentity(pull.base?.repo);
+  // A head whose repository GitHub no longer names cannot be pushed to, and neither can one whose base is not known.
+  const fork = head === null || base === null || head !== base;
+  const ref = typeof pull.head?.ref === 'string' && pull.head.ref ? pull.head.ref : null;
+  return { github_user_id: String(author), fork, head_ref: ref };
+}
+
+/** What identifies a repository in an answer of GitHub: its id, or else its full name. Null when the answer names neither. */
+function repositoryIdentity(repo: unknown): string | null {
+  if (!repo || typeof repo !== 'object') return null;
+  const { id, full_name } = repo as { id?: unknown; full_name?: unknown };
+  if (id !== undefined && id !== null && String(id)) return String(id);
+  return typeof full_name === 'string' && full_name ? full_name.toLowerCase() : null;
+}
+
+/** The routes that create a Git object. No branch changes until a ref names the object. */
+const STEWARD_OBJECT_ROUTES = ['/git/blobs', '/git/trees', '/git/commits'];
+
+/** The answer of the steward to a write an action asked for that is not a write of the head branch. A fixed code: it carries no text of the request. */
+export const STEWARD_WRITE_NOT_ALLOWED = 'steward_write_not_allowed';
+
+/**
+ * Whether the write an action asks for is a write of the pull request's head branch, and nothing else. It is decided on the
+ * very request that is about to be sent (`stewardBranchWrite`), never earlier in the action. Three kinds of write are
+ * allowed, and everything else is refused:
+ * - a file of the head branch (`PUT` and `DELETE /contents/{path}`), whose `branch` must be the head branch's name, whole:
+ *   a write that names no branch goes to the repository's default branch, and one that only begins alike is another branch;
+ * - the ref of the head branch (`PATCH /git/refs/heads/{head}`), whose name in the path must be the head branch's name,
+ *   whole, with the slashes a branch name may have. It is never forced: `force` must be absent, null or false;
+ * - a Git object no branch points to yet (`POST /git/blobs`, `/git/trees`, `/git/commits`).
+ * Merging the pull request (`PUT /pulls/{n}/merge`, `POST /merges`), creating or deleting a ref, a tag, another branch,
+ * a comment and a review are refused here, whatever resource the write exit files their routes under. The write exit's
+ * own gates apply on top of this: the project's capability ceiling must reach the write's tier, the project must allow
+ * direct branch writes, and `.github/workflows/` is never written.
+ */
+export function stewardWriteAllowed(write: StewardBranchWrite, headRef: string | null): boolean {
+  if (!headRef) return false;
+  const method = String(write.method).toUpperCase();
+  const path = String(write.path);
+  const body = write.body ?? {};
+  if (method === 'POST' && STEWARD_OBJECT_ROUTES.includes(path)) return true;
+  // Anything but absent, null or false asks for an update that rewrites the branch's history.
+  if (body.force !== undefined && body.force !== null && body.force !== false) return false;
+  if (method === 'PUT' || method === 'DELETE') return path.startsWith('/contents/') && body.branch === headRef;
+  const ref = method === 'PATCH' ? /^\/git\/refs\/heads\/(.+)$/.exec(path) : null;
+  return ref !== null && ref[1] === headRef;
 }
 
 /**
- * One write of the steward to the repository's contents, through the one controlled GitHub write, like every other write.
- * It is in the GitHub write ledger under the steward's own name. The steward's kind gives it no route, so this says which
- * writes it may send: the contents of the repository, and no deletion of a ref. The write exit's own gates still apply:
- * the project's capability ceiling must reach the write's tier, the project must allow direct branch writes, and
- * `.github/workflows/` is never written.
+ * One write of the steward to the pull request's head branch, through the one controlled GitHub write, like every other
+ * write. It is in the GitHub write ledger under the steward's own name. The steward's kind gives it no route, so a write
+ * that is not allowed (`stewardWriteAllowed`) is answered here with a refusal and a fixed code, before the write exit
+ * does any work for it; nothing is sent and nothing is in the GitHub write ledger. The same decision is also the one the
+ * write exit asks its caller for on the route, so that a route is sent only when both say so.
  */
-async function stewardBranchWrite(store: Store, request: StewardRequest, repository: Row, write: StewardBranchWrite, options: StewardWriteOptions): Promise<unknown> {
-  const allowed: NonNullable<WriteContext['allowed']> = check =>
-    check.resource === 'contents' && !(check.method === 'DELETE' && String(check.path).startsWith('/git/refs'));
+async function stewardBranchWrite(store: Store, request: StewardRequest, repository: Row, write: StewardBranchWrite, options: StewardWriteOptions, headRef: string | null): Promise<unknown> {
+  if (!stewardWriteAllowed(write, headRef)) return { error: STEWARD_WRITE_NOT_ALLOWED };
   return githubWrite(
     {
       store, repository, redactor: new Redactor(), guard: options.guard ?? (async () => {}), ...(options.apiUrl ? { apiUrl: options.apiUrl } : {}),
       scope: `steward:${request.repository_id}/${request.pr_number}`, actor: { kind: 'steward' },
       tier: () => 'merge',
-      allowed,
+      allowed: check => check.resource === 'contents' && stewardWriteAllowed({ method: check.method, path: check.path, body: write.body ?? {}, key: write.key }, headRef),
     },
     { method: write.method, path: write.path, body: write.body ?? {}, key: write.key },
   );
@@ -130,8 +179,10 @@ export async function runStewardTask(store: Store, task: Row, repository: Row, g
   const context: StewardActionContext = {
     request,
     mode: decision.mode,
+    // The write exit answers a refusal with a value. Its answer is awaited first, so that such an answer is raised here
+    // and is never taken for a push that went out.
     push: (write, change = {}) => pushWithStewardConsent(store, request,
-      () => raiseStewardWriteRefusal(stewardBranchWrite(store, request, repository, write, options)), change),
+      async () => raiseStewardWriteRefusal(await stewardBranchWrite(store, request, repository, write, options, facts.head_ref)), change),
     suggest: suggestion => suggestInsteadOfPush(store, request, decision, suggestion, options),
   };
   try { await action(context); }

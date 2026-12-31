@@ -81,6 +81,11 @@ function pushRefusalCodeOf(error: unknown): string | null {
   return error instanceof StewardWriteRefused ? error.code : writeRefusalCodeOf(error);
 }
 
+/** Whether the write exit answered a write with the result of an earlier one: `replayed` on its answer. Nothing new reached GitHub. */
+function replayedWrite(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && (value as { replayed?: unknown }).replayed === true;
+}
+
 export interface StewardAuthorization {
   repository_id: string;
   ci_failure_watch: boolean;
@@ -444,13 +449,15 @@ async function reserveStewardPush(store: Store, request: StewardRequest, change:
 }
 
 /**
- * How a push ended, for the row that was written before it. `pushed`: the push returned. `unknown`: the push raised; the
+ * How a push ended, for the row that was written before it. `pushed`: the push returned, and `replayed` says whether the
+ * write exit answered it with the result of an earlier write: nothing reached GitHub again, and the day does not count it
+ * (`write_replayed`; the repository's hour still does). `unknown`: the push raised; the
  * row then says that the write raised, and keeps the write exit's code when the error says that this attempt wrote nothing:
  * a refusal the write exit raised, or one it returned as a value and the push raised as `StewardWriteRefused`. The hour and
  * the day then do not count the attempt. A row never told how its push ended stays as it was written: a push that was on its
  * way when its process was cut off, which counts against every budget.
  */
-type StewardPushEnd = { result: 'pushed' } | { result: 'unknown'; write_refusal_code: string | null };
+type StewardPushEnd = { result: 'pushed'; replayed: boolean } | { result: 'unknown'; write_refusal_code: string | null };
 
 /**
  * Writes how a push ended onto the row written before it. Only a row that still says its push is on its way is changed, so
@@ -460,7 +467,7 @@ type StewardPushEnd = { result: 'pushed' } | { result: 'unknown'; write_refusal_
  */
 async function settleStewardPush(store: Store, request: StewardRequest, id: number, end: StewardPushEnd, change: StewardChange): Promise<boolean> {
   if (end.result === 'pushed') {
-    const rows = await store.pg.sql`UPDATE steward_actions SET result = 'pushed', reason = NULL
+    const rows = await store.pg.sql`UPDATE steward_actions SET result = 'pushed', reason = NULL, write_replayed = ${end.replayed}
       WHERE id = ${id} AND result = 'unknown' AND reason = 'push_in_flight' AND write_kind = 'push' RETURNING id`;
     if (!rows[0]) throw new Error('steward_push_not_settled');
     return false;
@@ -506,7 +513,7 @@ export async function pushWithStewardConsent<T>(
   try {
     const value = await push();
     // The push returned. Its row says so; if the row cannot be changed, it stays unknown, which counts against every budget.
-    try { await settleStewardPush(store, request, reserved.id, { result: 'pushed' }, change); }
+    try { await settleStewardPush(store, request, reserved.id, { result: 'pushed', replayed: replayedWrite(value) }, change); }
     catch { /* The caller is told that the push succeeded, because it did. */ }
     return { pushed: true, value };
   } catch (error) {
