@@ -186,7 +186,7 @@ flowchart LR
 
 ### 本人授权与同意面（`src/steward/`，切片 2 的授权部分）
 
-- **职责与边界**：`src/steward/authorizations.ts` 保存授权记录，判定一次请求能否改动某个 PR，在推送前复核同意，在不允许推送时改为发出一条建议评论，并在记下一次失败时触发连续失败暂停、通知作者；`src/steward/api.ts` 在 `/api/me/steward-authorizations` 上提供本人授权的列出、设定与撤销，由 `src/server.ts` 在个人代理路由之前挂载；`src/steward/limits.ts` 从账本派生预算，并给出预算用完时的拒绝原因。本模块不推送、不批准、不合入：推送随执行切片经 `github_write` 交付。
+- **职责与边界**：`src/steward/authorizations.ts` 保存授权记录，判定一次请求能否改动某个 PR，在推送前复核同意，在不允许推送时改为发出一条建议评论，并在记下一次失败时触发连续失败暂停、通知作者；`src/steward/api.ts` 在 `/api/me/steward-authorizations` 上提供本人授权的列出、设定与撤销，由 `src/server.ts` 在个人代理路由之前挂载；`src/steward/limits.ts` 从账本派生预算，并给出预算用完时的拒绝原因。本模块不批准、不合入；推送只在下文「执行任务入口」里经 `pushWithStewardConsent` 与统一写出口 `github_write` 发出。
 - **存储**（迁移 `db/migrations/control/0118_steward_authorizations.sql`，三张新增表，只在控制面）：
   - `steward_authorizations`：主键 `(github_user_id, repository_id)`，三项能力各一个布尔列，默认 false，并约束一行至少有一项为 true。撤销即删除该行，所以留存的每一行都是有效授权。`github_user_id` 是作者在 GitHub 上的数字用户 ID，来自账号已绑定的 GitHub 身份（`resolvePersonalIdentityByPrincipal`），不是控制台账号。账号无法再自行撤销授权时，授权随身份一起删除，由 `endStewardConsents` 在调用方的事务里统一执行，共三种情况：用户显式解绑 GitHub 身份（`revokeIdentityRows`，`src/identity/bindings.ts`）；登录用的 App 被撤销导致身份解绑（`src/app/webhook.ts` 调用同一个 `revokeIdentityRows`）；删除控制台账号（`deleteUser`，`src/identity/users.ts`，只算该账号仍持有的身份；它早先解绑的身份行留作历史，那个 GitHub 用户可能已改绑到别的账号，其下的授权已在解绑时删除）。
   - `steward_actions`：账本。每次判定或动作一行，包括被拒绝的请求，记录 `kind`、作者、判定所依据的 `head_sha`（完整 40 位提交 ID）、`scope_tags`、`result` 与 `reason`。`result` 取 `denied`、`suggested`、`cancelled`、`unknown`、`allowed`、`pushed`、`failed` 之一；前四者必须带 `reason`，其余不得带。`unknown` 表示一次可能已经到达 GitHub 的写入：写出口无法确认结果，或者写出口抛出了异常（此时 `reason` 为 `write_error`；不论异常发生在请求发出之前还是之后都这样记录，异常文本不写入账本）。两个索引分别支持按仓库的时限计数和按 PR 的顺序读取，预算与连续失败暂停从这些行派生，不另建计数表。迁移 `db/migrations/control/0120_steward_writes.sql` 为它增加一列 `write_refusal_code`，只能出现在 `unknown` 且 `reason` 为 `write_error` 的行上：写出口抛出异常时，只有当它能确定这次没有产生任何写入，才把它的拒绝码记在这一列，取值是一个固定的集合；其余异常这一列留空，表示写入可能已经到达 GitHub。固定集合目前只有 `github_rate_limited` 一个成员，它表示这一次尝试没有写入，不能证明同一个 key 此前的写入不存在：重试那一次被限流时，第一次的评论可能已经在 GitHub 上。它的两种来源都没有写入，都发生在 `GitHub.request`（`src/github/client.ts`）里，由 `githubWrite`（`src/github/write.ts`）原样重新抛出：请求发出之前被排队器拦下，以及 GitHub 以 403 或 429 应答并被判定为限流。发送期间 `githubWrite` 重新抛出的其他 `TaskError`，以及不是 `TaskError` 的异常，无法确定是否已经写入，不进集合。发送前的其他带错误码拒绝不会抛出，而是由写出口作为返回值交回，账本记为 `denied`。同一个迁移还为账本增加一列 `write_kind`，说明这一行描述的写入是什么：`push`（推送到 PR 的分支）或 `comment`（代替推送留下的建议评论）。只有描述一次写入的行（`suggested`、`unknown`、`pushed`、`failed`）带有这一列，`denied`、`cancelled`、`allowed` 行留空，写入口径和表上的检查约束都守住这一点。迁移之前已有的 `suggested` 行回填为 `comment`；已有的 `unknown` 行不去猜测，保持为空，不计入任何一小时的推送。迁移 `db/migrations/control/0122_steward_write_replayed.sql` 再增加一列 `write_replayed`（默认 false）：写出口对同一个 key 的重复写入返回先前的结果并标记 `replayed`，这样的行没有在 GitHub 上产生新的写入，每日动作计数不计它；只有说明写入已发出的行才能标为重放。
@@ -212,6 +212,27 @@ flowchart LR
 - **撤销即时生效**：`pushWithStewardConsent(store, request, push)` 判定两次：等待仓库小时锁之前一次，用于提前拒绝；取到锁之后、写入占位行之前再一次。任一次判定为不是 `push` 时不调用 `push`，并记一条带原因的 `denied`。暂停、关闭项目开关或撤销授权都会让进行中的动作在此停下，等锁期间提交的也一样。预算在锁内再读一次：仓库的小时额度、PR 的日额度或连续失败暂停任一用完，推送同样不做，并记下是哪一项。
 - **建议评论的写出口**：`suggestInsteadOfPush` 只接受 `mode: suggestion` 的判定。评论正文由 `inlineCommentBody(…, 'review')` 生成，带 `dept-bot-finding:steward-<摘要>` 标记和可选的 `suggestion` 块，并通过唯一的受控写出口 `githubWrite` 发送：身份为 `{ kind: 'steward' }`，层级为 `comment`，`allowed` 同时校验方法、资源、操作和路径，只放行当前 PR 的 `POST /pulls/{n}/comments`，不会放行使用相同方法与资源的 review；项目权限上限低于评论时发不出去。写入范围固定为 `steward:<仓库>/<PR>`，键为评论内容与位置的摘要，同一位置的同一评论只到达 GitHub 一次。发出之前重新执行一次 `decideStewardAction`，与推送前的做法相同：此时 PR 已暂停就不发评论，只记一条 `denied` / `paused`；其余情况照原决定发出评论，账本记下此时成立的拒绝原因，若重新判定允许推送，则记评论所依据的那条原因，这个动作不会因此变成推送。账本按写出口的结论记录：评论确认发出后记 `suggested`，写出口在发送前拒绝时记 `denied`，写出口无法确认结果时记 `unknown`；判断只看写出口返回结果里的 `unknown` 字段。写出口抛出异常时也记 `unknown`，`reason` 为 `write_error`，能确定没有产生写入的拒绝码记在 `write_refusal_code`（见存储一节）。`github_writes.actor` 记为 `{"kind":"steward"}`，项目审计中的操作者记为 `role:steward`。`WriteActor` 中的 `steward` 只是一种新的调用方身份，不改变原有五种身份的行为；针对它的「永不批准、永不合并」拒绝随执行切片加入。
 - **授权接口**：`stewardAuthorizationApi` 只处理本人的授权。只有 GitHub 身份为 `active` 的账号能设定授权，否则返回 `409 github_identity_required`。身份为 `pending_verification`（等待 GitHub 重新确认）时已有的授权仍然生效，所以仍能列出和撤销。没有绑定 GitHub 身份的账号列表为空，撤销时返回 `revoked: false`。仓库 id 路径段不是合法的编码或含有 NUL 字符时返回 `400 invalid_repository_id`。`POST` 接受任何已登记的仓库 id：授权只对调用者本人署名的 PR 生效，并且仍受项目开关约束，所以没有项目权限的贡献者也可以为自己的 PR 授权。每次设定与撤销各写一条项目审计。
+
+### 执行任务入口（`src/steward/execution.ts`、`src/steward/task-marker.ts`）
+
+- **职责与边界**：`src/steward/execution.ts` 是 steward 执行任务的入口：先由账本判定，再把账本允许的事交给该能力的动作，动作对 PR 分支的写入只有 `pushWithStewardConsent` 一条路；`src/steward/task-marker.ts` 负责任务标记的读取与丢弃；`registerStewardAction` 登记每项能力做什么。入口不决定任何权限，不批准、不合入。
+- **任务标记**：`task.request` 输入里的 `steward: { capability }`。`capability` 必须是三项能力之一，并且任务指明一个仓库里的一个 PR（`repository_id` 与 `object_number`），否则 `readStewardTask` 读作 `invalid`；输入里没有这个键则是 `absent`，即普通任务。标记只能由控制面自己的触发端设置，它本身不带来任何权限：
+  - `insertTask`（`src/tasks/repo/tasks.ts`）只在调用方带 `steward` 选项时保留标记；其余调用方的输入在写行之前经 `withoutStewardMarker` 去掉这个键，输入是对象还是已存的 JSON 文本都一样。之后再改写输入的路径展开的都是已存的输入，标记带不回来。
+  - 代理与工具创建任务的 `POST /api/tasks` 只接受白名单里的字段，出现 `steward` 这样的未知字段时返回 400，不创建任务。
+  - 动作是否允许，只由 `assessStewardAction` 按账本里的授权、预算和门禁判定（见上文「判定协议」与「预算与连续失败暂停」）。
+- **入口流程**（`runStewardTask`）：
+  1. 读标记。不是 steward 任务，或标记无效时，不开任何动作，结果为 `invalid`。
+  2. 取这项能力登记的动作。没有登记的动作时结果为 `no_action`。
+  3. 从 GitHub 读 PR 的作者与是否来自 Fork（`stewardPullRequestFacts`，`GET /pulls/{n}`，只需要只读的 `pull_requests` 权限）。作者与是否来自 Fork 不从任务输入里取；GitHub 读不到时结果为 `no_pull_request`。
+  4. `assessStewardAction` 判定。`mode: none` 时结果为 `denied`，不开任何动作。`suggestion` 时动作只得到 `suggest`，即 `suggestInsteadOfPush`；它调用 `push` 不会发出写入，账本记一行拒绝。`push` 时动作通过 `push` 改分支。
+  5. `push` 的每一次调用就是账本的一次推送：`pushWithStewardConsent` 先占位，发送后结算，计入预算，并在发送前复核门禁。发送由 `stewardBranchWrite` 经统一写出口 `githubWrite` 完成，以 `steward` 身份、`steward:<仓库>/<PR>` 的 scope 记入 GitHub 写账本，只允许仓库内容（文件、Git 对象与引用），不允许删除引用，也不允许评论、检视、合并与工作流文件。写出口以值返回的拒绝由 `raiseStewardWriteRefusal` 抛出，不会被当作已推送。
+  6. 动作抛错时结果为 `failed`，抛错之前已完成的写入留在账本里。入口不重试。
+- **任务引擎的接法**（`src/agent/engine.ts` 的 `runHeld`）：任务开始时读一次标记。已存输入的文本里没有 `"steward"` 字样的任务请求直接走原有路径，不解析输入。带标记的任务请求（有效或无效）不进入智能体运行：引擎以只读的 `pull_requests` 权限连接 GitHub，调用 `runStewardTask`，再按 `stewardTaskSettlement` 收尾。
+  - `done` 与 `denied` 记为 `succeeded`。
+  - `failed`、`no_pull_request`、`no_action` 记为 `failed`，错误码分别为 `steward_action_failed`、`steward_pull_request_unavailable`、`steward_action_unavailable`。
+  - `invalid` 记为 `cancelled`，错误码为 `steward_task_marker_invalid`。
+  - steward 任务没有交付候选，它的成功状态不经过「候选已验收」的检查；其他任务的这项检查不变。steward 的写入只以 `steward` 身份经 `pushWithStewardConsent` 发出，普通任务写他人 PR 分支时的 `non_bot_pr_write_forbidden` 规则不受影响。
+- **尚未接通**：这次交付的是任务入口与推送路径。没有登记任何能力的动作，此时带标记的任务以 `steward_action_unavailable` 结束；也没有入队 steward 任务的触发端。触发端（延迟事件释放后把 steward 任务入队）与各能力的动作随后续 PR 接通，接通之前不会有 steward 任务入队，也不会有推送发生。
 
 ## 5. 审批策略引擎与平台确定性安全底线（`src/approval/`，切片 1）
 
