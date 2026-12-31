@@ -1,0 +1,137 @@
+import type { Queryable } from '../db/database.js';
+import type { Row } from '../storage/database.js';
+import type { StewardRequest } from './authorizations.js';
+
+/**
+ * How much the steward may do (#47). The numbers are the signed defaults; a project may get its own later.
+ * Every budget is counted from the ledger each time it is read, so a row written a moment ago counts at once. Nothing is
+ * kept apart from the ledger: there is no counter that could drift from it.
+ */
+export const STEWARD_BUDGETS = {
+  /** Pushes one repository gets in any hour. */
+  repository_pushes_per_hour: 10,
+  /** Actions one pull request gets in any day. */
+  pull_request_actions_per_day: 6,
+  /** Failed actions in a row on one pull request after which the steward leaves it alone until a person resumes it. */
+  consecutive_failures: 3,
+} as const;
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Why the steward did nothing although the gates passed. Each names the one budget that was used up; when several are,
+ * the one read first is named.
+ */
+export type StewardBudgetRefusal =
+  /** The repository already got as many pushes as an hour allows. */
+  | 'hourly_push_budget_exhausted'
+  /** The pull request already got as many actions as a day allows. */
+  | 'daily_action_budget_exhausted'
+  /** The pull request is paused by its own failed actions, until a person resumes it. */
+  | 'failure_breaker_tripped';
+
+/** The reason of the ledger row that says the steward stopped because of consecutive failures. */
+export const STEWARD_BREAKER_TRIPPED = 'failure_breaker_tripped';
+
+/** Who paused a pull request that failed too often in a row: not a person, but the steward's own limit. */
+export const STEWARD_BREAKER_PAUSED_BY = 'steward:failure_breaker';
+
+export interface StewardBudget {
+  /** How much of the budget was used when it was read. */
+  used: number;
+  /** How much the budget allows. */
+  limit: number;
+  /** Whether one more action would go past the limit. */
+  exhausted: boolean;
+}
+
+export interface StewardBudgets {
+  /** Pushes in the repository during the last hour. */
+  repository_pushes: StewardBudget;
+  /** Actions on the pull request during the last day. */
+  pull_request_actions: StewardBudget;
+  /** Actions in a row on the pull request that failed. */
+  consecutive_failures: StewardBudget;
+}
+
+/**
+ * A refusal, a cancellation and an allowance are not actions: the steward did nothing. They use up no budget, and they do
+ * not end a run of failures either, so a person who keeps asking about a failing pull request does not reset it by asking.
+ */
+const isAnAction = (result: string): boolean => result === 'suggested' || result === 'pushed' || result === 'failed' || result === 'unknown';
+
+/** An action that failed: the push failed, or a write went out whose fate could not be confirmed, with or without a refusal code. */
+const isAFailure = (row: Row): boolean => row.result === 'failed' || row.result === 'unknown';
+
+/**
+ * The failed actions at the end of the pull request's ledger, counted backwards. An action that went well ends the run;
+ * anything that is not an action is stepped over.
+ */
+function failuresInARow(rows: Row[]): number {
+  let count = 0;
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index];
+    if (!row) continue;
+    if (isAFailure(row)) count++;
+    else if (isAnAction(String(row.result))) break;
+  }
+  return count;
+}
+
+const budget = (used: number, limit: number): StewardBudget => ({ used, limit, exhausted: used >= limit });
+
+/**
+ * Reads the three budgets of one pull request from the ledger, each inside its own window:
+ * - the pushes of the repository during the last hour, `pushed` rows alone, since only a push is a push;
+ * - the actions of the pull request during the last day: `suggested`, `pushed` and `failed` rows, and an `unknown` row that
+ *   keeps no refusal code, since a write that may have reached GitHub is never free. An `unknown` row with a code is a
+ *   refusal that left nothing written, so it costs nothing;
+ * - the failed actions in a row on the pull request, counted after the last row that says the steward stopped for that
+ *   reason, so the count starts over once a person has resumed the pull request. Every `unknown` row counts here, with a
+ *   code or without: a write exit that keeps refusing or losing the answer should stop the steward and summon a person.
+ */
+export async function readStewardBudgets(
+  sql: Queryable,
+  request: Pick<StewardRequest, 'repository_id' | 'pr_number'>,
+  now: Date = new Date(),
+): Promise<StewardBudgets> {
+  const hourAgo = new Date(now.getTime() - HOUR_MS);
+  const dayAgo = new Date(now.getTime() - DAY_MS);
+  const [pushes, actions, rows] = await Promise.all([
+    sql`SELECT count(*)::int AS used FROM steward_actions
+      WHERE repository_id = ${request.repository_id} AND result = 'pushed' AND created_at > ${hourAgo}`,
+    sql`SELECT count(*)::int AS used FROM steward_actions
+      WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number} AND created_at > ${dayAgo}
+        AND (result IN ('suggested', 'pushed', 'failed') OR (result = 'unknown' AND write_refusal_code IS NULL))`,
+    sql`SELECT result FROM steward_actions
+      WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}
+        AND id > (SELECT coalesce(max(id), 0) FROM steward_actions
+          WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}
+            AND result = 'denied' AND reason = ${STEWARD_BREAKER_TRIPPED})
+      ORDER BY id`,
+  ]);
+  return {
+    repository_pushes: budget(Number(pushes[0]?.used ?? 0), STEWARD_BUDGETS.repository_pushes_per_hour),
+    pull_request_actions: budget(Number(actions[0]?.used ?? 0), STEWARD_BUDGETS.pull_request_actions_per_day),
+    consecutive_failures: budget(failuresInARow(rows), STEWARD_BUDGETS.consecutive_failures),
+  };
+}
+
+/**
+ * Why the steward must do nothing about this pull request although the gates passed, or null when it may go on. The budgets
+ * are read once, now. A pull request paused by its failures comes first, then its day, then the repository's hour; the
+ * hour counts pushes alone, so it is read only for an action that would push.
+ */
+export async function refusedByStewardBudgets(
+  sql: Queryable,
+  request: Pick<StewardRequest, 'repository_id' | 'pr_number'>,
+  action: { pushing: boolean },
+  now?: Date,
+): Promise<StewardBudgetRefusal | null> {
+  const budgets = await readStewardBudgets(sql, request, now);
+  if (budgets.consecutive_failures.exhausted) return 'failure_breaker_tripped';
+  if (budgets.pull_request_actions.exhausted) return 'daily_action_budget_exhausted';
+  if (action.pushing && budgets.repository_pushes.exhausted) return 'hourly_push_budget_exhausted';
+  return null;
+}
