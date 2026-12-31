@@ -724,7 +724,8 @@ export class TaskEngine {
         const repo = (await readRepository(this.store, String(task.repository_id)))!;
         const github = new GitHub(this.store, repo, redactor, guard, this.githubUrl);
         await github.connect(false, undefined, { pull_requests: 'read' }, false);
-        const result = await runStewardTask(this.store, task, repo, github, this.githubUrl ? { apiUrl: this.githubUrl } : {});
+        // The task's own guard goes along: a task that was cancelled, or whose claim moved, writes nothing more.
+        const result = await runStewardTask(this.store, task, repo, github, { guard, ...(this.githubUrl ? { apiUrl: this.githubUrl } : {}) });
         const ended = stewardTaskSettlement(result);
         await update({ result: JSON.stringify(result), phase: 'done', status: ended.status, error_code: ended.error_code });
         log({ type: 'completed', status: ended.status });

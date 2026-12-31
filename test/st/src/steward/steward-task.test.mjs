@@ -4,11 +4,11 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { openStore, seed } from '../../../fixtures/store.mjs';
 import { harness, setup, account, repository } from '../../../fixtures/helpers.mjs';
-import { Redactor } from '../../../../dist/agent/common.js';
+import { Redactor, TaskError } from '../../../../dist/agent/common.js';
 import { GitHub } from '../../../../dist/github/client.js';
 import { pauseStewardPullRequest, saveStewardAuthorization, StewardWriteRefused } from '../../../../dist/steward/authorizations.js';
 import { readStewardBudgets } from '../../../../dist/steward/limits.js';
-import { registerStewardAction, runStewardTask, stewardTaskSettlement } from '../../../../dist/steward/execution.js';
+import { registerStewardAction, runStewardTask, stewardTaskSettlement, stewardWriteAllowed } from '../../../../dist/steward/execution.js';
 import { readStewardTask, STEWARD_TASK_MARKER } from '../../../../dist/steward/task-marker.js';
 import { insertTask } from '../../../../dist/tasks/repo/tasks.js';
 
@@ -39,10 +39,11 @@ async function fixture(t) {
     if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/pulls\/(\d+)$/.exec(path))) {
       const number = Number(match[1]);
     // Pull request 8 has its head in another repository. 9 is opened inside a repository that is itself a fork, from a
-    // branch whose name has a slash. 10 has its head in another repository that GitHub does not call a fork.
+    // branch whose name has a slash. 10 has its head in another repository that GitHub does not call a fork. 11 has a
+    // head branch whose name keeps a percent escape.
     const headRepo = number === 8 ? { id: 'fork', fork: true } : number === 9 ? { id: 'r', fork: true } : number === 10 ? { id: 'other' } : { id: 'r' };
       return send({ number, node_id: 'PR_' + number, html_url: 'https://github.com/fixture/r/pull/' + number, state: 'open',
-        user: { id: 501, login: 'author', type: 'User' }, head: { sha: HEAD, ref: number === 9 ? 'feature/pr-9' : 'pr-' + number, repo: headRepo }, base: { ref: 'main', repo: { id: 'r' } } });
+        user: { id: 501, login: 'author', type: 'User' }, head: { sha: HEAD, ref: number === 11 ? 'mai%6E' : number === 9 ? 'feature/pr-9' : 'pr-' + number, repo: headRepo }, base: { ref: 'main', repo: { id: 'r' } } });
     }
     if (req.method === 'GET') return send({ message: 'Not Found' }, 404);
     send({ id: 31, html_url: 'https://github.com/fixture/r/pull/7#discussion_r31' }, 201);
@@ -70,7 +71,7 @@ async function fixture(t) {
     t.after(remove);
     return calls;
   };
-  const run = (task, client) => runStewardTask(store, task, repository, client, { apiUrl });
+  const run = (task, client, options = {}) => runStewardTask(store, task, repository, client, { apiUrl, ...options });
   return { store, requests, repository, connect, consent, input, own, task, FILE, onLine, ledger, writes, action, run };
 }
 
@@ -389,4 +390,61 @@ test('a pull request whose head is another repository than its base is from a fo
   // The action asked for a push all the same: the ledger allowed a suggestion, so nothing is written to the branch.
   assert.deepEqual(f.outcomes(), ['not pushed']);
   assert.deepEqual(f.sent(), []);
+});
+
+test('the task\'s own guard is asked before anything is reserved for a push: once it refuses, no write goes out, no row is written, no budget is used, and its error ends the task', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  // What the engine's guard raises when it finds the task cancelled (src/agent/engine.ts, `check`).
+  const stopped = new TaskError('task_claim_revoked', 'cancelled', 'The task was cancelled.');
+  let cancelled = false;
+  const guard = async () => { if (cancelled) throw stopped; };
+  f.action(async context => {
+    await context.push(file('test:file-1'));
+    cancelled = true;
+    // The action makes nothing of the refusal, as an action that catches its errors would.
+    await context.push(file('test:file-2')).then(() => null, () => null);
+  });
+  await f.own('t1');
+  // The guard's error is the task's own end. It is not turned into a failed action of the steward, whatever the action
+  // made of it.
+  await assert.rejects(f.run(await f.task('t1'), await f.connect(), { guard }), error => error === stopped);
+  assert.deepEqual(f.requests.map(request => request.method + ' ' + request.path), ['PUT /repos/fixture/r/contents/src/new-file.ts']);
+  assert.deepEqual((await f.store.pg.sql`SELECT result, reason FROM steward_actions ORDER BY id`).map(row => ({ ...row })), [{ result: 'pushed', reason: null }]);
+  // The hour and the day count the one push that went out; the run of failures counts nothing.
+  const budgets = await readStewardBudgets(f.store.pg.sql, { repository_id: 'r', pr_number: 7 });
+  assert.deepEqual([budgets.repository_pushes.used, budgets.pull_request_actions.used, budgets.consecutive_failures.used], [1, 1, 0]);
+});
+
+test('the author is told of a pause through the GitHub address the control plane is configured with, once', async t => {
+  // Three pushes the write exit refuses with a value: the third completes the run of failures, and the pause is told to the
+  // author on the way every other steward write goes.
+  const f = await asking(t, [file('test:file-1'), file('test:file-2'), file('test:file-3')], { policy: "capability_ceiling = 'develop'" });
+  assert.deepEqual(f.outcomes(), ['capability_ceiling', 'capability_ceiling', 'capability_ceiling']);
+  const notices = f.requests.filter(request => request.method === 'POST');
+  assert.deepEqual(notices.map(request => request.path), ['/repos/fixture/r/issues/7/comments']);
+  assert.match(String(notices[0].body.body), /3/);
+});
+
+test('the path is read the way GitHub reads it: a head branch named `mai%6E` is not the ref path that names `main`, and a file write names the branch as GitHub does', async t => {
+  // The head branch of pull request 11 is `mai%6E`. GitHub decodes `/git/refs/heads/mai%6E` to `main`, another branch.
+  // `/git/refs/heads/mai%256E` is that branch's own path, but it keeps an escape once decoded, so it is refused too: the
+  // safe side. The branch of a file write travels in the body of the request, as a name and not as a path, so it is
+  // compared as the name it is. Each refusal is a failure of the run, so a push that goes out is placed between them:
+  // the third failure in a row would pause the pull request.
+  const f = await asking(t, [
+    ref('/git/refs/heads/mai%6E', 'test:ref-decodes-to-main'),
+    file('test:file-11', { branch: 'mai%6E' }),
+    ref('/git/refs/heads/mai%256E', 'test:ref-keeps-an-escape'),
+    file('test:file-11-again', { branch: 'mai%6E' }),
+    file('test:file-of-main', { branch: 'main' }),
+  ], { number: 11 });
+  assert.deepEqual(f.outcomes(), ['steward_write_not_allowed', 'sent', 'steward_write_not_allowed', 'sent', 'steward_write_not_allowed']);
+  assert.deepEqual(f.sent(), ['PUT /repos/fixture/r/contents/src/new-file.ts', 'PUT /repos/fixture/r/contents/src/new-file.ts']);
+  assert.deepEqual(f.requests.map(request => request.body.branch), ['mai%6E', 'mai%6E']);
+  assert.equal(f.requests.some(request => request.path.includes('/git/refs/heads/')), false);
+});
+
+test('a path that does not decode is no write of the head branch', () => {
+  assert.equal(stewardWriteAllowed(ref('/git/refs/heads/100%', 'test:ref-undecodable'), '100%'), false);
 });

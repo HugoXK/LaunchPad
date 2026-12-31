@@ -1,7 +1,7 @@
 import { Redactor } from '../agent/common.js';
 import { fail } from '../core/security.js';
 import type { GitHub } from '../github/client.js';
-import { githubWrite } from '../github/write.js';
+import { decodedPath, githubWrite } from '../github/write.js';
 import type { Row, Store } from '../storage/database.js';
 import {
   assessStewardAction, pushWithStewardConsent, raiseStewardWriteRefusal, suggestInsteadOfPush, STEWARD_CAPABILITIES,
@@ -96,6 +96,9 @@ export const STEWARD_WRITE_NOT_ALLOWED = 'steward_write_not_allowed';
  * - the ref of the head branch (`PATCH /git/refs/heads/{head}`), whose name in the path must be the head branch's name,
  *   whole, with the slashes a branch name may have. It is never forced: `force` must be absent, null or false;
  * - a Git object no branch points to yet (`POST /git/blobs`, `/git/trees`, `/git/commits`).
+ * The path is read the way GitHub reads it, with every segment decoded (`decodedPath`), since that is the path GitHub
+ * acts on: a head branch named `mai%6E` is not the path `/git/refs/heads/mai%6E`, which names `main`. A name that keeps
+ * an escape once decoded is refused, which is the safe side.
  * Merging the pull request (`PUT /pulls/{n}/merge`, `POST /merges`), creating or deleting a ref, a tag, another branch,
  * a comment and a review are refused here, whatever resource the write exit files their routes under. The write exit's
  * own gates apply on top of this: the project's capability ceiling must reach the write's tier, the project must allow
@@ -104,7 +107,9 @@ export const STEWARD_WRITE_NOT_ALLOWED = 'steward_write_not_allowed';
 export function stewardWriteAllowed(write: StewardBranchWrite, headRef: string | null): boolean {
   if (!headRef) return false;
   const method = String(write.method).toUpperCase();
-  const path = String(write.path);
+  // A path that does not decode is no path GitHub reads, and so no write of the head branch.
+  let path: string;
+  try { path = decodedPath(String(write.path)); } catch { return false; }
   const body = write.body ?? {};
   if (method === 'POST' && STEWARD_OBJECT_ROUTES.includes(path)) return true;
   // Anything but absent, null or false asks for an update that rewrites the branch's history.
@@ -176,16 +181,28 @@ export async function runStewardTask(store: Store, task: Row, repository: Row, g
   const request: StewardRequest = { ...reading.address, ...facts };
   const decision = await assessStewardAction(store, request);
   if (decision.mode === 'none') return { outcome: 'denied', decision };
+  /** The error of the task's guard, when the guard stopped a push of this task. */
+  let stoppedBy: unknown;
   const context: StewardActionContext = {
     request,
     mode: decision.mode,
     // The write exit answers a refusal with a value. Its answer is awaited first, so that such an answer is raised here
     // and is never taken for a push that went out.
-    push: (write, change = {}) => pushWithStewardConsent(store, request,
-      async () => raiseStewardWriteRefusal(await stewardBranchWrite(store, request, repository, write, options, facts.head_ref)), change),
+    push: async (write, change = {}) => {
+      // The task's own guard is asked first, before the ledger reserves anything for this push. A task that was cancelled,
+      // or whose claim moved to another worker, writes nothing more: its stop is the task's own end (`stoppedBy` below),
+      // and no row of the steward says it was a push or a failure.
+      try { await options.guard?.(); }
+      catch (error) { stoppedBy = error; throw error; }
+      return pushWithStewardConsent(store, request,
+        async () => raiseStewardWriteRefusal(await stewardBranchWrite(store, request, repository, write, options, facts.head_ref)), change, options);
+    },
     suggest: suggestion => suggestInsteadOfPush(store, request, decision, suggestion, options),
   };
   try { await action(context); }
-  catch (error) { return { outcome: 'failed', error: String((error as Error)?.message ?? error) }; }
+  catch (error) { if (!stoppedBy) return { outcome: 'failed', error: String((error as Error)?.message ?? error) }; }
+  // The guard stopped the task. Its error ends the task the way the engine ends any task its guard stops, whatever the
+  // action made of it: a cancelled task is not a failed action of the steward.
+  if (stoppedBy) throw stoppedBy;
   return { outcome: 'done', mode: decision.mode };
 }
