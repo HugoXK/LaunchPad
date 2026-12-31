@@ -126,6 +126,24 @@ function failuresInARow(rows: Row[]): number {
   return count;
 }
 
+/**
+ * The failed actions in a row at the end of the pull request's ledger, read now. The count starts after the last row that
+ * says the steward stopped the pull request for that reason, so it starts over once a person has resumed it. A failure
+ * written a moment ago counts at once, also inside the transaction that wrote it.
+ */
+export async function stewardFailuresInARow(
+  sql: Queryable,
+  request: Pick<StewardRequest, 'repository_id' | 'pr_number'>,
+): Promise<number> {
+  const rows = await sql`SELECT result FROM steward_actions
+    WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}
+      AND id > (SELECT coalesce(max(id), 0) FROM steward_actions
+        WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}
+          AND result = 'denied' AND reason = ${STEWARD_BREAKER_TRIPPED})
+    ORDER BY id`;
+  return failuresInARow(rows);
+}
+
 const budget = (used: number, limit: number): StewardBudget => ({ used, limit, exhausted: used >= limit });
 
 /**
@@ -147,7 +165,7 @@ export async function readStewardBudgets(
 ): Promise<StewardBudgets> {
   const hourAgo = new Date(now.getTime() - HOUR_MS);
   const dayAgo = new Date(now.getTime() - DAY_MS);
-  const [pushes, actions, rows] = await Promise.all([
+  const [pushes, actions, failures] = await Promise.all([
     sql`SELECT count(*)::int AS used FROM steward_actions
       WHERE repository_id = ${request.repository_id} AND created_at > ${hourAgo}
         AND (result = 'pushed' OR (result = 'unknown' AND write_kind = 'push' AND write_refusal_code IS NULL))`,
@@ -155,17 +173,12 @@ export async function readStewardBudgets(
       WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number} AND created_at > ${dayAgo}
         AND NOT write_replayed
         AND (result IN ('suggested', 'pushed', 'failed') OR (result = 'unknown' AND write_refusal_code IS NULL))`,
-    sql`SELECT result FROM steward_actions
-      WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}
-        AND id > (SELECT coalesce(max(id), 0) FROM steward_actions
-          WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}
-            AND result = 'denied' AND reason = ${STEWARD_BREAKER_TRIPPED})
-      ORDER BY id`,
+    stewardFailuresInARow(sql, request),
   ]);
   return {
     repository_pushes: budget(Number(pushes[0]?.used ?? 0), STEWARD_BUDGETS.repository_pushes_per_hour),
     pull_request_actions: budget(Number(actions[0]?.used ?? 0), STEWARD_BUDGETS.pull_request_actions_per_day),
-    consecutive_failures: budget(failuresInARow(rows), STEWARD_BUDGETS.consecutive_failures),
+    consecutive_failures: budget(failures, STEWARD_BUDGETS.consecutive_failures),
   };
 }
 

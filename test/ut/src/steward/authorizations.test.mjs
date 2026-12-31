@@ -16,6 +16,7 @@ import {
   revokeStewardAuthorization,
   saveStewardAuthorization,
   StewardWriteRefused,
+  tellStewardAuthorOfPause,
 } from '../../../../dist/steward/authorizations.js';
 import { TaskError } from '../../../../dist/agent/common.js';
 import { readStewardBudgets } from '../../../../dist/steward/limits.js';
@@ -249,4 +250,59 @@ test('a refusal the write exit returned as a value settles the push with the cod
   assert.deepEqual(raiseStewardWriteRefusal({ result: 'ok', status: 201 }), { result: 'ok', status: 201 });
   assert.equal(raiseStewardWriteRefusal({ result: { error: 'quota' } }).result.error, 'quota');
   assert.equal(raiseStewardWriteRefusal(null), null);
+});
+
+// Where the comment of the breaker would go, in these tests: a port nothing listens on, so that the comment is not posted
+// and the test makes no request to GitHub. Whether the comment is posted is tested where the write exit reaches a fixture.
+const QUIET = { apiUrl: 'http://127.0.0.1:9' };
+const failing = async () => { throw new Error('GitHub did not answer'); };
+
+test('the third failed push in a row pauses the pull request as that failure is recorded, with no further request', async t => {
+  const f = await fixture(t);
+  await f.steward(true);
+  await f.consent(['ci_failure_watch']);
+  const sql = f.store.pg.sql;
+  const pauses = async () => (await sql`SELECT pr_number, paused_by FROM steward_pr_pauses ORDER BY pr_number`).map(row => ({ ...row }));
+  const ledger = async () => (await f.ledger()).map(row => [row.result, row.reason]);
+  const failed = (push = pushWithStewardConsent) => assert.rejects(push(f.store, f.request(), failing, {}, QUIET), /GitHub did not answer/);
+
+  // Two failures in a row pause nothing.
+  for (let attempt = 0; attempt < 2; attempt++) await failed();
+  assert.deepEqual(await pauses(), []);
+  // A push that goes out ends the run of failures, so two more failures after it still pause nothing.
+  assert.deepEqual(await pushWithStewardConsent(f.store, f.request(), async () => 'pushed'), { pushed: true, value: 'pushed' });
+  for (let attempt = 0; attempt < 2; attempt++) await failed();
+  assert.deepEqual(await pauses(), []);
+
+  // The third failure in a row pauses the pull request and puts the reason on the ledger, in the same transaction as the
+  // failure itself: no further request is needed for the steward to leave the pull request alone.
+  await failed();
+  assert.deepEqual(await pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }]);
+  assert.deepEqual(await ledger(), [['unknown', 'write_error'], ['unknown', 'write_error'], ['pushed', null],
+    ['unknown', 'write_error'], ['unknown', 'write_error'], ['unknown', 'write_error'], ['denied', 'failure_breaker_tripped']]);
+  // The push's own error is still the one the caller gets, and the pause holds from now on.
+  assert.equal((await decideStewardAction(f.store, f.request())).refusal, 'paused');
+});
+
+test('a failure and the pause it causes are written together: when the pause cannot be recorded, the failure is not settled either', async t => {
+  const f = await fixture(t);
+  await f.steward(true);
+  await f.consent(['ci_failure_watch']);
+  const sql = f.store.pg.sql;
+  const pauses = async () => (await sql`SELECT pr_number, paused_by FROM steward_pr_pauses ORDER BY pr_number`).map(row => ({ ...row }));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(pushWithStewardConsent(f.store, f.request(), failing, {}, QUIET), /GitHub did not answer/);
+  }
+  // The ledger cannot take the row of the stop. The pause is not left behind, and the failure stays as it was written, a
+  // push on its way, which counts against every budget. The caller still gets the push's own error.
+  await sql`ALTER TABLE steward_actions ADD CONSTRAINT fixture_no_stop CHECK (NOT (result = 'denied' AND reason = 'failure_breaker_tripped'))`;
+  try {
+    await assert.rejects(pushWithStewardConsent(f.store, f.request(), failing, {}, QUIET), /GitHub did not answer/);
+    assert.deepEqual(await pauses(), []);
+    assert.deepEqual((await f.ledger()).map(row => [row.result, row.reason]), [['unknown', 'write_error'], ['unknown', 'write_error'], ['unknown', 'push_in_flight']]);
+  } finally {
+    await sql`ALTER TABLE steward_actions DROP CONSTRAINT fixture_no_stop`;
+  }
+  // The author is told only about a pause that stands.
+  assert.deepEqual(await tellStewardAuthorOfPause(f.store, f.request(), QUIET), { sent: false, error: 'steward_pull_request_not_paused' });
 });

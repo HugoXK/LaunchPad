@@ -2,10 +2,10 @@ import { Redactor, TaskError } from '../agent/common.js';
 import { digest, fail } from '../core/security.js';
 import type { Queryable } from '../db/database.js';
 import { inlineCommentBody } from '../github/inline-comment.js';
-import { githubWrite } from '../github/write.js';
+import { githubWrite, type WriteContext } from '../github/write.js';
 import { readPolicy } from '../projects/repo/configuration.js';
 import type { Row, Store } from '../storage/database.js';
-import { lockStewardHour, refusedByStewardBudgets, StewardLockWaitEnded, STEWARD_BREAKER_PAUSED_BY, STEWARD_BREAKER_TRIPPED, STEWARD_LOCK_TIMEOUT_MS } from './limits.js';
+import { lockStewardHour, refusedByStewardBudgets, stewardFailuresInARow, StewardLockWaitEnded, STEWARD_BUDGETS, STEWARD_BREAKER_PAUSED_BY, STEWARD_BREAKER_TRIPPED, STEWARD_LOCK_TIMEOUT_MS } from './limits.js';
 import type { StewardBudgetRefusal } from './limits.js';
 
 /** What a person may let the steward do on their own pull requests. Each one is consented to on its own. */
@@ -318,17 +318,60 @@ async function recordBudgetRefusalOn(
  * then not guaranteed.
  */
 async function recordBudgetRefusal(store: Store, request: StewardRequest, refusal: StewardBudgetRefusal, detail: StewardChange = {}): Promise<void> {
+  await inStewardHourTransaction(store, request, sql => recordBudgetRefusalOn(sql, request, refusal, detail));
+}
+
+/**
+ * Runs `work` in one transaction that holds the lock of the repository's hour, so that what it writes and the reservations of
+ * the same repository are ordered: each one sees what the other committed. When the wait for the lock ends without it, `work`
+ * runs in a transaction without the lock instead: what it writes is not lost, only its order against the reservations of that
+ * moment is then not guaranteed.
+ */
+async function inStewardHourTransaction<T>(
+  store: Store,
+  request: Pick<StewardRequest, 'repository_id'>,
+  work: (sql: Queryable) => Promise<T>,
+): Promise<T> {
   try {
-    await store.pg.transaction(async sql => {
+    return await store.pg.transaction(async sql => {
       await sql.unsafe(`SET LOCAL lock_timeout = ${STEWARD_LOCK_TIMEOUT_MS}`);
       await lockStewardHour(sql, request.repository_id);
-      await recordBudgetRefusalOn(sql, request, refusal, detail);
+      return work(sql);
     });
-    return;
   } catch (error) {
     if (!(error instanceof StewardLockWaitEnded)) throw error;
   }
-  await store.pg.transaction(sql => recordBudgetRefusalOn(sql, request, refusal, detail));
+  return store.pg.transaction(work);
+}
+
+/**
+ * Pauses the pull request by its failures when the failure written in this transaction completes the run of them (#47). The
+ * pause and the ledger row that says why are written here, in the transaction of that failure, so that no later request is
+ * needed to stop the steward: it leaves the pull request alone from the moment the third failure in a row is on record. The
+ * row of the stop is also where the count of failures starts over, so a failure that was already on its way when the run
+ * completed does not stop the pull request a second time. Returns whether the pull request is paused by its failures, now.
+ * Every transaction that writes a row of a failure calls this after writing it.
+ */
+async function tripStewardBreakerOn(sql: Queryable, request: StewardRequest, detail: StewardChange = {}): Promise<boolean> {
+  if ((await stewardFailuresInARow(sql, request)) < STEWARD_BUDGETS.consecutive_failures) return false;
+  await recordBudgetRefusalOn(sql, request, STEWARD_BREAKER_TRIPPED, detail);
+  return true;
+}
+
+/**
+ * Records a write of the steward whose fate is unknown, and pauses the pull request when that failure completes its run of
+ * failures: both in one transaction, under the lock of the repository's hour when it can be had. Returns whether the pull
+ * request was paused.
+ */
+async function recordUnknownStewardWrite(
+  store: Store,
+  request: StewardRequest,
+  detail: { refusal: StewardRefusal | null; write_refusal_code: StewardWriteRefusalCode | null; write_kind: StewardWriteKind },
+): Promise<boolean> {
+  return inStewardHourTransaction(store, request, async sql => {
+    await recordStewardAction(sql, request, 'unknown', detail);
+    return tripStewardBreakerOn(sql, request);
+  });
 }
 
 /**
@@ -411,16 +454,23 @@ type StewardPushEnd = { result: 'pushed' } | { result: 'unknown'; write_refusal_
 
 /**
  * Writes how a push ended onto the row written before it. Only a row that still says its push is on its way is changed, so
- * a row is never told twice how its push ended.
+ * a row is never told twice how its push ended. A push that went out only changes its row, and ends the pull request's run
+ * of failures. A push that did not changes its row and, when that failure completes the run, pauses the pull request in the
+ * same transaction (`tripStewardBreakerOn`); the function then says so.
  */
-async function settleStewardPush(store: Store, id: number, end: StewardPushEnd): Promise<void> {
-  const sql = store.pg.sql;
-  const rows = end.result === 'pushed'
-    ? await sql`UPDATE steward_actions SET result = 'pushed', reason = NULL
-      WHERE id = ${id} AND result = 'unknown' AND reason = 'push_in_flight' AND write_kind = 'push' RETURNING id`
-    : await sql`UPDATE steward_actions SET reason = 'write_error', write_refusal_code = ${end.write_refusal_code}
+async function settleStewardPush(store: Store, request: StewardRequest, id: number, end: StewardPushEnd, change: StewardChange): Promise<boolean> {
+  if (end.result === 'pushed') {
+    const rows = await store.pg.sql`UPDATE steward_actions SET result = 'pushed', reason = NULL
       WHERE id = ${id} AND result = 'unknown' AND reason = 'push_in_flight' AND write_kind = 'push' RETURNING id`;
-  if (!rows[0]) throw new Error('steward_push_not_settled');
+    if (!rows[0]) throw new Error('steward_push_not_settled');
+    return false;
+  }
+  return inStewardHourTransaction(store, request, async sql => {
+    const rows = await sql`UPDATE steward_actions SET reason = 'write_error', write_refusal_code = ${end.write_refusal_code}
+      WHERE id = ${id} AND result = 'unknown' AND reason = 'push_in_flight' AND write_kind = 'push' RETURNING id`;
+    if (!rows[0]) throw new Error('steward_push_not_settled');
+    return tripStewardBreakerOn(sql, request, change);
+  });
 }
 
 /**
@@ -444,6 +494,7 @@ export async function pushWithStewardConsent<T>(
   request: StewardRequest,
   push: () => Promise<T>,
   change: StewardChange = {},
+  options: StewardWriteOptions = {},
 ): Promise<StewardPushOutcome<T>> {
   const decision = await decideStewardAction(store, request);
   if (decision.mode !== 'push') {
@@ -455,7 +506,7 @@ export async function pushWithStewardConsent<T>(
   try {
     const value = await push();
     // The push returned. Its row says so; if the row cannot be changed, it stays unknown, which counts against every budget.
-    try { await settleStewardPush(store, reserved.id, { result: 'pushed' }); }
+    try { await settleStewardPush(store, request, reserved.id, { result: 'pushed' }, change); }
     catch { /* The caller is told that the push succeeded, because it did. */ }
     return { pushed: true, value };
   } catch (error) {
@@ -463,8 +514,11 @@ export async function pushWithStewardConsent<T>(
     // refusal that wrote nothing, raised by the write exit or returned by it as a value: the row then keeps that code, so
     // that the hour and the day do not count the attempt. Any other error leaves the row unknown without a code, as a push
     // that may be out. The push's own error is the one to report.
-    try { await settleStewardPush(store, reserved.id, { result: 'unknown', write_refusal_code: pushRefusalCodeOf(error) }); }
+    let paused = false;
+    try { paused = await settleStewardPush(store, request, reserved.id, { result: 'unknown', write_refusal_code: pushRefusalCodeOf(error) }, change); }
     catch { /* The row then stays as written, a push on its way: it counts the attempt, which is the safe side. */ }
+    // When this failure paused the pull request, its author is told so, once. The pause stands whatever becomes of the comment.
+    if (paused) await tellStewardAuthorOfPause(store, request, options);
     throw error;
   }
 }
@@ -508,7 +562,7 @@ export async function suggestInsteadOfPush(
   request: StewardRequest,
   decision: StewardDecision,
   suggestion: StewardSuggestion,
-  options: { guard?: () => Promise<void>; apiUrl?: string } = {},
+  options: StewardWriteOptions = {},
 ): Promise<StewardSuggestionResult> {
   assertPullRequest(request);
   if (decision.mode !== 'suggestion') return fail(400, 'steward_decision_not_suggestion');
@@ -532,18 +586,13 @@ export async function suggestInsteadOfPush(
   const refusal = fresh.mode === 'suggestion' ? fresh.refusal : decision.refusal;
   let sent: Awaited<ReturnType<typeof githubWrite>>;
   try {
-    sent = await githubWrite(
-    {
-      store, repository, redactor: new Redactor(), guard: options.guard ?? (async () => {}), ...(options.apiUrl ? { apiUrl: options.apiUrl } : {}),
-      scope: `steward:${request.repository_id}/${request.pr_number}`, actor: { kind: 'steward' },
-      // The steward may send this one comment and nothing else: not a review, not a merge, not a branch. The path is part of
-      // what is allowed, because a review is sent the same way as a comment.
-      tier: () => 'comment',
-      allowed: check => check.method === 'POST' && check.resource === 'pull_requests' && check.operation === 'reply'
-        && check.path === `/pulls/${request.pr_number}/comments`,
-    },
-      { method: 'POST', path: `/pulls/${request.pr_number}/comments`, body: { body, ...suggestion.position }, key: `suggestion:${name}` },
-    );
+    // The steward may send this one comment and nothing else: not a review, not a merge, not a branch. The path is part of
+    // what is allowed, because a review is sent the same way as a comment.
+    sent = await stewardWrite(store, request, repository,
+      { allowed: check => check.method === 'POST' && check.resource === 'pull_requests' && check.operation === 'reply'
+          && check.path === `/pulls/${request.pr_number}/comments`,
+        args: { method: 'POST', path: `/pulls/${request.pr_number}/comments`, body: { body, ...suggestion.position }, key: `suggestion:${name}` } },
+      options);
   } catch (error) {
     // The write exit can raise after the request went out, for example when it cannot record the write. Whether the comment
     // reached GitHub is then unknown, so the ledger says so before the error goes on. It keeps a fixed reason, never the
@@ -551,15 +600,23 @@ export async function suggestInsteadOfPush(
     // The code of the error is kept only when it is one of the fixed few that the write exit raises when nothing was
     // written, so a later reader can tell this row from a comment that may be out.
     const code = writeRefusalCodeOf(error);
-    try { await recordStewardAction(store.pg.sql, request, 'unknown', { refusal: 'write_error', write_refusal_code: code, write_kind: 'comment' }); }
+    // The failure is on record before the error goes on, and it pauses the pull request at once when it completes the run of
+    // failures; the author is then told. If the ledger itself cannot be written, the error raised is still the write exit's.
+    let paused = false;
+    try { paused = await recordUnknownStewardWrite(store, request, { refusal: 'write_error', write_refusal_code: code, write_kind: 'comment' }); }
     catch { /* The write exit's error is the one to report. */ }
+    if (paused) await tellStewardAuthorOfPause(store, request, options);
     throw error;
   }
   if (sent?.error) {
     // The write exit says itself whether it could not confirm the write (`unknown: true`). Such a comment may have reached
     // GitHub, so the ledger says so, not that nothing was done. Every other error is a write that was not sent.
     const unknown = sent.unknown === true;
-    await recordStewardAction(store.pg.sql, request, unknown ? 'unknown' : 'denied', { refusal, write_kind: unknown ? 'comment' : null });
+    // A comment that may be out is a failure on record, and it pauses the pull request at once when it completes the run of
+    // failures; the author is then told. Every other error is a write that was not sent, which is no failure.
+    const paused = unknown && await recordUnknownStewardWrite(store, request, { refusal, write_refusal_code: null, write_kind: 'comment' });
+    if (!unknown) await recordStewardAction(store.pg.sql, request, 'denied', { refusal, write_kind: null });
+    if (paused) await tellStewardAuthorOfPause(store, request, options);
     const result: StewardSuggestionResult = { sent: false, error: String(sent.error) };
     if (unknown) result.unknown = true;
     return result;
@@ -568,4 +625,90 @@ export async function suggestInsteadOfPush(
   // the record and says so, so that the repeat uses up none of the pull request's day.
   await recordStewardAction(store.pg.sql, request, 'suggested', { refusal, write_kind: 'comment', write_replayed: sent?.replayed === true });
   return { sent: true };
+}
+
+/** What a write of the steward may wait for, and where it goes when it is not GitHub: the options of a test. */
+type StewardWriteOptions = { guard?: () => Promise<void>; apiUrl?: string };
+
+/**
+ * Sends one write as the steward through the one controlled GitHub write, like every other write. The write is in the GitHub
+ * write ledger under the steward's own name. `allowed` names the one route this write may take: the steward's kind gives it
+ * no route, so each caller says what it may send, and nothing else goes out.
+ */
+async function stewardWrite(
+  store: Store,
+  request: StewardRequest,
+  repository: Row,
+  write: {
+    allowed: NonNullable<WriteContext['allowed']>;
+    args: { method: string; path: string; body: Record<string, unknown>; key: string };
+  },
+  options: StewardWriteOptions,
+): Promise<any> {
+  return githubWrite(
+    {
+      store, repository, redactor: new Redactor(), guard: options.guard ?? (async () => {}), ...(options.apiUrl ? { apiUrl: options.apiUrl } : {}),
+      scope: `steward:${request.repository_id}/${request.pr_number}`, actor: { kind: 'steward' },
+      tier: () => 'comment',
+      allowed: write.allowed,
+    },
+    write.args,
+  );
+}
+
+/**
+ * The comment the steward leaves on a pull request it paused because its own actions kept failing (#47). Fixed, and written
+ * here only: it says that the pull request is paused, and how a person resumes it. `{failures}` is replaced with the number
+ * of failed actions in a row that the budget allows.
+ */
+export const STEWARD_BREAKER_COMMENT_TEMPLATE = 'The steward has paused this pull request after {failures} failed actions in a row. '
+  + 'It will not push to this pull request or comment on it again until a person resumes it. '
+  + 'The author of this pull request or a repository administrator can resume it from the steward panel of this pull request in the Launchpad console.';
+
+/** The comment of the breaker, with the number of failures the budget allows. */
+export function stewardBreakerComment(): string {
+  return STEWARD_BREAKER_COMMENT_TEMPLATE.replace('{failures}', String(STEWARD_BUDGETS.consecutive_failures));
+}
+
+/** Whether the comment reached GitHub: `sent: true` says it is out, or was out already (`replayed: true`). `unknown: true`: it may be out. */
+export interface StewardAuthorNotice { sent: boolean; replayed?: true; error?: string; unknown?: true }
+
+/**
+ * Tells the author of a pull request that the steward paused it by its failures, once for each pause (#47). The comment goes
+ * out as the steward, through the one controlled GitHub write, and it is the one comment the steward may leave on its own.
+ * Its key is the pause itself: while that pause stands, every further attempt uses the same key, and the write exit answers
+ * it with the comment it already sent, so nothing more is posted. A person resuming the pull request and three new failures
+ * make a new pause, and so a new comment. The pause was written before this runs and stands whatever becomes of the comment:
+ * a comment that could not be posted, or whose fate is unknown, is reported to the caller and raises nothing.
+ */
+export async function tellStewardAuthorOfPause(store: Store, request: StewardRequest, options: StewardWriteOptions = {}): Promise<StewardAuthorNotice> {
+  try {
+    const [repository] = await store.pg.sql`SELECT * FROM repositories WHERE id = ${request.repository_id}`;
+    const [pause] = await store.pg.sql`SELECT paused_at FROM steward_pr_pauses
+      WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}`;
+    if (!repository || !pause) return { sent: false, error: 'steward_pull_request_not_paused' };
+    let sent: Awaited<ReturnType<typeof githubWrite>>;
+    try {
+      sent = await stewardWrite(store, request, repository,
+        { // The one route: a comment on the pull request. A review is sent the same way as a comment, so the path is part of what is allowed.
+          allowed: check => check.method === 'POST' && check.operation === 'reply' && check.path === `/issues/${request.pr_number}/comments`,
+          args: { method: 'POST', path: `/issues/${request.pr_number}/comments`, body: { body: stewardBreakerComment() },
+            key: `breaker:${new Date(pause.paused_at as Date).getTime()}` } },
+        options);
+    } catch (error) {
+      // The write exit raised. When the error does not say that nothing was written, the comment may be out.
+      const notice: StewardAuthorNotice = { sent: false, error: error instanceof TaskError ? error.code : 'github_write_unknown' };
+      if (writeRefusalCodeOf(error) === null) notice.unknown = true;
+      return notice;
+    }
+    if (sent?.error) {
+      const notice: StewardAuthorNotice = { sent: false, error: String(sent.error) };
+      if (sent.unknown === true) notice.unknown = true;
+      return notice;
+    }
+    return sent?.replayed === true ? { sent: true, replayed: true } : { sent: true };
+  } catch {
+    // Nothing here may stop or undo the pause, or hide the failure of the push that led here.
+    return { sent: false, error: 'steward_author_notice_failed' };
+  }
 }
