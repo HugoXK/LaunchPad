@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { openStore, seed } from '../../../fixtures/store.mjs';
+import { harness, setup, account, repository } from '../../../fixtures/helpers.mjs';
 import { Redactor } from '../../../../dist/agent/common.js';
 import { GitHub } from '../../../../dist/github/client.js';
 import { pauseStewardPullRequest, saveStewardAuthorization } from '../../../../dist/steward/authorizations.js';
@@ -232,4 +233,23 @@ test('a marker that is not exactly one capability, or a task that names no pull 
   assert.equal(f.requests.length, 0);
   assert.equal((await f.writes()).length, 0);
   assert.equal((await f.ledger()).length, 0);
+});
+
+test('the route agents and tools use to create a task cannot make a steward task: the marker is an unknown field, and a request without it is an ordinary task', async t => {
+  const h = await harness(t);
+  const { admin } = await setup(h);
+  const acc = await account(admin);
+  await repository(admin, acc.id, '301');
+  const body = { repository_id: '301', request: 'look at PR #7', contract: { goal: 'look at PR #7', scope: ['PR #7'], criteria: ['a report'], endpoint: 'report' }, intent: 'report' };
+
+  const refused = await admin('/api/tasks', 'POST', { ...body, [STEWARD_TASK_MARKER]: MARKER });
+  // The management API's own field check answers first, before the route's.
+  assert.deepEqual([refused.status, refused.value.error], [400, 'unexpected_management_field']);
+  assert.equal((await h.store.pg.sql`SELECT id FROM tasks WHERE repository_id='301'`).length, 0);
+
+  // The same request without the marker is an ordinary task request, and its stored input has no marker.
+  const created = await admin('/api/tasks', 'POST', body);
+  assert.equal(created.status, 201, JSON.stringify(created.value));
+  const row = { kind: 'task.request', ...(await h.store.pg.sql`SELECT * FROM tasks WHERE id=${created.value.id}`)[0] };
+  assert.equal(readStewardTask(h.store, row).state, 'absent');
 });
