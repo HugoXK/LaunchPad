@@ -32,16 +32,53 @@ export type StewardRefusal = 'paused' | 'steward_disabled' | 'no_authorization' 
  * A rate limit is the one code the write exit raises on purpose (`githubWrite` in `src/github/write.ts`, before anything is sent or after
  * GitHub refused the request), so it is the one code kept on an unknown row. The code says that this attempt wrote nothing; it does not
  * prove that no earlier write with the same key exists, because a retry that is rate limited may follow a first attempt whose comment
- * reached GitHub. Any other raised error may have left a comment on GitHub and is kept without a code. The set is fixed: the ledger
- * takes no other code, and never the text of an error.
+ * reached GitHub. Any other raised error may have left a comment on GitHub and is kept without a code. The set is fixed: the
+ * ledger function `recordStewardAction` takes no other code, and never the text of an error. The code of a refusal the write
+ * exit returned as a value is kept as well, but only where the row of a push is settled with it (`StewardWriteRefused`): the
+ * write exit classified that refusal itself, so its code is as good as its raised one.
  */
 export const STEWARD_WRITE_REFUSAL_CODES = ['github_rate_limited'] as const;
 export type StewardWriteRefusalCode = typeof STEWARD_WRITE_REFUSAL_CODES[number];
+
+/**
+ * A refusal that the write exit returned as a value instead of raising (`githubWrite` in `src/github/write.ts` answers most
+ * refusals that way). A push of the steward turns every such answer into this error (`raiseStewardWriteRefusal`), so that
+ * `pushWithStewardConsent` alone settles the row of the push: an answer that came back is never taken for a push that went
+ * out. `code` is the write exit's own code when the write exit is certain that this attempt wrote nothing, and null when it
+ * could not confirm the write, which may then have reached GitHub.
+ */
+export class StewardWriteRefused extends Error {
+  constructor(readonly code: string | null, readonly refusal: { error: string; detail?: string }) {
+    super(code === null ? 'steward_write_unconfirmed' : `steward_write_refused:${code}`);
+  }
+}
+
+/**
+ * The answer of the write exit to one steward write, unchanged when it is a result. An answer that carries an error is a
+ * refusal, and is raised as `StewardWriteRefused`: without a code when the write exit marked it `unknown: true`, since a
+ * write that may have reached GitHub has no code saying it did not, and with the write exit's code otherwise. The caller's
+ * push uses this on what the write exit returns, before it returns anything itself.
+ */
+export function raiseStewardWriteRefusal<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  const answer = value as { error?: unknown; detail?: unknown; unknown?: unknown };
+  if (typeof answer.error !== 'string' || !answer.error) return value;
+  const refusal = typeof answer.detail === 'string' ? { error: answer.error, detail: answer.detail } : { error: answer.error };
+  throw new StewardWriteRefused(answer.unknown === true ? null : answer.error, refusal);
+}
 
 /** The code of a raised error when it is one of the fixed refusal codes, and null for every other error. */
 function writeRefusalCodeOf(error: unknown): StewardWriteRefusalCode | null {
   const code = error instanceof TaskError ? error.code : null;
   return code !== null && (STEWARD_WRITE_REFUSAL_CODES as readonly string[]).includes(code) ? code as StewardWriteRefusalCode : null;
+}
+
+/**
+ * The code the row of a push keeps when the push raised: the write exit's own code when the error says that this attempt
+ * wrote nothing, whether the write exit raised its refusal or returned it as a value, and null for every other error.
+ */
+function pushRefusalCodeOf(error: unknown): string | null {
+  return error instanceof StewardWriteRefused ? error.code : writeRefusalCodeOf(error);
 }
 
 export interface StewardAuthorization {
@@ -365,11 +402,12 @@ async function reserveStewardPush(store: Store, request: StewardRequest, change:
 
 /**
  * How a push ended, for the row that was written before it. `pushed`: the push returned. `unknown`: the push raised; the
- * row then says that the write raised, and keeps the error's code when the error is one of the fixed few saying this
- * attempt wrote nothing, so that the hour does not count the attempt. A row never told how its push ended stays as it was
- * written: a push that was on its way when its process was cut off, which counts against every budget.
+ * row then says that the write raised, and keeps the write exit's code when the error says that this attempt wrote nothing:
+ * a refusal the write exit raised, or one it returned as a value and the push raised as `StewardWriteRefused`. The hour and
+ * the day then do not count the attempt. A row never told how its push ended stays as it was written: a push that was on its
+ * way when its process was cut off, which counts against every budget.
  */
-type StewardPushEnd = { result: 'pushed' } | { result: 'unknown'; write_refusal_code: StewardWriteRefusalCode | null };
+type StewardPushEnd = { result: 'pushed' } | { result: 'unknown'; write_refusal_code: string | null };
 
 /**
  * Writes how a push ended onto the row written before it. Only a row that still says its push is on its way is changed, so
@@ -396,6 +434,10 @@ async function settleStewardPush(store: Store, id: number, end: StewardPushEnd):
  * changed afterwards to say how the push ended. The function throws only when `push` raised: the push may then have reached
  * GitHub, and its row says so. It must be called outside any transaction, as the push itself must be, so that the lock is
  * never held across a push.
+ *
+ * A push is made through the write exit, which answers a refusal with a value instead of raising. The push turns such an
+ * answer into an error (`raiseStewardWriteRefusal`), so that no refusal that came back is taken for a push that went out, and
+ * this function stays the only writer of the row.
  */
 export async function pushWithStewardConsent<T>(
   store: Store,
@@ -417,10 +459,11 @@ export async function pushWithStewardConsent<T>(
     catch { /* The caller is told that the push succeeded, because it did. */ }
     return { pushed: true, value };
   } catch (error) {
-    // The push raised. Whether it reached GitHub is then unknown, unless the error is one of the fixed few that say this
-    // attempt wrote nothing: then the row keeps the error's code, so that the hour does not count the attempt. Any other
-    // error leaves the row unknown without a code, as a push that may be out. The push's own error is the one to report.
-    try { await settleStewardPush(store, reserved.id, { result: 'unknown', write_refusal_code: writeRefusalCodeOf(error) }); }
+    // The push raised. Whether it reached GitHub is then unknown, unless the error carries the write exit's code for a
+    // refusal that wrote nothing, raised by the write exit or returned by it as a value: the row then keeps that code, so
+    // that the hour and the day do not count the attempt. Any other error leaves the row unknown without a code, as a push
+    // that may be out. The push's own error is the one to report.
+    try { await settleStewardPush(store, reserved.id, { result: 'unknown', write_refusal_code: pushRefusalCodeOf(error) }); }
     catch { /* The row then stays as written, a push on its way: it counts the attempt, which is the safe side. */ }
     throw error;
   }

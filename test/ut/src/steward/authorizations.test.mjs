@@ -11,10 +11,14 @@ import {
   pauseStewardPullRequest,
   pushWithStewardConsent,
   recordStewardAction,
+  raiseStewardWriteRefusal,
   resumeStewardPullRequest,
   revokeStewardAuthorization,
   saveStewardAuthorization,
+  StewardWriteRefused,
 } from '../../../../dist/steward/authorizations.js';
+import { TaskError } from '../../../../dist/agent/common.js';
+import { readStewardBudgets } from '../../../../dist/steward/limits.js';
 
 // #47: a person's consent to the steward, the two gates every request passes, and what a withdrawn consent does to a push
 // that was about to happen. Nothing here reaches GitHub.
@@ -199,4 +203,50 @@ test('the ledger keeps the reason of every refusal and the head and scope of eve
     await assert.rejects(() => sql`INSERT INTO steward_actions (repository_id, pr_number, kind, github_user_id, result) VALUES ('r', 7, ${kind}, '501', ${result})`, error => error.code === '23514');
   }
   await assert.rejects(() => sql`INSERT INTO steward_actions (repository_id, pr_number, kind, github_user_id, result) VALUES ('r', 0, 'ci_failure_watch', '501', 'allowed')`, error => error.code === '23514');
+});
+
+test('a refusal the write exit returned as a value settles the push with the code the write exit gave, as far as that code goes', async t => {
+  const f = await fixture(t);
+  await f.steward(true);
+  await f.consent(['ci_failure_watch']);
+  const sql = f.store.pg.sql;
+  const settled = async pr => (await sql`SELECT result, reason, write_kind, write_refusal_code FROM steward_actions WHERE pr_number = ${pr} ORDER BY id`).map(row => ({ ...row }));
+  // The pushes of the repository in the hour, the actions of the pull request in the day, and its failures in a row.
+  const budgets = async pr => {
+    const read = await readStewardBudgets(sql, { repository_id: 'r', pr_number: pr });
+    return [read.repository_pushes.used, read.pull_request_actions.used, read.consecutive_failures.used];
+  };
+
+  // The write exit refused before it sent anything, and says so with its code. The push raises instead of returning that
+  // answer, and the caller gets the error.
+  await assert.rejects(
+    pushWithStewardConsent(f.store, f.request({ pr_number: 7 }), async () => raiseStewardWriteRefusal({ error: 'github_write_tier_insufficient', detail: 'Nothing was sent.' })),
+    error => error instanceof StewardWriteRefused && error.code === 'github_write_tier_insufficient',
+  );
+  assert.deepEqual(await settled(7), [{ result: 'unknown', reason: 'write_error', write_kind: 'push', write_refusal_code: 'github_write_tier_insufficient' }]);
+  // Nothing was written, so the hour and the day do not count the attempt. The run of failures does: the write did not go out.
+  assert.deepEqual(await budgets(7), [0, 0, 1]);
+  // The ledger function still takes none but the fixed codes: the wider code is kept only where the row of a push is settled.
+  await assert.rejects(recordStewardAction(sql, f.request({ pr_number: 7 }), 'unknown', { refusal: 'write_error', write_kind: 'push', write_refusal_code: 'github_write_tier_insufficient' }),
+    refusal(400, 'invalid_steward_outcome'));
+
+  // The write exit could not confirm the write. The push raises without a code, and the attempt counts against all three budgets.
+  await assert.rejects(
+    pushWithStewardConsent(f.store, f.request({ pr_number: 8 }), async () => raiseStewardWriteRefusal({ error: 'github_write_unknown', unknown: true, detail: 'An earlier call with this key may have reached GitHub.' })),
+    error => error instanceof StewardWriteRefused && error.code === null,
+  );
+  assert.deepEqual(await settled(8), [{ result: 'unknown', reason: 'write_error', write_kind: 'push', write_refusal_code: null }]);
+  assert.deepEqual(await budgets(8), [1, 1, 1]);
+
+  // A rate limit the write exit raised is settled with its code, as before.
+  await assert.rejects(pushWithStewardConsent(f.store, f.request({ pr_number: 9 }), async () => { throw new TaskError('github_rate_limited'); }),
+    error => error instanceof TaskError && error.code === 'github_rate_limited');
+  assert.deepEqual(await settled(9), [{ result: 'unknown', reason: 'write_error', write_kind: 'push', write_refusal_code: 'github_rate_limited' }]);
+  // The hour is the repository's: it counts the unconfirmed push of the other pull request, and not this attempt.
+  assert.deepEqual(await budgets(9), [1, 0, 1]);
+
+  // An answer that is a result goes through unchanged, and so does a result whose field named like an error is no code.
+  assert.deepEqual(raiseStewardWriteRefusal({ result: 'ok', status: 201 }), { result: 'ok', status: 201 });
+  assert.equal(raiseStewardWriteRefusal({ result: { error: 'quota' } }).result.error, 'quota');
+  assert.equal(raiseStewardWriteRefusal(null), null);
 });
