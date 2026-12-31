@@ -111,15 +111,20 @@ const isAnAction = (result: string): boolean => result === 'suggested' || result
 /** An action that failed: the push failed, or a write went out whose fate could not be confirmed, with or without a refusal code. */
 const isAFailure = (row: Row): boolean => row.result === 'failed' || row.result === 'unknown';
 
+/** A push that was reserved and that nobody has yet told how it ended: it is on its way, or the process that made it stopped before it could tell. */
+const isOnItsWay = (row: Row): boolean => row.result === 'unknown' && row.reason === 'push_in_flight';
+
 /**
  * The failed actions at the end of the pull request's ledger, counted backwards. An action that went well ends the run;
- * anything that is not an action is stepped over.
+ * anything that is not an action is stepped over. Right after a failure was written (`atRecord`), a push still on its way
+ * is stepped over as well: it is not a failure yet, so pushes started together cannot make one real failure complete the run.
  */
-function failuresInARow(rows: Row[]): number {
+function failuresInARow(rows: Row[], atRecord: boolean): number {
   let count = 0;
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index];
     if (!row) continue;
+    if (atRecord && isOnItsWay(row)) continue;
     if (isAFailure(row)) count++;
     else if (isAnAction(String(row.result))) break;
   }
@@ -130,18 +135,23 @@ function failuresInARow(rows: Row[]): number {
  * The failed actions in a row at the end of the pull request's ledger, read now. The count starts after the last row that
  * says the steward stopped the pull request for that reason, so it starts over once a person has resumed it. A failure
  * written a moment ago counts at once, also inside the transaction that wrote it.
+ *
+ * When a request arrives, a push that is still on its way counts like any other write whose fate is unknown: a row left
+ * that way by a process that stopped is never told how its push ended. Right after a failure was written (`atRecord`), to
+ * decide whether that failure completes the run, such a row is left out: only pushes that ended badly complete the run.
  */
 export async function stewardFailuresInARow(
   sql: Queryable,
   request: Pick<StewardRequest, 'repository_id' | 'pr_number'>,
+  { atRecord = false }: { atRecord?: boolean } = {},
 ): Promise<number> {
-  const rows = await sql`SELECT result FROM steward_actions
+  const rows = await sql`SELECT result, reason FROM steward_actions
     WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}
       AND id > (SELECT coalesce(max(id), 0) FROM steward_actions
         WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}
           AND result = 'denied' AND reason = ${STEWARD_BREAKER_TRIPPED})
     ORDER BY id`;
-  return failuresInARow(rows);
+  return failuresInARow(rows, atRecord);
 }
 
 const budget = (used: number, limit: number): StewardBudget => ({ used, limit, exhausted: used >= limit });

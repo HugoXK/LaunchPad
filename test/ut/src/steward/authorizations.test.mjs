@@ -306,3 +306,50 @@ test('a failure and the pause it causes are written together: when the pause can
   // The author is told only about a pause that stands.
   assert.deepEqual(await tellStewardAuthorOfPause(f.store, f.request(), QUIET), { sent: false, error: 'steward_pull_request_not_paused' });
 });
+
+// A push that stays on its way until the test lets it end. `begun` is resolved once the ledger reserved the row of the push and the push began.
+const held = () => {
+  let release, begin;
+  const released = new Promise(resolve => { release = resolve; }), begun = new Promise(resolve => { begin = resolve; });
+  return { begun, release, push: async () => { begin(); await released; return 'pushed'; } };
+};
+
+test('a push still on its way is not a failure yet: two pushes in flight and one failed push pause nothing, and the next request is allowed once they went out', async t => {
+  const f = await fixture(t);
+  await f.steward(true);
+  await f.consent(['ci_failure_watch']);
+  const sql = f.store.pg.sql;
+  const pauses = async () => (await sql`SELECT pr_number, paused_by FROM steward_pr_pauses ORDER BY pr_number`).map(row => ({ ...row }));
+  const ledger = async () => (await f.ledger()).map(row => [row.result, row.reason]);
+  const first = held(), second = held();
+  const inFlight = [pushWithStewardConsent(f.store, f.request(), first.push, {}, QUIET), pushWithStewardConsent(f.store, f.request(), second.push, {}, QUIET)];
+  await Promise.all([first.begun, second.begun]);
+  // The third push fails while the other two are on their way. Alone, it is the first failure of a run, not the third.
+  await assert.rejects(pushWithStewardConsent(f.store, f.request(), failing, {}, QUIET), /GitHub did not answer/);
+  assert.deepEqual(await pauses(), []);
+  assert.deepEqual(await ledger(), [['unknown', 'push_in_flight'], ['unknown', 'push_in_flight'], ['unknown', 'write_error']]);
+  // The two pushes end well, which ends what run of failures there was: the next request is allowed.
+  first.release(); second.release();
+  assert.deepEqual(await Promise.all(inFlight), [{ pushed: true, value: 'pushed' }, { pushed: true, value: 'pushed' }]);
+  assert.deepEqual(await ledger(), [['pushed', null], ['pushed', null], ['unknown', 'write_error']]);
+  assert.equal((await assessStewardAction(f.store, f.request())).mode, 'push');
+});
+
+test('a row on its way counts when a request arrives, as before: a request that comes while two pushes are still in flight after a failed push is refused by the run of failures', async t => {
+  const f = await fixture(t);
+  await f.steward(true);
+  await f.consent(['ci_failure_watch']);
+  const sql = f.store.pg.sql;
+  const pauses = async () => (await sql`SELECT pr_number, paused_by FROM steward_pr_pauses ORDER BY pr_number`).map(row => ({ ...row }));
+  const first = held(), second = held();
+  const inFlight = [pushWithStewardConsent(f.store, f.request(), first.push, {}, QUIET), pushWithStewardConsent(f.store, f.request(), second.push, {}, QUIET)];
+  await Promise.all([first.begun, second.begun]);
+  await assert.rejects(pushWithStewardConsent(f.store, f.request(), failing, {}, QUIET), /GitHub did not answer/);
+  // A push left on its way by a process that stopped is never told how it ended, and a request cannot tell it from a live
+  // one: both count when a request arrives. The refusal pauses the pull request as it is recorded.
+  assert.deepEqual(await assessStewardAction(f.store, f.request()), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
+  assert.deepEqual(await pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }]);
+  // The pushes on their way still end as they end.
+  first.release(); second.release();
+  assert.deepEqual(await Promise.all(inFlight), [{ pushed: true, value: 'pushed' }, { pushed: true, value: 'pushed' }]);
+});

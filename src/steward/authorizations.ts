@@ -354,11 +354,13 @@ async function inStewardHourTransaction<T>(
  * pause and the ledger row that says why are written here, in the transaction of that failure, so that no later request is
  * needed to stop the steward: it leaves the pull request alone from the moment the third failure in a row is on record. The
  * row of the stop is also where the count of failures starts over, so a failure that was already on its way when the run
- * completed does not stop the pull request a second time. Returns whether the pull request is paused by its failures, now.
+ * completed does not stop the pull request a second time. A push that is still on its way is not a failure yet, so it is
+ * left out here: pushes started together cannot make one real failure complete the run. Returns whether the pull request is
+ * paused by its failures, now.
  * Every transaction that writes a row of a failure calls this after writing it.
  */
 async function tripStewardBreakerOn(sql: Queryable, request: StewardRequest, detail: StewardChange = {}): Promise<boolean> {
-  if ((await stewardFailuresInARow(sql, request)) < STEWARD_BUDGETS.consecutive_failures) return false;
+  if ((await stewardFailuresInARow(sql, request, { atRecord: true })) < STEWARD_BUDGETS.consecutive_failures) return false;
   await recordBudgetRefusalOn(sql, request, STEWARD_BREAKER_TRIPPED, detail);
   return true;
 }
