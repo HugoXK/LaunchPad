@@ -23,7 +23,7 @@
   "approval-policy-ui": 1.26,
   "artifact-download": 2.739,
   "assistant-command-timeout": 0.45,
-  "authorizations": 6,
+  "authorizations": 7,
   "assistant-computer-turns": 12.766,
   "assistant-computers": 1.668,
   "assistant-model-retry": 6.639,

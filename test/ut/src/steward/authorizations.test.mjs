@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { openStore, seed } from '../../../fixtures/store.mjs';
 import {
   STEWARD_CAPABILITIES,
@@ -16,13 +18,15 @@ import {
   revokeStewardAuthorization,
   saveStewardAuthorization,
   StewardWriteRefused,
+  stewardBreakerComment,
   tellStewardAuthorOfPause,
 } from '../../../../dist/steward/authorizations.js';
 import { TaskError } from '../../../../dist/agent/common.js';
 import { readStewardBudgets, stewardFailuresInARow } from '../../../../dist/steward/limits.js';
 
 // #47: a person's consent to the steward, the two gates every request passes, and what a withdrawn consent does to a push
-// that was about to happen. Nothing here reaches GitHub.
+// that was about to happen. Nothing here reaches GitHub: the two cases that count the comment of a pause send it to a server
+// on loopback.
 
 const refusal = (status, code) => error => error.status === status && error.code === code;
 
@@ -347,11 +351,93 @@ test('a row on its way counts when a request arrives, as before: a request that 
   await assert.rejects(pushWithStewardConsent(f.store, f.request(), failing, {}, QUIET), /GitHub did not answer/);
   // A push left on its way by a process that stopped is never told how it ended, and a request cannot tell it from a live
   // one: both count when a request arrives. The refusal pauses the pull request as it is recorded.
-  assert.deepEqual(await assessStewardAction(f.store, f.request()), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
+  // The request that trips the breaker tells the author of the pause; GitHub is not asked here.
+  assert.deepEqual(await assessStewardAction(f.store, f.request(), QUIET), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
   assert.deepEqual(await pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }]);
   // The pushes on their way still end as they end.
   first.release(); second.release();
   assert.deepEqual(await Promise.all(inFlight), [{ pushed: true, value: 'pushed' }, { pushed: true, value: 'pushed' }]);
+});
+
+// #47: the comment that tells the author of a pause, counted where GitHub would answer. A server on loopback notes every
+// write it is asked for, answers each with the comment it posted, and answers what the write exit reads first: the
+// repository, the bot, and the pull request the comment goes to.
+async function noticeServer(t) {
+  const writes = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const path = new URL(req.url, 'http://fixture').pathname;
+    if (req.method !== 'GET') writes.push({ method: req.method, path, body: raw ? JSON.parse(raw) : null });
+    const send = (value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+    if (path === '/repositories/r') return send({ id: 'r', owner: { id: '10' }, full_name: 'fixture/r', default_branch: 'main' });
+    if (path === '/user') return send({ id: 900, login: 'fixture-bot' });
+    if (req.method === 'GET' && path === '/repos/fixture/r/issues/7') return send({ number: 7, pull_request: {} });
+    if (req.method === 'GET') return send({ message: 'Not Found' }, 404);
+    send({ id: 31, html_url: 'https://github.com/fixture/r/pull/7#issuecomment-31' }, 201);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  return { writes, options: { apiUrl: 'http://127.0.0.1:' + server.address().port } };
+}
+
+// The ledger of the reproduction: one push left on its way by a process that stopped, which nothing will ever settle, and
+// two pushes that failed after it. No failure pauses the pull request as it is recorded, because a push on its way is not a
+// failure then; the three of them are the run once a request arrives.
+async function leftoverAndTwoFailures(f) {
+  await recordStewardAction(f.store.pg.sql, f.request(), 'unknown', { refusal: 'push_in_flight', write_kind: 'push' });
+  for (let attempt = 0; attempt < 2; attempt++) await assert.rejects(pushWithStewardConsent(f.store, f.request(), failing, {}, QUIET), /GitHub did not answer/);
+}
+
+// One write reached for: the comment of the breaker, on the pull request, as the one comment the steward may leave on its
+// own. The write exit adds its marker line under the comment; that line is the write exit's to test.
+function assertBreakerNotice(writes) {
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, 'POST');
+  assert.equal(writes[0].path, '/repos/fixture/r/issues/7/comments');
+  assert.ok(writes[0].body.body.startsWith(stewardBreakerComment()));
+}
+const pausedByBreaker = [{ pr_number: 7, paused_by: 'steward:failure_breaker' }];
+const ledgerOfTheReproduction = [['unknown', 'push_in_flight'], ['unknown', 'write_error'], ['unknown', 'write_error'], ['denied', 'failure_breaker_tripped']];
+
+test('a request that completes the run of failures as it arrives pauses the pull request and tells its author once, after the pause is on record', async t => {
+  const f = await fixture(t);
+  await f.steward(true);
+  await f.consent(['ci_failure_watch']);
+  const sql = f.store.pg.sql, github = await noticeServer(t);
+  const pauses = async () => (await sql`SELECT pr_number, paused_by FROM steward_pr_pauses ORDER BY pr_number`).map(row => ({ ...row }));
+  await leftoverAndTwoFailures(f);
+  assert.deepEqual(await pauses(), []);
+
+  assert.deepEqual(await assessStewardAction(f.store, f.request(), github.options), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
+  assert.deepEqual(await pauses(), pausedByBreaker);
+  assert.deepEqual((await f.ledger()).map(row => [row.result, row.reason]), ledgerOfTheReproduction);
+  // Exactly one write was asked of GitHub, the comment of the breaker, and it is on the ledger of the write exit as sent.
+  assertBreakerNotice(github.writes);
+  assert.deepEqual((await sql`SELECT method, state, key FROM github_writes WHERE scope = 'steward:r/7'`).map(row => ({ ...row })),
+    [{ method: 'POST', state: 'sent', key: `breaker:${new Date((await sql`SELECT paused_at FROM steward_pr_pauses WHERE pr_number = 7`)[0].paused_at).getTime()}` }]);
+});
+
+test('a push whose reservation completes the run of failures is not made, pauses the pull request and tells its author once', async t => {
+  const f = await fixture(t);
+  await f.steward(true);
+  await f.consent(['ci_failure_watch']);
+  const sql = f.store.pg.sql, github = await noticeServer(t);
+  const pauses = async () => (await sql`SELECT pr_number, paused_by FROM steward_pr_pauses ORDER BY pr_number`).map(row => ({ ...row }));
+  await leftoverAndTwoFailures(f);
+  assert.deepEqual(await pauses(), []);
+
+  let pushes = 0;
+  const push = async () => { pushes++; return 'pushed'; };
+  assert.deepEqual(await pushWithStewardConsent(f.store, f.request(), push, {}, github.options),
+    { pushed: false, decision: { mode: 'none', refusal: 'failure_breaker_tripped', code: null } });
+  assert.equal(pushes, 0);
+  assert.deepEqual(await pauses(), pausedByBreaker);
+  assert.deepEqual((await f.ledger()).map(row => [row.result, row.reason]), ledgerOfTheReproduction);
+  // The reservation paused the pull request under the lock, and the author was told once the transaction had ended. The
+  // push never began, so nothing later in this call tells the author a second time: one write reached for, one on record.
+  assertBreakerNotice(github.writes);
+  assert.deepEqual((await sql`SELECT method, state, key FROM github_writes WHERE scope = 'steward:r/7'`).map(row => ({ ...row })),
+    [{ method: 'POST', state: 'sent', key: `breaker:${new Date((await sql`SELECT paused_at FROM steward_pr_pauses WHERE pr_number = 7`)[0].paused_at).getTime()}` }]);
 });
 
 test('a write the guard stopped uses up the hour when it is a push and the day whatever it is, and the run of failures steps over it: it is neither a failure nor the action that ends the run', async t => {
