@@ -61,6 +61,8 @@ import { type GitCache } from './git-cache.js';
 import { covers, projectCeiling, stopAboveCeiling, taskRequiredCeiling } from '../projects/ceiling.js';
 import { permissionWaitCode, resumePermissionWaits } from '../tasks/grants.js';
 import { eventAdapterId, eventWork } from '../tasks/event-adapters.js';
+import { runStewardTask, stewardTaskSettlement } from '../steward/execution.js';
+import { readStewardTask } from '../steward/task-marker.js';
 import { Dispatcher } from '../dispatch/worker.js';
 import { managerDecision } from '../dispatch/manager.js';
 import { releaseWorktrees } from '../projects/worktrees.js';
@@ -561,6 +563,8 @@ export class TaskEngine {
     const records = new TaskRecords(this.store);
     const redactor = new Redactor();
     const adapterId = eventAdapterId(task), event = adapterId ? eventWork(adapterId) : undefined, requestMode = isRequestedTask(task) && !event;
+    // A task request that carries the steward marker is no agent run: it goes to the steward's own entry (runStewardTask).
+    const stewardTask = readStewardTask(this.store, task).state !== 'absent';
     // Log lines are written in the order they were logged, one after the other, while the run goes on; the run waits
     // for the last of them before it ends. A line that cannot be written is reported, never the run's failure.
     let logged: Promise<void> = Promise.resolve();
@@ -690,7 +694,8 @@ export class TaskEngine {
     const update = (values: Record<string, unknown>) => records.atomic(async () => {
       // A revoked claim may record only its own cancellation; the SQL claim_token fence still protects a new owner.
       if (!(values.status === 'cancelled' && values.error_code === 'task_claim_revoked')) await records.assertClaim(id, token);
-      if (['succeeded', 'pr_opened', 'completed'].includes(String(values.status))) {
+      // A steward task delivers no candidate: what it did is in the steward's ledger, so its success needs no acceptance.
+      if (!stewardTask && ['succeeded', 'pr_opened', 'completed'].includes(String(values.status))) {
         const record = await records.get(id);
         const accepted = record.pending || record.acceptance;
         if (!record.candidate || accepted?.candidate_id !== record.candidate.id || accepted?.revision !== record.revision || !['pass', 'pass_with_issues'].includes(accepted?.outcome)) {
@@ -711,6 +716,19 @@ export class TaskEngine {
       await guard();
       if (!requestMode && !event) {
         stop('legacy_work_retired', 'cancelled', `旧单 Agent 任务类型 ${task.kind} 已退役，请改用统一的 Manager 团队任务（task.request）。`);
+      }
+      if (stewardTask) {
+        // The steward's entry decides from the steward's ledger and does what the ledger allows; the task only records how
+        // that ended. The steward reads the pull request's author and fork from GitHub, with nothing more than reading
+        // pull requests.
+        const repo = (await readRepository(this.store, String(task.repository_id)))!;
+        const github = new GitHub(this.store, repo, redactor, guard, this.githubUrl);
+        await github.connect(false, undefined, { pull_requests: 'read' }, false);
+        const result = await runStewardTask(this.store, task, repo, github, this.githubUrl ? { apiUrl: this.githubUrl } : {});
+        const ended = stewardTaskSettlement(result);
+        await update({ result: JSON.stringify(result), phase: 'done', status: ended.status, error_code: ended.error_code });
+        log({ type: 'completed', status: ended.status });
+        return;
       }
       const config = await roleExecutionModel(this.store, task, (await roleConfig(this.store, task)).controller.role);
       redactor.add(config.key);

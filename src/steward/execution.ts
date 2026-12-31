@@ -1,0 +1,140 @@
+import { Redactor } from '../agent/common.js';
+import { fail } from '../core/security.js';
+import type { GitHub } from '../github/client.js';
+import { githubWrite, type WriteContext } from '../github/write.js';
+import type { Row, Store } from '../storage/database.js';
+import {
+  assessStewardAction, pushWithStewardConsent, raiseStewardWriteRefusal, suggestInsteadOfPush, STEWARD_CAPABILITIES,
+  type StewardCapability, type StewardChange, type StewardDecision, type StewardPushOutcome, type StewardRequest,
+  type StewardSuggestion, type StewardSuggestionResult, type StewardWriteOptions,
+} from './authorizations.js';
+import { readStewardTask } from './task-marker.js';
+
+/** One write of the steward to the pull request's branch: a route of the repository's contents, with its body and the name the write exit knows it by. */
+export interface StewardBranchWrite {
+  method: string;
+  path: string;
+  body?: Record<string, unknown>;
+  /** The name of this write: the write exit answers a repeated write with its earlier answer instead of sending it twice. */
+  key: string;
+}
+
+/** What a steward action may do once the ledger said it may act. */
+export interface StewardActionContext {
+  request: StewardRequest;
+  /** `push`: the action may change the branch. `suggestion`: it may only leave a comment. */
+  mode: 'push' | 'suggestion';
+  /**
+   * The one way an action changes the pull request's branch. Each call is one push of the steward ledger, through
+   * `pushWithStewardConsent`: reserved before the write, settled after it, counted against the budgets, and refused when
+   * the gates no longer allow it. The write goes out as the steward, through the one controlled GitHub write, and only
+   * to the contents of the repository (files, Git objects and refs): never a review, a merge, a comment or a workflow file.
+   * A refusal the write exit answers with a value is raised here as `StewardWriteRefused`, so that it is never taken for
+   * a push that went out.
+   */
+  push(write: StewardBranchWrite, change?: StewardChange): Promise<StewardPushOutcome<unknown>>;
+  /** The one comment an action leaves instead of a push, through `suggestInsteadOfPush`. */
+  suggest(suggestion: StewardSuggestion): Promise<StewardSuggestionResult>;
+}
+
+/** What one capability does. The control plane registers an action for each capability; the action decides which writes to make. */
+export type StewardAction = (context: StewardActionContext) => Promise<unknown>;
+
+const actions = new Map<StewardCapability, StewardAction>();
+
+/** Registers what one capability does. Returns what removes the action again. */
+export function registerStewardAction(capability: StewardCapability, action: StewardAction): () => void {
+  if (!STEWARD_CAPABILITIES.includes(capability)) return fail(400, 'invalid_capability');
+  actions.set(capability, action);
+  return () => { if (actions.get(capability) === action) actions.delete(capability); };
+}
+
+/**
+ * Who wrote the pull request, and whether its head lives in a fork, read from GitHub now. Neither is taken from the task's
+ * input: the consent that is read is the author's own, so the author is whoever GitHub says wrote the pull request. A pull
+ * request GitHub does not answer for, or whose author it does not name, gets nothing.
+ */
+export async function stewardPullRequestFacts(github: GitHub, prNumber: number): Promise<Pick<StewardRequest, 'github_user_id' | 'fork'> | null> {
+  const pull = await github.request('GET', github.path(`/pulls/${prNumber}`), undefined, true).catch(() => null) as any;
+  const author = pull?.user?.id;
+  if (!pull || typeof pull !== 'object' || author === undefined || author === null || !Number.isFinite(Number(author))) return null;
+  const head = pull.head?.repo, base = pull.base?.repo;
+  // A head that GitHub no longer has a repository for cannot be pushed to either.
+  const fork = !head || head.fork === true || (base?.id !== undefined && base.id !== null && head.id !== base.id);
+  return { github_user_id: String(author), fork };
+}
+
+/**
+ * One write of the steward to the repository's contents, through the one controlled GitHub write, like every other write.
+ * It is in the GitHub write ledger under the steward's own name. The steward's kind gives it no route, so this says which
+ * writes it may send: the contents of the repository, and no deletion of a ref. The write exit's own gates still apply:
+ * the project's capability ceiling must reach the write's tier, the project must allow direct branch writes, and
+ * `.github/workflows/` is never written.
+ */
+async function stewardBranchWrite(store: Store, request: StewardRequest, repository: Row, write: StewardBranchWrite, options: StewardWriteOptions): Promise<unknown> {
+  const allowed: NonNullable<WriteContext['allowed']> = check =>
+    check.resource === 'contents' && !(check.method === 'DELETE' && String(check.path).startsWith('/git/refs'));
+  return githubWrite(
+    {
+      store, repository, redactor: new Redactor(), guard: options.guard ?? (async () => {}), ...(options.apiUrl ? { apiUrl: options.apiUrl } : {}),
+      scope: `steward:${request.repository_id}/${request.pr_number}`, actor: { kind: 'steward' },
+      tier: () => 'merge',
+      allowed,
+    },
+    { method: write.method, path: write.path, body: write.body ?? {}, key: write.key },
+  );
+}
+
+export type StewardTaskResult =
+  /** The action ran as far as the ledger allowed. What it did is in the ledger. */
+  | { outcome: 'done'; mode: 'push' | 'suggestion' }
+  /** The ledger allowed nothing, and says why. */
+  | { outcome: 'denied'; decision: StewardDecision }
+  /** The action raised. A write it had begun is in the ledger as it ended. */
+  | { outcome: 'failed'; error: string }
+  /** GitHub did not answer for the pull request, so no request could be made. */
+  | { outcome: 'no_pull_request' }
+  /** No action is registered for the marker's capability. */
+  | { outcome: 'no_action' }
+  /** The input names the steward but says nothing usable. Nothing was done and nothing was written. */
+  | { outcome: 'invalid' };
+
+/** How the task of a steward run ends, from how the run ended. The task only records it: what was done is in the steward's ledger. */
+export function stewardTaskSettlement(result: StewardTaskResult): { status: 'succeeded' | 'failed' | 'cancelled'; error_code: string | null } {
+  switch (result.outcome) {
+    case 'done': case 'denied': return { status: 'succeeded', error_code: null };
+    case 'failed': return { status: 'failed', error_code: 'steward_action_failed' };
+    case 'no_pull_request': return { status: 'failed', error_code: 'steward_pull_request_unavailable' };
+    case 'no_action': return { status: 'failed', error_code: 'steward_action_unavailable' };
+    case 'invalid': return { status: 'cancelled', error_code: 'steward_task_marker_invalid' };
+  }
+}
+
+/**
+ * Runs one steward task: the task entry of the steward. The ledger decides before anything begins (`assessStewardAction`).
+ * A request that gets nothing ends here, with its row in the ledger. One that gets a suggestion may only leave the comment
+ * of `suggestInsteadOfPush`. One that may push hands the action one way to change the branch, `push`, which goes through
+ * `pushWithStewardConsent` and nothing else. The marker of the task grants none of this: it only says which capability to
+ * look up, and a task whose marker is missing or unusable never comes here.
+ */
+export async function runStewardTask(store: Store, task: Row, repository: Row, github: GitHub, options: StewardWriteOptions = {}): Promise<StewardTaskResult> {
+  const reading = readStewardTask(store, task);
+  if (reading.state !== 'ready') return { outcome: 'invalid' };
+  const action = actions.get(reading.marker.capability);
+  if (!action) return { outcome: 'no_action' };
+  const facts = await stewardPullRequestFacts(github, reading.address.pr_number);
+  if (!facts) return { outcome: 'no_pull_request' };
+  const request: StewardRequest = { ...reading.address, ...facts };
+  const decision = await assessStewardAction(store, request);
+  if (decision.mode === 'none') return { outcome: 'denied', decision };
+  const context: StewardActionContext = {
+    request,
+    mode: decision.mode,
+    push: (write, change = {}) => pushWithStewardConsent(store, request,
+      () => raiseStewardWriteRefusal(stewardBranchWrite(store, request, repository, write, options)), change),
+    suggest: suggestion => suggestInsteadOfPush(store, request, decision, suggestion, options),
+  };
+  try { await action(context); }
+  catch (error) { return { outcome: 'failed', error: String((error as Error)?.message ?? error) }; }
+  return { outcome: 'done', mode: decision.mode };
+}

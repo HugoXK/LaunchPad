@@ -398,7 +398,7 @@ export async function assessStewardAction(store: Store, request: StewardRequest)
 export type StewardPushOutcome<T> = { pushed: false; decision: StewardDecision } | { pushed: true; value: T };
 
 /** What the steward would change on the pull request: the commit its change is based on, and what the change touches. */
-type StewardChange = { head_sha?: string | null; scope_tags?: readonly string[] };
+export type StewardChange = { head_sha?: string | null; scope_tags?: readonly string[] };
 
 /** One push of the repository's hour, reserved before it is made: the row that will say how it ended, or the decision that stopped it. */
 type StewardPushReservation = { id: number } | { decision: StewardDecision };
@@ -628,7 +628,7 @@ export async function suggestInsteadOfPush(
 }
 
 /** What a write of the steward may wait for, and where it goes when it is not GitHub: the options of a test. */
-type StewardWriteOptions = { guard?: () => Promise<void>; apiUrl?: string };
+export type StewardWriteOptions = { guard?: () => Promise<void>; apiUrl?: string };
 
 /**
  * Sends one write as the steward through the one controlled GitHub write, like every other write. The write is in the GitHub
