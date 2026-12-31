@@ -198,6 +198,7 @@ flowchart LR
   - 同一个 PR 连续 3 个失败动作即暂停：`failed` 行和每一种 `unknown` 行都算失败，不论有没有拒绝码；`denied`、`cancelled`、`allowed` 行既不算失败，也不打断连续失败的计数。只数最近一条 `failure_breaker_tripped` 记录之后的失败。
   - 检查时点：请求到来时（`assessStewardAction`）和推送之前（`pushWithStewardConsent`）。发建议评论之前不查预算，因为同一个 PR 同一时间只有一个动作。预算用完时不做任何事，也不降级为建议评论，账本记一条 `denied`，原因写明是哪一项：`failure_breaker_tripped`、`daily_action_budget_exhausted` 或 `hourly_push_budget_exhausted`，按这个先后顺序取第一个用完的。
   - 连续失败暂停复用按 PR 暂停：触发时在同一个事务里向 `steward_pr_pauses` 写一条暂停行（`paused_by` 固定为 `steward:failure_breaker`，已有暂停行时不覆盖）并记一条账本，两者要么都写入，要么都不写入。此后新的请求在第一道门就按 `paused` 拒绝，不再读预算。人恢复这个 PR 就是复位。没有采用 slice 1 的 `steward_branch_health` 状态机，因为它在 head 转绿时自动恢复；也没有新增一种账本结果来表示复位，因为复位行填不了 `kind` 和 `github_user_id` 两个非空字段。
+  - 仓库每小时的上限按「先读账本、再推送」计算，读取和推送之间没有加锁：不同 PR 上同时发生的推送，互相看不到对方还没有写入账本的那一行，这一小时的推送可能多于 10 次，超出量最多等于同时在途的推送数。同一个 PR 同一时间只有一个动作，所以单个 PR 不会超过上限；每 PR 每日上限和连续失败只看这个 PR 自己的行，不受影响。要做成严格上限，得把数账本、推送和写结果行放进同一个按仓库加锁的事务，这要等推送回调和结果行的写入确定下来才能做，不在本切片内。
   - 连续失败暂停通过按 PR 暂停的状态呈现，由人恢复来复位。PR Steward 不为此在 GitHub 上发出通知，展示随控制台界面切片交付。
 - **账本写入**：`recordStewardAction(sql, request, outcome, { refusal, head_sha, scope_tags })` 由调用方写明实际结果，拒绝类结果与原因必须同时出现。`unknown` 的 `reason` 是它所代替的那次拒绝的原因；写出口抛出异常时为 `write_error`。`assessStewardAction` 用于请求到来时：判定为已暂停的请求当场记一条 `denied` / `paused`；允许推送的请求由执行切片在创建任务时记 `allowed` 并写入 `scope_tags`。
 - **撤销即时生效**：`pushWithStewardConsent(store, request, push)` 在调用 `push` 之前重新执行一次判定；不是 `push` 时不调用 `push`，并记一条带原因的 `denied`。暂停、关闭项目开关或撤销授权都会让进行中的动作在此停下。预算也在此时再读一次：仓库的小时额度、PR 的日额度或连续失败暂停任一用完，推送同样不做，并记下是哪一项。
