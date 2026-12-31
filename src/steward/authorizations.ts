@@ -27,10 +27,12 @@ export type StewardRefusal = 'paused' | 'steward_disabled' | 'no_authorization' 
   | StewardBudgetRefusal;
 
 /**
- * The refusals of the write exit that are known to have left nothing written and that reach the steward as a raised error.
- * A rate limit is the one code the write exit raises on purpose (`src/github/write.ts`, before anything is sent or after
- * GitHub refused the request), so it is the one code kept on an unknown row. Any other raised error may have left a comment
- * on GitHub and is kept without a code. The set is fixed: the ledger takes no other code, and never the text of an error.
+ * The refusals of the write exit that are known to have left nothing written by this attempt and that reach the steward as a raised error.
+ * A rate limit is the one code the write exit raises on purpose (`githubWrite` in `src/github/write.ts`, before anything is sent or after
+ * GitHub refused the request), so it is the one code kept on an unknown row. The code says that this attempt wrote nothing; it does not
+ * prove that no earlier write with the same key exists, because a retry that is rate limited may follow a first attempt whose comment
+ * reached GitHub. Any other raised error may have left a comment on GitHub and is kept without a code. The set is fixed: the ledger
+ * takes no other code, and never the text of an error.
  */
 export const STEWARD_WRITE_REFUSAL_CODES = ['github_rate_limited'] as const;
 export type StewardWriteRefusalCode = typeof STEWARD_WRITE_REFUSAL_CODES[number];
