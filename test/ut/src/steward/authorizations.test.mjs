@@ -136,18 +136,19 @@ test('a push happens only while the consent still holds at the moment it is abou
   const change = { head_sha: 'a'.repeat(40), scope_tags: ['test-only'] };
   let pushes = 0;
   const push = async () => { pushes++; return 'pushed'; };
+  const made = { pr_number: 7, kind: 'ci_failure_watch', github_user_id: '501', head_sha: 'a'.repeat(40), scope_tags: ['test-only'], result: 'pushed', reason: null };
 
-  // The gates hold: the push runs.
+  // The gates hold: the push runs, and its row is on the ledger once it returned.
   assert.deepEqual(await pushWithStewardConsent(f.store, f.request(), push, change), { pushed: true, value: 'pushed' });
   assert.equal(pushes, 1);
-  assert.deepEqual(await f.ledger(), []);
+  assert.deepEqual(await f.ledger(), [made]);
 
   // The consent is withdrawn while the action is on its way: the push is not even attempted, and the stop is on record.
   await revokeStewardAuthorization(f.store.pg.sql, '501', 'r');
   const stopped = await pushWithStewardConsent(f.store, f.request(), push, change);
   assert.deepEqual(stopped, { pushed: false, decision: { mode: 'suggestion', refusal: 'no_authorization', code: STEWARD_UNAUTHORIZED } });
   assert.equal(pushes, 1);
-  assert.deepEqual(await f.ledger(), [{ pr_number: 7, kind: 'ci_failure_watch', github_user_id: '501', head_sha: 'a'.repeat(40), scope_tags: ['test-only'], result: 'denied', reason: 'no_authorization' }]);
+  assert.deepEqual(await f.ledger(), [made, { ...made, result: 'denied', reason: 'no_authorization' }]);
 
   // Withdrawing again has nothing left to withdraw; a fork or a pause stops the push the same way.
   assert.equal(await revokeStewardAuthorization(f.store.pg.sql, '501', 'r'), false);
@@ -156,7 +157,7 @@ test('a push happens only while the consent still holds at the moment it is abou
   await pauseStewardPullRequest(f.store.pg.sql, { repository_id: 'r', pr_number: 7, paused_by: 'console-1' });
   assert.equal((await pushWithStewardConsent(f.store, f.request(), push)).decision.refusal, 'paused');
   assert.equal(pushes, 1);
-  assert.deepEqual((await f.ledger()).map(row => [row.result, row.reason]), [['denied', 'no_authorization'], ['denied', 'fork_pull_request'], ['denied', 'paused']]);
+  assert.deepEqual((await f.ledger()).map(row => [row.result, row.reason]), [['pushed', null], ['denied', 'no_authorization'], ['denied', 'fork_pull_request'], ['denied', 'paused']]);
 });
 
 test('the ledger keeps the reason of every refusal and the head and scope of every decision', async t => {

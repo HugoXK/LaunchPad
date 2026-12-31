@@ -102,10 +102,11 @@ test('a person consents under their own GitHub identity, sees and withdraws only
   assert.equal((await pushWithStewardConsent(h.store, request, push)).pushed, false);
   assert.equal((await pushWithStewardConsent(h.store, { ...request, capability: 'conflict_sync' }, push)).pushed, true);
 
-  // The stops are on the steward ledger with their reasons, and every change to the consent is in the audit under the
-  // person who made it.
+  // The stops are on the steward ledger with their reasons, and every push that was made is on it as well. Every change to
+  // the consent is in the audit under the person who made it.
   assert.deepEqual((await sql`SELECT result, reason FROM steward_actions ORDER BY id`).map(row => [row.result, row.reason]),
-    [['denied', 'steward_disabled'], ['denied', 'no_authorization'], ['denied', 'no_authorization'], ['denied', 'no_authorization'], ['denied', 'no_authorization']]);
+    [['denied', 'steward_disabled'], ['pushed', null], ['denied', 'no_authorization'], ['denied', 'no_authorization'], ['pushed', null],
+      ['denied', 'no_authorization'], ['denied', 'no_authorization'], ['pushed', null]]);
   await h.store.auditWritten();
   assert.deepEqual((await sql`SELECT user_id, action FROM audit WHERE action LIKE 'steward_authorization.%' ORDER BY created_at, id`).map(row => [row.user_id, row.action]),
     [[author.principal.id, 'steward_authorization.save'], [author.principal.id, 'steward_authorization.revoke'], [author.principal.id, 'steward_authorization.save']]);
