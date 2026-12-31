@@ -198,9 +198,11 @@ test('two pushes that start together on a pull request with three failures in a 
 
   // Both passed the gates before the lock. The first push under the lock sees the three failures and pauses the pull request.
   // The second one sees no failure after that pause, so the budgets let it through: it is the pause, read again under the
-  // lock, that stops it.
+  // lock, that stops it. Which of the two is first under the lock is not fixed, so the outcomes are compared as a set; the
+  // ledger, read in order, names the breaker first.
   assert.equal(pushes, 0);
-  assert.deepEqual(outcomes, [refused('failure_breaker_tripped'), refused('paused')]);
+  assert.deepEqual(outcomes.map(outcome => outcome.decision.refusal).sort(), ['failure_breaker_tripped', 'paused']);
+  assert.ok(outcomes.every(outcome => !outcome.pushed && outcome.decision.mode === 'none' && outcome.decision.code === null));
   const stops = (await f.ledger()).filter(row => row.result === 'denied');
   assert.deepEqual(stops, [deniedRow(7, 'failure_breaker_tripped'), deniedRow(7, 'paused')]);
   assert.equal(await isStewardPullRequestPaused(f.store.pg.sql, f.request()), true);
