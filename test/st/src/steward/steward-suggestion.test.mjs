@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { openStore, seed } from '../../../fixtures/store.mjs';
 import { TaskError } from '../../../../dist/agent/common.js';
-import { assessStewardAction, decideStewardAction, pauseStewardPullRequest, revokeStewardAuthorization, saveStewardAuthorization, stewardRefusalText, suggestInsteadOfPush } from '../../../../dist/steward/authorizations.js';
+import { assessStewardAction, decideStewardAction, pauseStewardPullRequest, pushWithStewardConsent, resumeStewardPullRequest, stewardBreakerComment, tellStewardAuthorOfPause, revokeStewardAuthorization, saveStewardAuthorization, stewardRefusalText, suggestInsteadOfPush } from '../../../../dist/steward/authorizations.js';
 import { readStewardBudgets, refusedByStewardBudgets } from '../../../../dist/steward/limits.js';
 
 // #47: when the steward may not push, it leaves one suggestion comment instead, through the one controlled GitHub write,
@@ -146,14 +146,17 @@ test('a comment the write exit could not confirm is on record as unknown, not as
   assert.deepEqual(await f.suggest(request, decision), { sent: false, error: 'github_response_unknown', unknown: true });
   // Asked again, the write exit looks for the comment on GitHub, does not find it and cannot tell. It sends nothing.
   assert.deepEqual(await f.suggest(request, decision), { sent: false, error: 'github_write_unknown', unknown: true });
-  // An answer that timed out is just as unknown.
+  // An answer that timed out is just as unknown. It is asked for on another pull request, so that the run of failures of the
+  // first one does not complete here: the steward pauses a pull request on its third failure in a row, which has its own tests.
   f.fail(408);
   const other = { ...f.onLine, replacement: 'const answer = 43;' };
-  assert.deepEqual(await f.suggest(request, decision, other), { sent: false, error: 'github_http_408', unknown: true });
+  const another = f.request({ pr_number: 9, fork: true });
+  assert.deepEqual(await f.suggest(another, await decideStewardAction(f.store, another), other), { sent: false, error: 'github_http_408', unknown: true });
   f.recover();
 
   assert.equal(f.requests.length, 2);
-  assert.deepEqual((await f.ledger()).map(row => [row.result, row.reason]), [['unknown', 'fork_pull_request'], ['unknown', 'fork_pull_request'], ['unknown', 'fork_pull_request']]);
+  assert.deepEqual((await f.ledger()).map(row => [row.pr_number, row.result, row.reason]),
+    [[7, 'unknown', 'fork_pull_request'], [7, 'unknown', 'fork_pull_request'], [9, 'unknown', 'fork_pull_request']]);
   assert.deepEqual([...new Set(await states())], ['unknown']);
 
   // What the write exit does confirm is still a suggestion, and a refusal it returns before sending anything is still
@@ -163,7 +166,7 @@ test('a comment the write exit could not confirm is on record as unknown, not as
   await f.store.pg.sql`UPDATE policies SET capability_ceiling='read' WHERE repository_id='r'`;
   const elsewhere = f.request({ pr_number: 8, fork: true });
   assert.deepEqual(await f.suggest(elsewhere, await decideStewardAction(f.store, elsewhere), fresh), { sent: false, error: 'capability_ceiling' });
-  assert.deepEqual((await f.ledger()).map(row => [row.pr_number, row.result]), [[7, 'unknown'], [7, 'unknown'], [7, 'unknown'], [7, 'suggested'], [8, 'denied']]);
+  assert.deepEqual((await f.ledger()).map(row => [row.pr_number, row.result]), [[7, 'unknown'], [7, 'unknown'], [9, 'unknown'], [7, 'suggested'], [8, 'denied']]);
 
   // When the write exit raises instead of answering, the comment may be out all the same. The ledger says so with a fixed
   // reason, and the error still reaches the caller.
@@ -292,4 +295,81 @@ test('any other error of the write exit leaves no code: the comment may or may n
   const elsewhere = { ...f.onLine, replacement: 'const answer = 46;' };
   await assert.rejects(suggestInsteadOfPush(f.store, request, decision, elsewhere, { apiUrl: f.apiUrl, guard: async () => { if (f.requests.length > sent) throw stopped; } }), error => error === stopped);
   assert.deepEqual(await lastRow(f), unkept);
+});
+
+test('a pull request paused by its failures is announced to its author once, and a comment that cannot be posted leaves the pause in place', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const sql = f.store.pg.sql;
+  const failing = async () => { throw new Error('GitHub did not answer'); };
+  const toApi = { apiUrl: f.apiUrl };
+  const notices = () => f.requests.filter(sent => sent.path === '/repos/fixture/r/issues/7/comments');
+  const pauses = async () => (await sql`SELECT pr_number, paused_by FROM steward_pr_pauses ORDER BY pr_number`).map(row => ({ ...row }));
+  const fail = () => assert.rejects(pushWithStewardConsent(f.store, f.request(), failing, {}, toApi), /GitHub did not answer/);
+
+  // Two failures in a row pause nothing, and tell nobody.
+  for (let attempt = 0; attempt < 2; attempt++) await fail();
+  assert.deepEqual(await pauses(), []);
+  assert.deepEqual(f.requests, []);
+  // The third failure pauses the pull request, and one comment tells the author: the fixed text, sent as the steward, and in
+  // the write ledger under the steward's name. Nothing else was asked of GitHub.
+  await fail();
+  assert.deepEqual(await pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }]);
+  assert.equal(notices().length, 1);
+  // The text is the fixed one; the write exit adds its own marker below it, as it does to every write.
+  const posted = notices()[0].body.body;
+  assert.ok(posted.startsWith(stewardBreakerComment()), posted);
+  assert.match(posted.slice(stewardBreakerComment().length), /^\n\n<!-- dept-bot-write:[0-9a-f]{24} -->$/);
+  assert.deepEqual((await f.writes()).map(write => [JSON.parse(write.actor).kind, write.method, write.path]), [['steward', 'POST', '/issues/7/comments']]);
+  // The pause is what the comment is keyed on. Asked to tell the author again while it stands, the steward is answered with
+  // the comment that is already out, and nothing more is posted.
+  assert.deepEqual(await tellStewardAuthorOfPause(f.store, f.request(), toApi), { sent: true, replayed: true });
+  assert.equal(notices().length, 1);
+
+  // A person resumes the pull request. Three new failures pause it again, and the author is told once more.
+  await resumeStewardPullRequest(sql, f.request());
+  for (let attempt = 0; attempt < 3; attempt++) await fail();
+  assert.equal(notices().length, 2);
+  assert.deepEqual(await pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }]);
+
+  // GitHub refuses the comment. The pause stands all the same, and the push's own error is still the one the caller gets.
+  // This is tried on another pull request: the first one has used up the six actions of its day.
+  const other = f.request({ pr_number: 8 });
+  const noticesTo = number => f.requests.filter(sent => sent.path === `/repos/fixture/r/issues/${number}/comments`);
+  f.fail(500);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await assert.rejects(pushWithStewardConsent(f.store, other, failing, {}, toApi), /GitHub did not answer/);
+  }
+  assert.equal(noticesTo(8).length, 1);
+  assert.deepEqual(await pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }, { pr_number: 8, paused_by: 'steward:failure_breaker' }]);
+  // While that pause stands the author cannot be told: the comment is not out, and saying so raises nothing.
+  const refused = await tellStewardAuthorOfPause(f.store, other, toApi);
+  assert.equal(refused.sent, false);
+  assert.ok(refused.error);
+  assert.deepEqual(await pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }, { pr_number: 8, paused_by: 'steward:failure_breaker' }]);
+  f.recover();
+});
+
+test('a suggestion comment that may be out is a failure, and the third one in a row pauses the pull request as it is recorded', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request({ pr_number: 8, fork: true });
+  const decision = await decideStewardAction(f.store, request);
+  const notices = () => f.requests.filter(sent => sent.path === '/repos/fixture/r/issues/8/comments').length;
+  // GitHub's answer cannot be read, so each comment may be out. Each one offers another change, so each one is another write.
+  f.fail(502);
+  for (const answer of [41, 42]) {
+    const suggestion = { ...f.onLine, replacement: `const answer = ${answer};` };
+    assert.deepEqual(await f.suggest(request, decision, suggestion), { sent: false, error: 'github_response_unknown', unknown: true });
+  }
+  assert.equal((await decideStewardAction(f.store, request)).refusal, 'fork_pull_request');
+  assert.equal(notices(), 0);
+  // The third failure in a row pauses the pull request as it is recorded, and the author is told once.
+  const last = { ...f.onLine, replacement: 'const answer = 43;' };
+  assert.deepEqual(await f.suggest(request, decision, last), { sent: false, error: 'github_response_unknown', unknown: true });
+  assert.equal((await decideStewardAction(f.store, request)).refusal, 'paused');
+  assert.equal(notices(), 1);
+  assert.deepEqual((await f.ledger()).map(row => [row.result, row.reason]),
+    [['unknown', 'fork_pull_request'], ['unknown', 'fork_pull_request'], ['unknown', 'fork_pull_request'], ['denied', 'failure_breaker_tripped']]);
+  f.recover();
 });
