@@ -24,7 +24,7 @@ async function fixture(t) {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const path = new URL(req.url, 'http://fixture').pathname;
     if (req.method !== 'GET') requests.push({ method: req.method, path, body: raw ? JSON.parse(raw) : null });
-    const send = (value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+    const send = (value, status = 200, headers) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(value)); };
     if (path === '/repositories/r') return send({ id: 'r', owner: { id: '10' }, full_name: 'fixture/r', default_branch: 'main' });
     if (path === '/user') return send({ id: 900, login: 'fixture-bot' });
     let match;
@@ -32,7 +32,7 @@ async function fixture(t) {
     if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/pulls\/(\d+)$/.exec(path))) return send({ number: Number(match[1]), node_id: 'PR_' + match[1], html_url: 'https://github.com/fixture/r/pull/' + match[1], state: 'open', user: { id: 501, login: 'author', type: 'User' }, head: { sha: HEAD }, base: { ref: 'main' } });
     if (req.method === 'GET') return send({ message: 'Not Found' }, 404);
     if (failure === 'drop') return req.socket.destroy();
-    if (failure) return send({ message: 'fixture failure' }, failure);
+    if (failure) return send({ message: failure.message ?? 'fixture failure' }, failure.status ?? failure, failure.headers);
     send({ id: 31, html_url: 'https://github.com/fixture/r/pull/7#discussion_r31' }, 201);
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -182,4 +182,49 @@ test('a suggestion is left only for a refusal, as a reply or on a line, and only
   assert.deepEqual(f.requests.map(sent => [sent.path, sent.body.in_reply_to, 'commit_id' in sent.body]), [['/repos/fixture/r/pulls/7/comments', 31, false], ['/repos/fixture/r/pulls/8/comments', 32, false]]);
   assert.ok(f.requests[0].body.body.includes('```suggestion\nconst answer = 42;\n```'));
   assert.ok(!f.requests[1].body.body.includes('suggestion'), f.requests[1].body.body);
+});
+
+// The ledger row of the last suggestion, with the code the write exit raised, if it raised one of the fixed codes.
+const lastRow = async f => ({ ...(await f.store.pg.sql`SELECT result, reason, write_refusal_code FROM steward_actions ORDER BY id DESC LIMIT 1`)[0] });
+
+test('a rate limit keeps its code, whether GitHub refused the comment or held the request back before it was sent', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request({ fork: true });
+  const decision = await decideStewardAction(f.store, request);
+  const kept = { result: 'unknown', reason: 'write_error', write_refusal_code: 'github_rate_limited' };
+  const limited = error => error.code === 'github_rate_limited';
+  // GitHub receives the comment and refuses it with a rate limit. The write exit raises the code instead of answering.
+  f.fail({ status: 403, headers: { 'retry-after': '60', 'x-ratelimit-remaining': '0' } });
+  await assert.rejects(f.suggest(request, decision), limited);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(await lastRow(f), kept);
+  // The rate limit GitHub reported is still in force, so the next comment is held back before anything is sent. GitHub
+  // receives nothing, and the ledger keeps the code all the same.
+  f.recover();
+  await assert.rejects(f.suggest(request, decision, { ...f.onLine, replacement: 'const answer = 46;' }), limited);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(await lastRow(f), kept);
+});
+
+test('any other error of the write exit leaves no code: the comment may or may not be out', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request({ fork: true });
+  const decision = await decideStewardAction(f.store, request);
+  const unkept = { result: 'unknown', reason: 'write_error', write_refusal_code: null };
+  // The write exit cannot record the write it is about to make, and raises before sending anything.
+  await f.store.pg.sql`ALTER TABLE github_writes ADD CONSTRAINT fixture_no_writes CHECK (false) NOT VALID`;
+  await assert.rejects(f.suggest(request, decision), error => !(error instanceof TaskError));
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(await lastRow(f), unkept);
+  await f.store.pg.sql`ALTER TABLE github_writes DROP CONSTRAINT fixture_no_writes`;
+  // The comment is sent, and the write exit comes back to the caller when GitHub refuses it. The caller is stopped then:
+  // the comment went out, so it may be on GitHub, and no code is kept.
+  f.fail(422);
+  const stopped = new TaskError('task_cancelled', 'The caller was stopped.');
+  const sent = f.requests.length;
+  const elsewhere = { ...f.onLine, replacement: 'const answer = 46;' };
+  await assert.rejects(suggestInsteadOfPush(f.store, request, decision, elsewhere, { apiUrl: f.apiUrl, guard: async () => { if (f.requests.length > sent) throw stopped; } }), error => error === stopped);
+  assert.deepEqual(await lastRow(f), unkept);
 });
