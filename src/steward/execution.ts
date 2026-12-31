@@ -4,7 +4,7 @@ import type { GitHub } from '../github/client.js';
 import { decodedPath, githubWrite } from '../github/write.js';
 import type { Row, Store } from '../storage/database.js';
 import {
-  assessStewardAction, pushWithStewardConsent, raiseStewardWriteRefusal, suggestInsteadOfPush, STEWARD_CAPABILITIES,
+  assessStewardAction, pushWithStewardConsent, raiseStewardWriteRefusal, stewardGuard, suggestInsteadOfPush, STEWARD_CAPABILITIES,
   type StewardCapability, type StewardChange, type StewardDecision, type StewardPushOutcome, type StewardRequest,
   type StewardSuggestion, type StewardSuggestionResult, type StewardWriteOptions,
 } from './authorizations.js';
@@ -181,8 +181,12 @@ export async function runStewardTask(store: Store, task: Row, repository: Row, g
   const request: StewardRequest = { ...reading.address, ...facts };
   const decision = await assessStewardAction(store, request);
   if (decision.mode === 'none') return { outcome: 'denied', decision };
-  /** The error of the task's guard, when the guard stopped a push of this task. */
+  /** The error of the task's guard, when the guard stopped a write of this task. */
   let stoppedBy: unknown;
+  // Every write path asks the task's guard through this one, so that a stop is known as a stop wherever the guard is
+  // asked: here, before anything is reserved or recorded, and inside the write exit, which asks the guard itself.
+  const guard = stewardGuard(options.guard, error => { stoppedBy = error; });
+  const writeOptions = { ...options, guard };
   const context: StewardActionContext = {
     request,
     mode: decision.mode,
@@ -191,13 +195,13 @@ export async function runStewardTask(store: Store, task: Row, repository: Row, g
     push: async (write, change = {}) => {
       // The task's own guard is asked first, before the ledger reserves anything for this push. A task that was cancelled,
       // or whose claim moved to another worker, writes nothing more: its stop is the task's own end (`stoppedBy` below),
-      // and no row of the steward says it was a push or a failure.
-      try { await options.guard?.(); }
-      catch (error) { stoppedBy = error; throw error; }
+      // and no row of the steward says it was a push or a failure. A push the guard stops later, inside the write exit,
+      // ends as `stopped` on its row: the hour and the day count it, the run of failures does not.
+      await guard();
       return pushWithStewardConsent(store, request,
-        async () => raiseStewardWriteRefusal(await stewardBranchWrite(store, request, repository, write, options, facts.head_ref)), change, options);
+        async () => raiseStewardWriteRefusal(await stewardBranchWrite(store, request, repository, write, writeOptions, facts.head_ref)), change, writeOptions);
     },
-    suggest: suggestion => suggestInsteadOfPush(store, request, decision, suggestion, options),
+    suggest: suggestion => suggestInsteadOfPush(store, request, decision, suggestion, writeOptions),
   };
   try { await action(context); }
   catch (error) { if (!stoppedBy) return { outcome: 'failed', error: String((error as Error)?.message ?? error) }; }

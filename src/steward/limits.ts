@@ -105,6 +105,8 @@ export interface StewardBudgets {
 /**
  * A refusal, a cancellation and an allowance are not actions: the steward did nothing. They use up no budget, and they do
  * not end a run of failures either, so a person who keeps asking about a failing pull request does not reset it by asking.
+ * A write the task's own guard stopped (`stopped`) is not an action either: it counts neither as a failure nor as the action
+ * that ends the run, so three stopped writes in a row pause nothing, and a failure before them is still the run it was.
  */
 const isAnAction = (result: string): boolean => result === 'suggested' || result === 'pushed' || result === 'failed' || result === 'unknown';
 
@@ -158,15 +160,17 @@ const budget = (used: number, limit: number): StewardBudget => ({ used, limit, e
 
 /**
  * Reads the three budgets of one pull request from the ledger, each inside its own window:
- * - the pushes of the repository during the last hour: a `pushed` row, and an `unknown` row that is a push and keeps no
- *   refusal code, since a push that may have reached GitHub is a push all the same;
- * - the actions of the pull request during the last day: `suggested`, `pushed` and `failed` rows, and an `unknown` row that
- *   keeps no refusal code, since a write that may have reached GitHub is never free. An `unknown` row with a code is a
- *   refusal that left nothing written, so it costs nothing. A row the write exit answered from a write it had sent
+ * - the pushes of the repository during the last hour: a `pushed` row, a `stopped` row that is a push, and an `unknown` row
+ *   that is a push and keeps no refusal code, since a push that may have reached GitHub is a push all the same. The steward
+ *   cannot tell whether a push the task's guard stopped left before the guard stopped it, so that row counts too;
+ * - the actions of the pull request during the last day: `suggested`, `pushed`, `failed` and `stopped` rows, and an `unknown`
+ *   row that keeps no refusal code, since a write that may have reached GitHub is never free. An `unknown` row with a code is
+ *   a refusal that left nothing written, so it costs nothing. A row the write exit answered from a write it had sent
  *   before (`write_replayed`) costs nothing either: nothing new reached GitHub;
  * - the failed actions in a row on the pull request, counted after the last row that says the steward stopped for that
  *   reason, so the count starts over once a person has resumed the pull request. Every `unknown` row counts here, with a
  *   code or without: a write exit that keeps refusing or losing the answer should stop the steward and summon a person.
+ *   A `stopped` row does not count here and does not end the run (`isAnAction`).
  */
 export async function readStewardBudgets(
   sql: Queryable,
@@ -178,11 +182,12 @@ export async function readStewardBudgets(
   const [pushes, actions, failures] = await Promise.all([
     sql`SELECT count(*)::int AS used FROM steward_actions
       WHERE repository_id = ${request.repository_id} AND created_at > ${hourAgo}
-        AND (result = 'pushed' OR (result = 'unknown' AND write_kind = 'push' AND write_refusal_code IS NULL))`,
+        AND (result = 'pushed' OR (result = 'stopped' AND write_kind = 'push')
+          OR (result = 'unknown' AND write_kind = 'push' AND write_refusal_code IS NULL))`,
     sql`SELECT count(*)::int AS used FROM steward_actions
       WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number} AND created_at > ${dayAgo}
         AND NOT write_replayed
-        AND (result IN ('suggested', 'pushed', 'failed') OR (result = 'unknown' AND write_refusal_code IS NULL))`,
+        AND (result IN ('suggested', 'pushed', 'failed', 'stopped') OR (result = 'unknown' AND write_refusal_code IS NULL))`,
     stewardFailuresInARow(sql, request),
   ]);
   return {

@@ -19,7 +19,7 @@ import {
   tellStewardAuthorOfPause,
 } from '../../../../dist/steward/authorizations.js';
 import { TaskError } from '../../../../dist/agent/common.js';
-import { readStewardBudgets } from '../../../../dist/steward/limits.js';
+import { readStewardBudgets, stewardFailuresInARow } from '../../../../dist/steward/limits.js';
 
 // #47: a person's consent to the steward, the two gates every request passes, and what a withdrawn consent does to a push
 // that was about to happen. Nothing here reaches GitHub.
@@ -352,4 +352,29 @@ test('a row on its way counts when a request arrives, as before: a request that 
   // The pushes on their way still end as they end.
   first.release(); second.release();
   assert.deepEqual(await Promise.all(inFlight), [{ pushed: true, value: 'pushed' }, { pushed: true, value: 'pushed' }]);
+});
+
+test('a write the guard stopped uses up the hour when it is a push and the day whatever it is, and the run of failures steps over it: it is neither a failure nor the action that ends the run', async t => {
+  const f = await fixture(t);
+  const sql = f.store.pg.sql, request = f.request();
+  // The ledger, oldest first: a failed push, then a push the guard stopped.
+  await recordStewardAction(sql, request, 'failed', { write_kind: 'push' });
+  await recordStewardAction(sql, request, 'stopped', { write_kind: 'push' });
+  // The stopped push is neither a second failure nor the end of the run: one failure is still one failure, when a request
+  // arrives and when a failure is written.
+  assert.deepEqual([await stewardFailuresInARow(sql, request), await stewardFailuresInARow(sql, request, { atRecord: true })], [1, 1]);
+  await recordStewardAction(sql, request, 'stopped', { write_kind: 'comment' });
+  await recordStewardAction(sql, request, 'failed', { write_kind: 'push' });
+  // Two failures with a stopped write between them are two in a row.
+  assert.equal(await stewardFailuresInARow(sql, request), 2);
+  await recordStewardAction(sql, request, 'pushed', { write_kind: 'push' });
+  // A push that went out still ends the run.
+  assert.equal(await stewardFailuresInARow(sql, request), 0);
+  // The hour counts the push that went out and the push the guard stopped, and neither a failed push nor a comment. The
+  // day counts all five writes.
+  const budgets = await readStewardBudgets(sql, request);
+  assert.deepEqual([budgets.repository_pushes.used, budgets.pull_request_actions.used, budgets.consecutive_failures.used], [2, 5, 0]);
+  // A stopped write comes from no refusal and always names what it was.
+  await assert.rejects(recordStewardAction(sql, request, 'stopped', { refusal: 'write_error', write_kind: 'push' }), refusal(400, 'invalid_steward_outcome'));
+  await assert.rejects(recordStewardAction(sql, request, 'stopped'), refusal(400, 'invalid_steward_outcome'));
 });
