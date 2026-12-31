@@ -341,6 +341,18 @@ export async function suggestInsteadOfPush(
   const body = inlineCommentBody({ id: `steward-${name}`, body: text, suggested_replacement: suggestion.replacement }, 'review');
   const [repository] = await store.pg.sql`SELECT * FROM repositories WHERE id = ${request.repository_id}`;
   if (!repository) return fail(404, 'repository_not_found');
+  // The gates are read once more right before the comment goes out, the same way they are read right before a push (#47):
+  // a pause added since the decision stops the comment, because a paused pull request gets nothing, suggestions included.
+  // The comment stays the one that was decided on. A gate that changed in the meantime does not turn this action into a
+  // push; the next round decides that again.
+  const fresh = await decideStewardAction(store, request);
+  if (fresh.mode === 'none') {
+    await recordStewardAction(store.pg.sql, request, 'denied', { refusal: fresh.refusal });
+    return { sent: false, error: 'paused' };
+  }
+  // The ledger names the refusal that stands now. Only a refusal can stand behind a suggestion that went out: when the
+  // gates now allow a push, the row keeps the refusal the comment was written for.
+  const refusal = fresh.mode === 'suggestion' ? fresh.refusal : decision.refusal;
   let sent: Awaited<ReturnType<typeof githubWrite>>;
   try {
     sent = await githubWrite(
@@ -370,11 +382,11 @@ export async function suggestInsteadOfPush(
     // The write exit says itself whether it could not confirm the write (`unknown: true`). Such a comment may have reached
     // GitHub, so the ledger says so, not that nothing was done. Every other error is a write that was not sent.
     const unknown = sent.unknown === true;
-    await recordStewardAction(store.pg.sql, request, unknown ? 'unknown' : 'denied', { refusal: decision.refusal });
+    await recordStewardAction(store.pg.sql, request, unknown ? 'unknown' : 'denied', { refusal });
     const result: StewardSuggestionResult = { sent: false, error: String(sent.error) };
     if (unknown) result.unknown = true;
     return result;
   }
-  await recordStewardAction(store.pg.sql, request, 'suggested', { refusal: decision.refusal });
+  await recordStewardAction(store.pg.sql, request, 'suggested', { refusal });
   return { sent: true };
 }
