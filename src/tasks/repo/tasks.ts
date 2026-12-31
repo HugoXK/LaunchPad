@@ -4,6 +4,7 @@ import type { OldRow } from '../../db/old-sql.js';
 import { appendHistory } from './history.js';
 import { guardChanged } from '../guard-state.js';
 import { at, oldRow } from './shape.js';
+import { withoutStewardMarker } from '../../steward/task-marker.js';
 
 // Writes of `tasks` (design/postgresql W2 §4.1). Columns derived from the row itself (queue ticket, run time, target
 // type) are kept by the `tasks_derive` trigger; the rows other tables get when a task is created or changes state
@@ -45,10 +46,20 @@ export interface InsertOptions {
   ignoreConflict?: boolean;
   /** The task record's contract; by default one made from the summary. */
   contract?: unknown;
+  /**
+   * Set by the steward trigger, the control plane's own: the task request keeps the steward marker in its input. Every
+   * other caller's input loses it, so that no agent, tool, repository or prompt can make a task a steward task.
+   */
+  steward?: boolean;
 }
 
 /** Creates a task with what comes with it (taskCreated). */
-export async function insertTask(store: Store, task: NewTask, options: InsertOptions = {}): Promise<boolean> {
+export async function insertTask(store: Store, given: NewTask, options: InsertOptions = {}): Promise<boolean> {
+  // The steward marker is the control plane's alone to set (see task-marker.ts). It is dropped before the row is written,
+  // so that a later rewrite of the input, which keeps what the row has, cannot bring it back.
+  const task: NewTask = !options.steward && given.kind === 'task.request' && given.input !== undefined
+    ? { ...given, input: withoutStewardMarker(given.input) }
+    : given;
   return store.pg.transaction(async sql => {
     const columns = Object.keys(task).filter(column => task[column] !== undefined);
     // The id is set once, here; every other column goes through the same conversion as an update.

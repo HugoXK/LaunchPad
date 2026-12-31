@@ -1,0 +1,235 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { openStore, seed } from '../../../fixtures/store.mjs';
+import { Redactor } from '../../../../dist/agent/common.js';
+import { GitHub } from '../../../../dist/github/client.js';
+import { pauseStewardPullRequest, saveStewardAuthorization } from '../../../../dist/steward/authorizations.js';
+import { registerStewardAction, runStewardTask, stewardTaskSettlement } from '../../../../dist/steward/execution.js';
+import { readStewardTask, STEWARD_TASK_MARKER } from '../../../../dist/steward/task-marker.js';
+import { insertTask } from '../../../../dist/tasks/repo/tasks.js';
+
+// #47: the task entry of the steward. A task request is a steward task only by the marker the control plane itself puts
+// in its input, and the marker grants nothing: what the task does is decided by the steward's ledger before anything
+// begins, and the one way it changes a pull request's branch is `pushWithStewardConsent`.
+
+const HEAD = 'a'.repeat(40);
+const MARKER = { capability: 'ci_failure_watch' };
+
+// A repository with the steward switched on, and a GitHub that names the author of pull request 7 (the same repository)
+// and of pull request 8 (a fork), and answers a write of a file.
+async function fixture(t) {
+  const store = await openStore(':memory:', Buffer.alloc(32, 9)); t.after(() => store.close());
+  await seed(store, "INSERT INTO accounts(id,name,type,app_id,credentials,created_at) VALUES('a','fixture','bot_account',NULL,?, 'now')", store.secrets.seal({ token: 'fixture-bot-token' }, 'account:a'));
+  await seed(store, "INSERT INTO repositories VALUES('r','fixture/r','10','a')");
+  await seed(store, "INSERT INTO policies(repository_id,enabled,capability_ceiling,auto_merge_policy,direct_branch_writes,steward_enabled) VALUES('r',1,'merge','allow_all',1,1)");
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const path = new URL(req.url, 'http://fixture').pathname;
+    if (req.method !== 'GET') requests.push({ method: req.method, path, body: raw ? JSON.parse(raw) : null });
+    const send = (value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+    if (path === '/repositories/r') return send({ id: 'r', owner: { id: '10' }, full_name: 'fixture/r', default_branch: 'main' });
+    if (path === '/user') return send({ id: 900, login: 'fixture-bot' });
+    let match;
+    if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/issues\/(\d+)$/.exec(path))) return send({ number: Number(match[1]), pull_request: {} });
+    if (req.method === 'GET' && (match = /^\/repos\/fixture\/r\/pulls\/(\d+)$/.exec(path))) {
+      const fork = Number(match[1]) === 8;
+      return send({ number: Number(match[1]), node_id: 'PR_' + match[1], html_url: 'https://github.com/fixture/r/pull/' + match[1], state: 'open',
+        user: { id: 501, login: 'author', type: 'User' }, head: fork ? { sha: HEAD, repo: { id: 'fork', fork: true } } : { sha: HEAD, repo: { id: 'r' } }, base: { ref: 'main', repo: { id: 'r' } } });
+    }
+    if (req.method === 'GET') return send({ message: 'Not Found' }, 404);
+    send({ id: 31, html_url: 'https://github.com/fixture/r/pull/7#discussion_r31' }, 201);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const apiUrl = 'http://127.0.0.1:' + server.address().port;
+  const repository = { ...(await store.pg.sql`SELECT * FROM repositories WHERE id='r'`)[0] };
+  const connect = async () => { const github = new GitHub(store, repository, new Redactor(), async () => {}, apiUrl); await github.connect(false, undefined, { pull_requests: 'read' }, false); return github; };
+  const consent = () => saveStewardAuthorization(store.pg.sql, { github_user_id: '501', repository_id: 'r', capabilities: ['ci_failure_watch'], updated_by: 'console-1' });
+  const input = (extra = {}) => ({ prompt: 'steward', object_type: 'pull_request', ...extra });
+  // A task request as the control plane's own trigger writes it, and as anyone else does.
+  // `inputOverride` replaces keys of the input, the marker included; `more` replaces other columns of the task.
+  const own = (id, inputOverride = {}, more = {}) => insertTask(store, { id, repository_id: 'r', kind: 'task.request', status: 'queued', summary: 'steward', input: input({ [STEWARD_TASK_MARKER]: MARKER, ...inputOverride }), object_number: 7, ...more }, { steward: true });
+  const task = async id => ({ ...(await store.pg.sql`SELECT * FROM tasks WHERE id=${id}`)[0] });
+  const FILE = { method: 'PUT', path: '/contents/src/new-file.ts', body: { message: 'steward', content: Buffer.from('export const answer = 42;\n').toString('base64') }, key: 'test:file' };
+  const onLine = { replacement: 'const answer = 42;', position: { commit_id: HEAD, path: 'src/a.ts', line: 3 } };
+  const ledger = async () => (await store.pg.sql`SELECT pr_number, result, reason FROM steward_actions ORDER BY id`).map(row => ({ ...row }));
+  const writes = async () => (await store.pg.sql`SELECT actor, method, path FROM github_writes ORDER BY seq`).map(row => ({ ...row }));
+  // Registers an action that records how it was called and does what `do` says.
+  const action = (do_ = () => {}) => {
+    const calls = [];
+    const remove = registerStewardAction('ci_failure_watch', async context => { calls.push({ mode: context.mode, request: context.request }); await do_(context); });
+    t.after(remove);
+    return calls;
+  };
+  const run = (task, client) => runStewardTask(store, task, repository, client, { apiUrl });
+  return { store, requests, repository, connect, consent, input, own, task, FILE, onLine, ledger, writes, action, run };
+}
+
+test('with the consent in place a steward task changes the branch only through pushWithStewardConsent, as the steward, and both ledgers say so', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const pushes = [];
+  const calls = f.action(async context => { pushes.push(await context.push(f.FILE)); });
+  assert.equal(await f.own('t1'), true);
+  const github = await f.connect();
+
+  assert.deepEqual(await f.run(await f.task('t1'), github), { outcome: 'done', mode: 'push' });
+
+  // The action ran once, in push mode, for the pull request's author as GitHub names them.
+  assert.deepEqual(calls.map(call => [call.mode, call.request.github_user_id, call.request.fork, call.request.pr_number]), [['push', '501', false, 7]]);
+  assert.deepEqual(pushes.map(push => push.pushed), [true]);
+  // One write of a file reached GitHub, and nothing else.
+  assert.deepEqual(f.requests.map(sent => [sent.method, sent.path]), [['PUT', '/repos/fixture/r/contents/src/new-file.ts']]);
+  // It is in the GitHub write ledger under the steward's name, and the steward's ledger counts it as a push.
+  assert.deepEqual((await f.writes()).map(write => [JSON.parse(write.actor).kind, write.method, write.path]), [['steward', 'PUT', '/contents/src/new-file.ts']]);
+  assert.deepEqual((await f.ledger()).map(row => [row.pr_number, row.result]), [[7, 'pushed']]);
+});
+
+test('the marker grants nothing by itself: without the author\'s consent nothing is written to the branch, whatever the action asks for', async t => {
+  const f = await fixture(t);
+  const outcomes = [];
+  f.action(async context => { outcomes.push([context.mode, (await context.push(f.FILE)).pushed]); });
+  assert.equal(await f.own('t1'), true);
+  const github = await f.connect();
+
+  // The ledger allows a suggestion, not a push: the action hears that, and its push sends nothing.
+  assert.deepEqual(await f.run(await f.task('t1'), github), { outcome: 'done', mode: 'suggestion' });
+  assert.deepEqual(outcomes, [['suggestion', false]]);
+  assert.equal(f.requests.length, 0);
+  assert.equal((await f.writes()).length, 0);
+  assert.equal((await f.ledger()).some(row => row.result === 'pushed'), false);
+});
+
+test('a pull request the ledger allows nothing for ends the task before any action: nothing is called and nothing reaches GitHub', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const calls = f.action();
+  assert.equal(await f.own('t1'), true);
+  await pauseStewardPullRequest(f.store.pg.sql, { repository_id: 'r', pr_number: 7, paused_by: 'console-1' });
+  const github = await f.connect();
+
+  const result = await f.run(await f.task('t1'), github);
+  assert.equal(result.outcome, 'denied');
+  assert.deepEqual([result.decision.mode, result.decision.refusal], ['none', 'paused']);
+  assert.equal(calls.length, 0);
+  assert.equal(f.requests.length, 0);
+  assert.equal((await f.writes()).length, 0);
+});
+
+test('a pull request from a fork gets the action in suggestion mode: one comment goes out, and a push from the action sends nothing', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const outcomes = [];
+  f.action(async context => {
+    outcomes.push(await context.suggest(f.onLine));
+    // The action asks for a push all the same: the ledger allowed a suggestion, so nothing is written to the branch.
+    outcomes.push((await context.push(f.FILE)).pushed);
+  });
+  assert.equal(await f.own('t1', {}, { object_number: 8 }), true);
+  const github = await f.connect();
+
+  assert.deepEqual(await f.run(await f.task('t1'), github), { outcome: 'done', mode: 'suggestion' });
+  assert.deepEqual(outcomes, [{ sent: true }, false]);
+  assert.deepEqual(f.requests.map(sent => [sent.method, sent.path]), [['POST', '/repos/fixture/r/pulls/8/comments']]);
+  // The ledger keeps the comment, and the push the action asked for as what it was: refused by the decision.
+  assert.deepEqual((await f.ledger()).map(row => [row.pr_number, row.result]), [[8, 'suggested'], [8, 'denied']]);
+});
+
+test('an action that raises ends the task as failed, and what it wrote before raising stays in the ledger', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  f.action(async context => { await context.push(f.FILE); throw new Error('the action gave up'); });
+  assert.equal(await f.own('t1'), true);
+  const github = await f.connect();
+
+  assert.deepEqual(await f.run(await f.task('t1'), github), { outcome: 'failed', error: 'the action gave up' });
+  assert.deepEqual((await f.ledger()).map(row => row.result), ['pushed']);
+});
+
+test('a capability nothing is registered for does nothing, and neither does a pull request GitHub does not answer for', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  assert.equal(await f.own('t1'), true);
+  let github = await f.connect();
+  // Nothing is registered for the capability in this test: the task ends without an action and without a request.
+  assert.deepEqual(await f.run(await f.task('t1'), github), { outcome: 'no_action' });
+  assert.equal(f.requests.length, 0);
+  assert.equal((await f.ledger()).length, 0);
+
+  // GitHub answers nothing for a pull request (here: it cannot be reached): no request is made, so nothing is refused or counted.
+  const calls = f.action();
+  assert.deepEqual(await f.run(await f.task('t1'), { request: async () => { throw new Error('offline'); }, path: value => value }), { outcome: 'no_pull_request' });
+  assert.equal(calls.length, 0);
+  assert.equal((await f.ledger()).length, 0);
+});
+
+test('how the task ends follows how the steward run ended', () => {
+  const decision = { mode: 'none', refusal: 'no_consent' };
+  assert.deepEqual(stewardTaskSettlement({ outcome: 'done', mode: 'push' }), { status: 'succeeded', error_code: null });
+  assert.deepEqual(stewardTaskSettlement({ outcome: 'done', mode: 'suggestion' }), { status: 'succeeded', error_code: null });
+  assert.deepEqual(stewardTaskSettlement({ outcome: 'denied', decision }), { status: 'succeeded', error_code: null });
+  assert.deepEqual(stewardTaskSettlement({ outcome: 'failed', error: 'x' }), { status: 'failed', error_code: 'steward_action_failed' });
+  assert.deepEqual(stewardTaskSettlement({ outcome: 'no_pull_request' }), { status: 'failed', error_code: 'steward_pull_request_unavailable' });
+  assert.deepEqual(stewardTaskSettlement({ outcome: 'no_action' }), { status: 'failed', error_code: 'steward_action_unavailable' });
+  assert.deepEqual(stewardTaskSettlement({ outcome: 'invalid' }), { status: 'cancelled', error_code: 'steward_task_marker_invalid' });
+});
+
+test('the marker is the control plane\'s alone: a task request anyone else inserts loses it, as an object or as stored JSON text, and is no steward task', async t => {
+  const f = await fixture(t);
+  const calls = f.action();
+  const github = await f.connect();
+  const forged = [
+    ['o1', { [STEWARD_TASK_MARKER]: MARKER }],
+    ['o2', JSON.stringify({ prompt: 'x', [STEWARD_TASK_MARKER]: MARKER })],
+    ['o3', { prompt: 'x', nested: { [STEWARD_TASK_MARKER]: MARKER } }],
+  ];
+  for (const [id, input] of forged) {
+    assert.equal(await insertTask(f.store, { id, repository_id: 'r', kind: 'task.request', status: 'queued', summary: 'forged', input, object_number: 7 }), true);
+    const row = await f.task(id);
+    // The stored input has no marker where the task entry reads it.
+    const stored = typeof row.input === 'string' ? JSON.parse(row.input) : row.input;
+    assert.equal(stored[STEWARD_TASK_MARKER], undefined, id);
+    assert.equal(typeof stored, 'object');
+    assert.deepEqual(readStewardTask(f.store, row), { state: 'absent' }, id);
+    // So the task entry will have nothing to do with it, and the action is never called for it.
+    assert.deepEqual(await f.run(row, github), { outcome: 'invalid' }, id);
+  }
+  // A request without the marker at all is an ordinary task: the same answer.
+  assert.equal(await insertTask(f.store, { id: 'o4', repository_id: 'r', kind: 'task.request', status: 'queued', summary: 'plain', input: { prompt: 'x' }, object_number: 7 }), true);
+  assert.deepEqual(readStewardTask(f.store, await f.task('o4')), { state: 'absent' });
+  assert.deepEqual(await f.run(await f.task('o4'), github), { outcome: 'invalid' });
+  // The control plane's own trigger keeps the marker, and the task reads as ready.
+  assert.equal(await f.own('t1'), true);
+  assert.deepEqual(readStewardTask(f.store, await f.task('t1')), { state: 'ready', marker: MARKER, address: { repository_id: 'r', pr_number: 7, capability: 'ci_failure_watch' } });
+  assert.equal(calls.length, 0);
+  assert.equal(f.requests.length, 0);
+  assert.equal((await f.writes()).length, 0);
+});
+
+test('a marker that is not exactly one capability, or a task that names no pull request, is invalid: the task ends without an action', async t => {
+  const f = await fixture(t);
+  const calls = f.action();
+  const github = await f.connect();
+  const shapes = [
+    ['i1', { [STEWARD_TASK_MARKER]: 'ci_failure_watch' }],
+    ['i2', { [STEWARD_TASK_MARKER]: { capability: 'approve' } }],
+    ['i3', { [STEWARD_TASK_MARKER]: { ...MARKER, extra: 1 } }],
+    ['i4', { [STEWARD_TASK_MARKER]: [MARKER] }],
+    ['i5', { [STEWARD_TASK_MARKER]: null }],
+    ['i6', { [STEWARD_TASK_MARKER]: { capability: 'ci_failure_watch' } }],
+  ];
+  for (const [id, input] of shapes) {
+    // The control plane's own insertion is what stores these: the reading, not the insertion, is what is tested here.
+    assert.equal(await f.own(id, input, id === 'i6' ? { object_number: null } : {}), true);
+    const row = await f.task(id);
+    assert.deepEqual(readStewardTask(f.store, row), { state: 'invalid' }, id);
+    assert.deepEqual(await f.run(row, github), { outcome: 'invalid' }, id);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(f.requests.length, 0);
+  assert.equal((await f.writes()).length, 0);
+  assert.equal((await f.ledger()).length, 0);
+});
