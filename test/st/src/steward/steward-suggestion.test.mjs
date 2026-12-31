@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { openStore, seed } from '../../../fixtures/store.mjs';
 import { TaskError } from '../../../../dist/agent/common.js';
-import { decideStewardAction, pauseStewardPullRequest, saveStewardAuthorization, stewardRefusalText, suggestInsteadOfPush } from '../../../../dist/steward/authorizations.js';
+import { assessStewardAction, decideStewardAction, pauseStewardPullRequest, revokeStewardAuthorization, saveStewardAuthorization, stewardRefusalText, suggestInsteadOfPush } from '../../../../dist/steward/authorizations.js';
 
 // #47: when the steward may not push, it leaves one suggestion comment instead, through the one controlled GitHub write,
 // and sends nothing else. The comment never says which gate is missing.
@@ -182,6 +182,52 @@ test('a suggestion is left only for a refusal, as a reply or on a line, and only
   assert.deepEqual(f.requests.map(sent => [sent.path, sent.body.in_reply_to, 'commit_id' in sent.body]), [['/repos/fixture/r/pulls/7/comments', 31, false], ['/repos/fixture/r/pulls/8/comments', 32, false]]);
   assert.ok(f.requests[0].body.body.includes('```suggestion\nconst answer = 42;\n```'));
   assert.ok(!f.requests[1].body.body.includes('suggestion'), f.requests[1].body.body);
+});
+
+test('a pause added after the decision stops the comment: nothing reaches GitHub and the ledger keeps one row', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request({ fork: true });
+  const decision = await decideStewardAction(f.store, request);
+  assert.equal(decision.refusal, 'fork_pull_request');
+  // The pull request is paused between the decision and the comment.
+  await pauseStewardPullRequest(f.store.pg.sql, { repository_id: 'r', pr_number: 7, paused_by: 'console-1' });
+  assert.deepEqual(await f.suggest(request, decision), { sent: false, error: 'paused' });
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(await f.ledger(), [{ pr_number: 7, result: 'denied', reason: 'paused' }]);
+  assert.deepEqual(await f.writes(), []);
+});
+
+test('a pull request paused before the decision gets nothing, as before', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request({ fork: true });
+  await pauseStewardPullRequest(f.store.pg.sql, { repository_id: 'r', pr_number: 7, paused_by: 'console-1' });
+  assert.deepEqual(await assessStewardAction(f.store, request), { mode: 'none', refusal: 'paused', code: null });
+  assert.deepEqual(await f.ledger(), [{ pr_number: 7, result: 'denied', reason: 'paused' }]);
+  assert.deepEqual(f.requests, []);
+});
+
+test('a gate that changed after the decision does not stop the comment, and the ledger names the refusal that stands now', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request({ fork: true });
+  const decision = await decideStewardAction(f.store, request);
+  // Between the decision and the comment, the person withdraws their consent.
+  await revokeStewardAuthorization(f.store.pg.sql, '501', 'r');
+  assert.deepEqual(await f.suggest(request, decision), { sent: true });
+  assert.deepEqual(await f.ledger(), [{ pr_number: 7, result: 'suggested', reason: 'no_authorization' }]);
+});
+
+test('when the gates allow a push by the time the comment goes out, the comment still goes out and keeps its first reason', async t => {
+  const f = await fixture(t);
+  const request = f.request();
+  const decision = await decideStewardAction(f.store, request);
+  assert.equal(decision.refusal, 'no_authorization');
+  // The person gives their consent between the decision and the comment. This action stays a suggestion; a later round pushes.
+  await f.consent();
+  assert.deepEqual(await f.suggest(request, decision), { sent: true });
+  assert.deepEqual(await f.ledger(), [{ pr_number: 7, result: 'suggested', reason: 'no_authorization' }]);
 });
 
 // The ledger row of the last suggestion, with the code the write exit raised, if it raised one of the fixed codes.
