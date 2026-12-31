@@ -5,6 +5,8 @@ import { inlineCommentBody } from '../github/inline-comment.js';
 import { githubWrite } from '../github/write.js';
 import { readPolicy } from '../projects/repo/configuration.js';
 import type { Row, Store } from '../storage/database.js';
+import { refusedByStewardBudgets, STEWARD_BREAKER_PAUSED_BY, STEWARD_BREAKER_TRIPPED } from './limits.js';
+import type { StewardBudgetRefusal } from './limits.js';
 
 /** What a person may let the steward do on their own pull requests. Each one is consented to on its own. */
 export const STEWARD_CAPABILITIES = ['ci_failure_watch', 'conflict_sync', 'simple_review_fix'] as const;
@@ -16,9 +18,13 @@ export type StewardCapability = typeof STEWARD_CAPABILITIES[number];
  */
 export const STEWARD_UNAUTHORIZED = 'steward_unauthorized';
 
-/** Why the steward may not push. The ledger keeps the reason that came first, in the order the gates are read. */
+/**
+ * Why the steward did nothing, or why it left a suggestion instead of a push. The ledger keeps the reason that came first,
+ * in the order the gates are read. A budget that is used up is a reason of its own.
+ */
 // `write_error`: the write exit raised instead of returning, so whether the write reached GitHub is not known.
-export type StewardRefusal = 'paused' | 'steward_disabled' | 'no_authorization' | 'fork_pull_request' | 'write_error';
+export type StewardRefusal = 'paused' | 'steward_disabled' | 'no_authorization' | 'fork_pull_request' | 'write_error'
+  | StewardBudgetRefusal;
 
 /**
  * The refusals of the write exit that are known to have left nothing written and that reach the steward as a raised error.
@@ -219,13 +225,42 @@ export async function recordStewardAction(
 }
 
 /**
+ * Records that a request got nothing because a budget is used up. For the run of failures, the pull request is paused in
+ * the same transaction: from then on the steward leaves it alone, and only a person resumes it (#47). The pause is what
+ * keeps the steward off the pull request; the ledger row is where the count of failures starts again once it is resumed.
+ */
+async function recordBudgetRefusal(
+  store: Store,
+  request: StewardRequest,
+  refusal: StewardBudgetRefusal,
+  detail: { head_sha?: string | null; scope_tags?: readonly string[] } = {},
+): Promise<void> {
+  await store.pg.transaction(async sql => {
+    if (refusal === STEWARD_BREAKER_TRIPPED) {
+      await pauseStewardPullRequest(sql, { repository_id: request.repository_id, pr_number: request.pr_number, paused_by: STEWARD_BREAKER_PAUSED_BY });
+    }
+    await recordStewardAction(sql, request, 'denied', { refusal, ...detail });
+  });
+}
+
+/**
  * What a new request gets. A request that may push goes on to the caller. One that gets a suggestion goes on to whoever
  * leaves the comment, which writes the ledger row once the comment is out. A paused pull request gets nothing, so its
- * row is written here: the ledger then says why the steward did nothing.
+ * row is written here: the ledger then says why the steward did nothing. The same goes for a request that used up a budget.
  */
 export async function assessStewardAction(store: Store, request: StewardRequest): Promise<StewardDecision> {
   const decision = await decideStewardAction(store, request);
-  if (decision.mode === 'none') await recordStewardAction(store.pg.sql, request, 'denied', { refusal: decision.refusal });
+  if (decision.mode === 'none') {
+    await recordStewardAction(store.pg.sql, request, 'denied', { refusal: decision.refusal });
+    return decision;
+  }
+  // The gates passed. The budgets are read before anything begins: a pull request that used up its day, or that is paused
+  // by its own failures, gets nothing, and neither does a push when the repository used up its hour.
+  const refusal = await refusedByStewardBudgets(store.pg.sql, request, { pushing: decision.mode === 'push' });
+  if (refusal) {
+    await recordBudgetRefusal(store, request, refusal);
+    return { mode: 'none', refusal, code: null };
+  }
   return decision;
 }
 
@@ -246,6 +281,13 @@ export async function pushWithStewardConsent<T>(
   if (decision.mode !== 'push') {
     await recordStewardAction(store.pg.sql, request, 'denied', { refusal: decision.refusal, ...change });
     return { pushed: false, decision };
+  }
+  // The budgets are read here too, right before the push: one that would be the repository's next push past its hour is
+  // not made, and a pull request that used up its day or is paused by its failures is not pushed to either.
+  const refusal = await refusedByStewardBudgets(store.pg.sql, request, { pushing: true });
+  if (refusal) {
+    await recordBudgetRefusal(store, request, refusal, change);
+    return { pushed: false, decision: { mode: 'none', refusal, code: null } };
   }
   return { pushed: true, value: await push() };
 }
