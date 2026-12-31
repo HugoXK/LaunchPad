@@ -217,10 +217,15 @@ test('a push is not made once the repository used up its hour, although the gate
   const push = async () => { pushes++; return 'pushed'; };
   const change = { head_sha: 'a'.repeat(40), scope_tags: ['tests'] };
   assert.deepEqual(await pushWithStewardConsent(f.store, f.request(), push, change), { pushed: true, value: 'pushed' });
-  await f.rows(10, 'pushed', { pr: 8 });
+  // Nine more pushes of the repository in the same hour, on another pull request. With the one just made that is the hour's
+  // ten: the next push is not made, although the gates passed a moment earlier.
+  await f.rows(9, 'pushed', { pr: 8 });
   assert.deepEqual(await pushWithStewardConsent(f.store, f.request(), push, change), { pushed: false, decision: { mode: 'none', refusal: 'hourly_push_budget_exhausted', code: null } });
   assert.equal(pushes, 1);
-  assert.deepEqual((await f.ledger()).slice(-1), [{ pr_number: 7, result: 'denied', reason: 'hourly_push_budget_exhausted', head_sha: 'a'.repeat(40), scope_tags: ['tests'] }]);
+  assert.deepEqual((await f.ledger()).filter(row => row.pr_number === 7), [
+    { pr_number: 7, result: 'pushed', reason: null, head_sha: 'a'.repeat(40), scope_tags: ['tests'] },
+    { pr_number: 7, result: 'denied', reason: 'hourly_push_budget_exhausted', head_sha: 'a'.repeat(40), scope_tags: ['tests'] },
+  ]);
 });
 
 test('actions one after another never go past the day of their pull request, with no second read before a comment', async t => {

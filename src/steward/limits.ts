@@ -1,3 +1,4 @@
+import postgres from 'postgres';
 import type { Queryable } from '../db/database.js';
 import type { Row } from '../storage/database.js';
 import type { StewardRequest } from './authorizations.js';
@@ -20,6 +21,28 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 /**
+ * How long a push waits for the lock of its repository's hour (#572). The lock is held only while the hour is counted and the
+ * row of one push is written, so a wait this long means something is wrong; the push is then refused rather than made
+ * without knowing the hour. It is set on the transaction alone, so a deployment's statement timeout does not decide it.
+ */
+export const STEWARD_LOCK_TIMEOUT_MS = 5_000;
+
+const LOCK_HELD_TOO_LONG = '55P03'; // lock_not_available: PostgreSQL's answer when lock_timeout runs out.
+
+/** Whether a database error says that the lock of the hour was not had in time, and nothing else went wrong. */
+export const isStewardLockTimeout = (error: unknown): boolean =>
+  error instanceof postgres.PostgresError && error.code === LOCK_HELD_TOO_LONG;
+
+/**
+ * The lock of one repository's hour, taken for the rest of the transaction. Every push of the repository takes it before
+ * its hour is counted, so pushes made at the same moment are counted one after another: the first sees the rows of none of
+ * the others, and each one after sees the rows of those before it.
+ */
+export function lockStewardHour(sql: Queryable, repositoryId: string): Promise<unknown> {
+  return sql`SELECT pg_advisory_xact_lock(hashtextextended(${'steward-hour:' + repositoryId}, 0))`;
+}
+
+/**
  * Why the steward did nothing although the gates passed. Each names the one budget that was used up; when several are,
  * the one read first is named.
  */
@@ -29,7 +52,12 @@ export type StewardBudgetRefusal =
   /** The pull request already got as many actions as a day allows. */
   | 'daily_action_budget_exhausted'
   /** The pull request is paused by its own failed actions, until a person resumes it. */
-  | 'failure_breaker_tripped';
+  | 'failure_breaker_tripped'
+  /**
+   * The repository's hour could not be read in time: another push of the repository held the lock longer than a push waits
+   * for it. The hour may or may not be used up; the push is not made because that could not be told.
+   */
+  | 'hourly_push_budget_unconfirmed';
 
 /** The reason of the ledger row that says the steward stopped because of consecutive failures. */
 export const STEWARD_BREAKER_TRIPPED = 'failure_breaker_tripped';
@@ -123,8 +151,9 @@ export async function readStewardBudgets(
 /**
  * Why the steward must do nothing about this pull request although the gates passed, or null when it may go on. The budgets
  * are read once, now. A pull request paused by its failures comes first, then its day, then the repository's hour; the
- * hour counts pushes alone, so it is read only for an action that would push. The ledger is read before the push and not
- * locked: pushes made at the same moment on other pull requests of the repository do not see one another here.
+ * hour counts pushes alone, so it is read only for an action that would push. The ledger is read once more under the lock
+ * of the repository's hour right before a push (`pushWithStewardConsent`): pushes made at the same moment on other pull
+ * requests of the repository see one another there, and only there.
  */
 export async function refusedByStewardBudgets(
   sql: Queryable,
