@@ -5,7 +5,7 @@ import { inlineCommentBody } from '../github/inline-comment.js';
 import { githubWrite } from '../github/write.js';
 import { readPolicy } from '../projects/repo/configuration.js';
 import type { Row, Store } from '../storage/database.js';
-import { isStewardLockTimeout, lockStewardHour, refusedByStewardBudgets, STEWARD_BREAKER_PAUSED_BY, STEWARD_BREAKER_TRIPPED, STEWARD_LOCK_TIMEOUT_MS } from './limits.js';
+import { lockStewardHour, refusedByStewardBudgets, StewardLockWaitEnded, STEWARD_BREAKER_PAUSED_BY, STEWARD_BREAKER_TRIPPED, STEWARD_LOCK_TIMEOUT_MS } from './limits.js';
 import type { StewardBudgetRefusal } from './limits.js';
 
 /** What a person may let the steward do on their own pull requests. Each one is consented to on its own. */
@@ -262,7 +262,24 @@ async function recordBudgetRefusalOn(
   await recordStewardAction(sql, request, 'denied', { refusal, ...detail });
 }
 
+/**
+ * Records a budget refusal on its own, as `assessStewardAction` does when a request arrives. The transaction takes the lock
+ * of the repository's hour first, so that a run of failures ended here and the reservations of the same repository are
+ * ordered: each one sees the pause the other wrote. When the wait for the lock ends without it, the refusal is recorded
+ * without the lock. The pull request is paused all the same; only its order against the reservations of that moment is
+ * then not guaranteed.
+ */
 async function recordBudgetRefusal(store: Store, request: StewardRequest, refusal: StewardBudgetRefusal, detail: StewardChange = {}): Promise<void> {
+  try {
+    await store.pg.transaction(async sql => {
+      await sql.unsafe(`SET LOCAL lock_timeout = ${STEWARD_LOCK_TIMEOUT_MS}`);
+      await lockStewardHour(sql, request.repository_id);
+      await recordBudgetRefusalOn(sql, request, refusal, detail);
+    });
+    return;
+  } catch (error) {
+    if (!(error instanceof StewardLockWaitEnded)) throw error;
+  }
   await store.pg.transaction(sql => recordBudgetRefusalOn(sql, request, refusal, detail));
 }
 
@@ -292,18 +309,22 @@ export type StewardPushOutcome<T> = { pushed: false; decision: StewardDecision }
 /** What the steward would change on the pull request: the commit its change is based on, and what the change touches. */
 type StewardChange = { head_sha?: string | null; scope_tags?: readonly string[] };
 
-/** One push of the repository's hour, reserved before it is made: the row that will say how it ended, or the refusal that stopped it. */
-type StewardPushReservation = { id: number } | { refusal: StewardBudgetRefusal };
+/** One push of the repository's hour, reserved before it is made: the row that will say how it ended, or the decision that stopped it. */
+type StewardPushReservation = { id: number } | { decision: StewardDecision };
 
 /**
- * Reserves one push of the repository's hour (#572). One transaction takes the lock of the hour, reads the budgets and writes
- * the row of this push. Under the lock, pushes that start at the same moment on other pull requests of the repository are
- * counted one after another, so the push that would pass the hour's limit is refused and never made. A refusal is recorded in
- * the same transaction. Otherwise the row of the push is written with its result still unknown: a push that may reach GitHub
- * counts against every budget from the moment it is about to be made, so a push that takes long, or a process that stops
- * during one, leaves nothing to guess at. The lock is released when the transaction ends, before the push runs: no lock is
- * held across a push. When the lock cannot be had in time, nothing is read: the hour could not be told, so the push is
- * refused and the refusal is recorded on its own.
+ * Reserves one push of the repository's hour (#572). One transaction takes the lock of the hour, reads the budgets, reads
+ * the gates again and writes the row of this push. Under the lock, pushes that start at the same moment on other pull
+ * requests of the repository are counted one after another, so the push that would pass the hour's limit is refused and
+ * never made. A refusal is recorded in the same transaction. Otherwise the row of the push is written with its result still
+ * unknown: a push that may reach GitHub counts against every budget from the moment it is about to be made, so a push that
+ * takes long, or a process that stops during one, leaves nothing to guess at. The lock is released when the transaction ends,
+ * before the push runs: no lock is held across a push. When the lock cannot be had in time, nothing is read: the hour could
+ * not be told, so the push is refused and the refusal is recorded on its own.
+ *
+ * The gates are read after the lock was taken, although they were read before the wait for it as well. Whatever was
+ * committed while this push waited, a pause, a withdrawn consent, a steward switched off or the breaker tripping for the
+ * same pull request, is then seen before the push is reserved, and stops it.
  */
 async function reserveStewardPush(store: Store, request: StewardRequest, change: StewardChange): Promise<StewardPushReservation> {
   try {
@@ -313,15 +334,21 @@ async function reserveStewardPush(store: Store, request: StewardRequest, change:
       const refusal = await refusedByStewardBudgets(sql, request, { pushing: true });
       if (refusal) {
         await recordBudgetRefusalOn(sql, request, refusal, change);
-        return { refusal };
+        return { decision: { mode: 'none', refusal, code: null } satisfies StewardDecision };
+      }
+      // `store.pg.sql` is the transaction's own connection here, so the gates are read under the lock.
+      const gate = await decideStewardAction(store, request);
+      if (gate.mode !== 'push') {
+        await recordStewardAction(sql, request, 'denied', { refusal: gate.refusal, ...change });
+        return { decision: gate };
       }
       return { id: await recordStewardAction(sql, request, 'unknown', { refusal: 'push_in_flight', write_kind: 'push', ...change }) };
     });
   } catch (error) {
-    if (!isStewardLockTimeout(error)) throw error;
+    if (!(error instanceof StewardLockWaitEnded)) throw error;
     const refusal = 'hourly_push_budget_unconfirmed';
     await recordStewardAction(store.pg.sql, request, 'denied', { refusal, ...change });
-    return { refusal };
+    return { decision: { mode: 'none', refusal, code: null } satisfies StewardDecision };
   }
 }
 
@@ -349,9 +376,9 @@ async function settleStewardPush(store: Store, id: number, end: StewardPushEnd):
 
 /**
  * Runs a push only while the consent still holds at the moment it is about to happen, and only while the budgets allow it.
- * The gates are read again here, right before `push` runs: a consent withdrawn, a steward switched off or a pause added
- * since the action began stops the push, and the stop goes to the ledger with its reason. A push that is not allowed never
- * calls `push`.
+ * The gates are read before the wait for the lock of the hour, which refuses most requests at once, and again under that
+ * lock, right before the row of the push is written: a consent withdrawn, a steward switched off or a pause added while
+ * the push waited stops it, and the stop goes to the ledger with its reason. A push that is not allowed never calls `push`.
  *
  * The budgets are read under the lock of the repository's hour, and the row of the push is written before the push (#572),
  * so pushes that start at the same moment on different pull requests cannot both take the hour's last place. The row is
@@ -371,7 +398,7 @@ export async function pushWithStewardConsent<T>(
     return { pushed: false, decision };
   }
   const reserved = await reserveStewardPush(store, request, change);
-  if ('refusal' in reserved) return { pushed: false, decision: { mode: 'none', refusal: reserved.refusal, code: null } };
+  if ('decision' in reserved) return { pushed: false, decision: reserved.decision };
   try {
     const value = await push();
     // The push returned. Its row says so; if the row cannot be changed, it stays unknown, which counts against every budget.

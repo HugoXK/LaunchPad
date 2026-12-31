@@ -23,23 +23,41 @@ const DAY_MS = 24 * HOUR_MS;
 /**
  * How long a push waits for the lock of its repository's hour (#572). The lock is held only while the hour is counted and the
  * row of one push is written, so a wait this long means something is wrong; the push is then refused rather than made
- * without knowing the hour. It is set on the transaction alone, so a deployment's statement timeout does not decide it.
+ * without knowing the hour. The wait ends when this time runs out, or sooner when the deployment's statement timeout is the
+ * shorter one: that timeout then cancels the statement that waits for the lock.
  */
 export const STEWARD_LOCK_TIMEOUT_MS = 5_000;
 
-const LOCK_HELD_TOO_LONG = '55P03'; // lock_not_available: PostgreSQL's answer when lock_timeout runs out.
+const LOCK_NOT_AVAILABLE_IN_TIME = '55P03'; // lock_not_available: PostgreSQL's answer when lock_timeout runs out.
+const STATEMENT_CANCELLED = '57014'; // query_canceled: PostgreSQL's answer when statement_timeout runs out first.
 
-/** Whether a database error says that the lock of the hour was not had in time, and nothing else went wrong. */
-export const isStewardLockTimeout = (error: unknown): boolean =>
-  error instanceof postgres.PostgresError && error.code === LOCK_HELD_TOO_LONG;
+/**
+ * Thrown in place of the database's error when the wait for the lock of the hour ended without the lock: `lock_timeout` ran
+ * out, or a shorter statement timeout cancelled the statement. Only the lock statement's own error is replaced, so a
+ * statement that failed or was cancelled after the lock was taken is never taken for this.
+ */
+export class StewardLockWaitEnded extends Error {
+  constructor(readonly databaseError: unknown) {
+    super('steward_hour_lock_wait_ended');
+  }
+}
+
+const endedTheWaitForTheLock = (error: unknown): boolean =>
+  error instanceof postgres.PostgresError && (error.code === LOCK_NOT_AVAILABLE_IN_TIME || error.code === STATEMENT_CANCELLED);
 
 /**
  * The lock of one repository's hour, taken for the rest of the transaction. Every push of the repository takes it before
  * its hour is counted, so pushes made at the same moment are counted one after another: the first sees the rows of none of
- * the others, and each one after sees the rows of those before it.
+ * the others, and each one after sees the rows of those before it. When the lock is not had in time, `StewardLockWaitEnded`
+ * is thrown: the transaction is then to be rolled back, and nothing in it was read or written after the lock statement.
  */
-export function lockStewardHour(sql: Queryable, repositoryId: string): Promise<unknown> {
-  return sql`SELECT pg_advisory_xact_lock(hashtextextended(${'steward-hour:' + repositoryId}, 0))`;
+export async function lockStewardHour(sql: Queryable, repositoryId: string): Promise<void> {
+  try {
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${'steward-hour:' + repositoryId}, 0))`;
+  } catch (error) {
+    if (!endedTheWaitForTheLock(error)) throw error;
+    throw new StewardLockWaitEnded(error);
+  }
 }
 
 /**
@@ -54,8 +72,9 @@ export type StewardBudgetRefusal =
   /** The pull request is paused by its own failed actions, until a person resumes it. */
   | 'failure_breaker_tripped'
   /**
-   * The repository's hour could not be read in time: another push of the repository held the lock longer than a push waits
-   * for it. The hour may or may not be used up; the push is not made because that could not be told.
+   * The repository's hour could not be read in time: another transaction of the repository held the lock longer than a push
+   * waits for it, or the deployment's statement timeout, when it is the shorter one, cancelled that wait. The hour may or
+   * may not be used up; the push is not made because that could not be told.
    */
   | 'hourly_push_budget_unconfirmed';
 
