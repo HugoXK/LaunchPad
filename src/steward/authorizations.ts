@@ -192,10 +192,22 @@ export type StewardOutcome = 'denied' | 'suggested' | 'cancelled' | 'unknown' | 
 
 const comesFromARefusal = (outcome: StewardOutcome): boolean => outcome === 'denied' || outcome === 'suggested' || outcome === 'cancelled' || outcome === 'unknown';
 
+/** What the steward wrote on a pull request: a push to its branch, or the suggestion comment left in place of a push. */
+export const STEWARD_WRITE_KINDS = ['push', 'comment'] as const;
+export type StewardWriteKind = (typeof STEWARD_WRITE_KINDS)[number];
+
+/**
+ * The outcomes that describe a write the steward made, or tried to make. Such a row says what the write was, so that the
+ * budgets can tell a push whose fate is unknown from a comment whose fate is unknown. A refusal, a cancellation and an
+ * allowance describe no write: nothing was written when they were recorded.
+ */
+const describesAWrite = (outcome: StewardOutcome): boolean => outcome === 'suggested' || outcome === 'unknown' || outcome === 'pushed' || outcome === 'failed';
+
 /**
  * Writes one row to the ledger, so the reason a person was not helped is on record. A row that says nothing was done,
  * that a suggestion or a cancellation took the place of a push, or that a write was sent in place of a push and its result
- * is unknown, names the refusal it came from; every other row names none. An unknown row may also keep the code of a
+ * is unknown, names the refusal it came from; every other row names none. A row that describes a write also says what
+ * that write was, a push or a comment; every other row leaves that unsaid. An unknown row may also keep the code of a
  * refusal the write exit raised, when that code is one of the fixed few known to have left nothing written.
  */
 export async function recordStewardAction(
@@ -206,19 +218,25 @@ export async function recordStewardAction(
     refusal?: StewardRefusal | null; head_sha?: string | null; scope_tags?: readonly string[];
     /** The write exit's own code, kept only on an unknown write that came from a raised refusal. */
     write_refusal_code?: StewardWriteRefusalCode | null;
+    /** What the write was. Required on a row that describes a write, and absent from every other row. */
+    write_kind?: StewardWriteKind | null;
   } = {},
 ): Promise<number> {
   assertPullRequest(request);
   const refusal = detail.refusal ?? null;
   const code = detail.write_refusal_code ?? null;
+  const write = detail.write_kind ?? null;
   if (comesFromARefusal(outcome) !== (refusal !== null)) return fail(400, 'invalid_steward_outcome');
   if (code !== null && (outcome !== 'unknown' || refusal !== 'write_error' || !STEWARD_WRITE_REFUSAL_CODES.includes(code))) {
     return fail(400, 'invalid_steward_outcome');
   }
+  if (describesAWrite(outcome) !== (write !== null) || (write !== null && !STEWARD_WRITE_KINDS.includes(write))) {
+    return fail(400, 'invalid_steward_outcome');
+  }
   const [row] = await sql`INSERT INTO steward_actions
-      (repository_id, pr_number, kind, github_user_id, head_sha, scope_tags, result, reason, write_refusal_code)
+      (repository_id, pr_number, kind, github_user_id, head_sha, scope_tags, result, reason, write_refusal_code, write_kind)
     VALUES (${request.repository_id}, ${request.pr_number}, ${request.capability}, ${request.github_user_id},
-      ${detail.head_sha ?? null}, ${sql.json(detail.scope_tags ?? [])}, ${outcome}, ${refusal}, ${code})
+      ${detail.head_sha ?? null}, ${sql.json(detail.scope_tags ?? [])}, ${outcome}, ${refusal}, ${code}, ${write})
     RETURNING id`;
   if (!row) return fail(500, 'steward_action_not_recorded');
   return Number(row.id);
@@ -374,7 +392,7 @@ export async function suggestInsteadOfPush(
     // The code of the error is kept only when it is one of the fixed few that the write exit raises when nothing was
     // written, so a later reader can tell this row from a comment that may be out.
     const code = writeRefusalCodeOf(error);
-    try { await recordStewardAction(store.pg.sql, request, 'unknown', { refusal: 'write_error', write_refusal_code: code }); }
+    try { await recordStewardAction(store.pg.sql, request, 'unknown', { refusal: 'write_error', write_refusal_code: code, write_kind: 'comment' }); }
     catch { /* The write exit's error is the one to report. */ }
     throw error;
   }
@@ -382,11 +400,11 @@ export async function suggestInsteadOfPush(
     // The write exit says itself whether it could not confirm the write (`unknown: true`). Such a comment may have reached
     // GitHub, so the ledger says so, not that nothing was done. Every other error is a write that was not sent.
     const unknown = sent.unknown === true;
-    await recordStewardAction(store.pg.sql, request, unknown ? 'unknown' : 'denied', { refusal });
+    await recordStewardAction(store.pg.sql, request, unknown ? 'unknown' : 'denied', { refusal, write_kind: unknown ? 'comment' : null });
     const result: StewardSuggestionResult = { sent: false, error: String(sent.error) };
     if (unknown) result.unknown = true;
     return result;
   }
-  await recordStewardAction(store.pg.sql, request, 'suggested', { refusal });
+  await recordStewardAction(store.pg.sql, request, 'suggested', { refusal, write_kind: 'comment' });
   return { sent: true };
 }

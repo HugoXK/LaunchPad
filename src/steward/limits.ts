@@ -47,7 +47,7 @@ export interface StewardBudget {
 }
 
 export interface StewardBudgets {
-  /** Pushes in the repository during the last hour. */
+  /** Pushes in the repository during the last hour: those that went out, and those whose fate is unknown and that keep no refusal code. */
   repository_pushes: StewardBudget;
   /** Actions on the pull request during the last day. */
   pull_request_actions: StewardBudget;
@@ -83,7 +83,8 @@ const budget = (used: number, limit: number): StewardBudget => ({ used, limit, e
 
 /**
  * Reads the three budgets of one pull request from the ledger, each inside its own window:
- * - the pushes of the repository during the last hour, `pushed` rows alone, since only a push is a push;
+ * - the pushes of the repository during the last hour: a `pushed` row, and an `unknown` row that is a push and keeps no
+ *   refusal code, since a push that may have reached GitHub is a push all the same;
  * - the actions of the pull request during the last day: `suggested`, `pushed` and `failed` rows, and an `unknown` row that
  *   keeps no refusal code, since a write that may have reached GitHub is never free. An `unknown` row with a code is a
  *   refusal that left nothing written, so it costs nothing;
@@ -100,7 +101,8 @@ export async function readStewardBudgets(
   const dayAgo = new Date(now.getTime() - DAY_MS);
   const [pushes, actions, rows] = await Promise.all([
     sql`SELECT count(*)::int AS used FROM steward_actions
-      WHERE repository_id = ${request.repository_id} AND result = 'pushed' AND created_at > ${hourAgo}`,
+      WHERE repository_id = ${request.repository_id} AND created_at > ${hourAgo}
+        AND (result = 'pushed' OR (result = 'unknown' AND write_kind = 'push' AND write_refusal_code IS NULL))`,
     sql`SELECT count(*)::int AS used FROM steward_actions
       WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number} AND created_at > ${dayAgo}
         AND (result IN ('suggested', 'pushed', 'failed') OR (result = 'unknown' AND write_refusal_code IS NULL))`,
@@ -121,7 +123,8 @@ export async function readStewardBudgets(
 /**
  * Why the steward must do nothing about this pull request although the gates passed, or null when it may go on. The budgets
  * are read once, now. A pull request paused by its failures comes first, then its day, then the repository's hour; the
- * hour counts pushes alone, so it is read only for an action that would push.
+ * hour counts pushes alone, so it is read only for an action that would push. The ledger is read before the push and not
+ * locked: pushes made at the same moment on other pull requests of the repository do not see one another here.
  */
 export async function refusedByStewardBudgets(
   sql: Queryable,
