@@ -1,4 +1,4 @@
-import { Redactor } from '../agent/common.js';
+import { Redactor, TaskError } from '../agent/common.js';
 import { digest, fail } from '../core/security.js';
 import type { Queryable } from '../db/database.js';
 import { inlineCommentBody } from '../github/inline-comment.js';
@@ -19,6 +19,21 @@ export const STEWARD_UNAUTHORIZED = 'steward_unauthorized';
 /** Why the steward may not push. The ledger keeps the reason that came first, in the order the gates are read. */
 // `write_error`: the write exit raised instead of returning, so whether the write reached GitHub is not known.
 export type StewardRefusal = 'paused' | 'steward_disabled' | 'no_authorization' | 'fork_pull_request' | 'write_error';
+
+/**
+ * The refusals of the write exit that are known to have left nothing written and that reach the steward as a raised error.
+ * A rate limit is the one code the write exit raises on purpose (`src/github/write.ts`, before anything is sent or after
+ * GitHub refused the request), so it is the one code kept on an unknown row. Any other raised error may have left a comment
+ * on GitHub and is kept without a code. The set is fixed: the ledger takes no other code, and never the text of an error.
+ */
+export const STEWARD_WRITE_REFUSAL_CODES = ['github_rate_limited'] as const;
+export type StewardWriteRefusalCode = typeof STEWARD_WRITE_REFUSAL_CODES[number];
+
+/** The code of a raised error when it is one of the fixed refusal codes, and null for every other error. */
+function writeRefusalCodeOf(error: unknown): StewardWriteRefusalCode | null {
+  const code = error instanceof TaskError ? error.code : null;
+  return code !== null && (STEWARD_WRITE_REFUSAL_CODES as readonly string[]).includes(code) ? code as StewardWriteRefusalCode : null;
+}
 
 export interface StewardAuthorization {
   repository_id: string;
@@ -174,21 +189,30 @@ const comesFromARefusal = (outcome: StewardOutcome): boolean => outcome === 'den
 /**
  * Writes one row to the ledger, so the reason a person was not helped is on record. A row that says nothing was done,
  * that a suggestion or a cancellation took the place of a push, or that a write was sent in place of a push and its result
- * is unknown, names the refusal it came from; every other row names none.
+ * is unknown, names the refusal it came from; every other row names none. An unknown row may also keep the code of a
+ * refusal the write exit raised, when that code is one of the fixed few known to have left nothing written.
  */
 export async function recordStewardAction(
   sql: Queryable,
   request: StewardRequest,
   outcome: StewardOutcome,
-  detail: { refusal?: StewardRefusal | null; head_sha?: string | null; scope_tags?: readonly string[] } = {},
+  detail: {
+    refusal?: StewardRefusal | null; head_sha?: string | null; scope_tags?: readonly string[];
+    /** The write exit's own code, kept only on an unknown write that came from a raised refusal. */
+    write_refusal_code?: StewardWriteRefusalCode | null;
+  } = {},
 ): Promise<number> {
   assertPullRequest(request);
   const refusal = detail.refusal ?? null;
+  const code = detail.write_refusal_code ?? null;
   if (comesFromARefusal(outcome) !== (refusal !== null)) return fail(400, 'invalid_steward_outcome');
+  if (code !== null && (outcome !== 'unknown' || refusal !== 'write_error' || !STEWARD_WRITE_REFUSAL_CODES.includes(code))) {
+    return fail(400, 'invalid_steward_outcome');
+  }
   const [row] = await sql`INSERT INTO steward_actions
-      (repository_id, pr_number, kind, github_user_id, head_sha, scope_tags, result, reason)
+      (repository_id, pr_number, kind, github_user_id, head_sha, scope_tags, result, reason, write_refusal_code)
     VALUES (${request.repository_id}, ${request.pr_number}, ${request.capability}, ${request.github_user_id},
-      ${detail.head_sha ?? null}, ${sql.json(detail.scope_tags ?? [])}, ${outcome}, ${refusal})
+      ${detail.head_sha ?? null}, ${sql.json(detail.scope_tags ?? [])}, ${outcome}, ${refusal}, ${code})
     RETURNING id`;
   if (!row) return fail(500, 'steward_action_not_recorded');
   return Number(row.id);
@@ -293,7 +317,10 @@ export async function suggestInsteadOfPush(
     // The write exit can raise after the request went out, for example when it cannot record the write. Whether the comment
     // reached GitHub is then unknown, so the ledger says so before the error goes on. It keeps a fixed reason, never the
     // error's text; and if the ledger itself cannot be written, the error raised is still the write exit's.
-    try { await recordStewardAction(store.pg.sql, request, 'unknown', { refusal: 'write_error' }); }
+    // The code of the error is kept only when it is one of the fixed few that the write exit raises when nothing was
+    // written, so a later reader can tell this row from a comment that may be out.
+    const code = writeRefusalCodeOf(error);
+    try { await recordStewardAction(store.pg.sql, request, 'unknown', { refusal: 'write_error', write_refusal_code: code }); }
     catch { /* The write exit's error is the one to report. */ }
     throw error;
   }
