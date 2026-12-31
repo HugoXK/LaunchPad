@@ -96,7 +96,7 @@ export interface StewardBudget {
 export interface StewardBudgets {
   /** Pushes in the repository during the last hour: those that went out, and those whose fate is unknown and that keep no refusal code. */
   repository_pushes: StewardBudget;
-  /** Actions on the pull request during the last day. */
+  /** Actions on the pull request during the last day. A write the write exit answered from a write it had sent before is left out. */
   pull_request_actions: StewardBudget;
   /** Actions in a row on the pull request that failed. */
   consecutive_failures: StewardBudget;
@@ -134,7 +134,8 @@ const budget = (used: number, limit: number): StewardBudget => ({ used, limit, e
  *   refusal code, since a push that may have reached GitHub is a push all the same;
  * - the actions of the pull request during the last day: `suggested`, `pushed` and `failed` rows, and an `unknown` row that
  *   keeps no refusal code, since a write that may have reached GitHub is never free. An `unknown` row with a code is a
- *   refusal that left nothing written, so it costs nothing;
+ *   refusal that left nothing written, so it costs nothing. A row the write exit answered from a write it had sent
+ *   before (`write_replayed`) costs nothing either: nothing new reached GitHub;
  * - the failed actions in a row on the pull request, counted after the last row that says the steward stopped for that
  *   reason, so the count starts over once a person has resumed the pull request. Every `unknown` row counts here, with a
  *   code or without: a write exit that keeps refusing or losing the answer should stop the steward and summon a person.
@@ -152,6 +153,7 @@ export async function readStewardBudgets(
         AND (result = 'pushed' OR (result = 'unknown' AND write_kind = 'push' AND write_refusal_code IS NULL))`,
     sql`SELECT count(*)::int AS used FROM steward_actions
       WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number} AND created_at > ${dayAgo}
+        AND NOT write_replayed
         AND (result IN ('suggested', 'pushed', 'failed') OR (result = 'unknown' AND write_refusal_code IS NULL))`,
     sql`SELECT result FROM steward_actions
       WHERE repository_id = ${request.repository_id} AND pr_number = ${request.pr_number}

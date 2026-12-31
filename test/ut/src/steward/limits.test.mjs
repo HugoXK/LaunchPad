@@ -30,9 +30,9 @@ async function fixture(t) {
   // One row of the ledger, written `ago` milliseconds ago. A row that comes from a refusal names it, as the ledger requires,
   // and a row that describes a write says which write it was: a comment for a suggestion, a push for anything else, unless
   // the test says otherwise.
-  const row = async (result, { reason = null, ago = 0, pr = 7, code = null, write = null } = {}) => {
+  const row = async (result, { reason = null, ago = 0, pr = 7, code = null, write = null, replayed = false } = {}) => {
     const write_kind = WRITES.includes(result) ? write ?? (result === 'suggested' ? 'comment' : 'push') : null;
-    const id = await recordStewardAction(store.pg.sql, request({ pr_number: pr }), result, { refusal: reason, write_kind });
+    const id = await recordStewardAction(store.pg.sql, request({ pr_number: pr }), result, { refusal: reason, write_kind, write_replayed: replayed });
     const written = store.pg.sql`now() - make_interval(0, 0, 0, 0, 0, 0, ${ago / 1000})`;
     if (code) await store.pg.sql`UPDATE steward_actions SET created_at = ${written}, write_refusal_code = ${code} WHERE id = ${id}`;
     else await store.pg.sql`UPDATE steward_actions SET created_at = ${written} WHERE id = ${id}`;
@@ -133,6 +133,28 @@ test('a refusal, a cancellation and an allowance are not actions, and neither is
   await f.row('allowed');
   await f.row('unknown', { reason: 'write_error', code: CODE });
   assert.equal((await f.budgets()).pull_request_actions.used, 0);
+});
+
+test('a write the write exit answered from a write it had sent before is on record and uses up none of the day', async t => {
+  const f = await fixture(t);
+  await f.rows(6, 'suggested', { reason: 'fork_pull_request', replayed: true });
+  // The rows are kept for the record, and each says that nothing new reached GitHub.
+  assert.deepEqual((await f.store.pg.sql`SELECT write_replayed FROM steward_actions ORDER BY id`).map(row => ({ ...row })),
+    Array.from({ length: 6 }, () => ({ write_replayed: true })));
+  assert.equal((await f.budgets()).pull_request_actions.used, 0);
+  assert.equal(await f.refused(false), null);
+  // The day counts the actions that were not replays, and they alone use it up.
+  await f.rows(6, 'suggested', { reason: 'fork_pull_request' });
+  assert.equal((await f.budgets()).pull_request_actions.used, 6);
+  assert.equal(await f.refused(false), 'daily_action_budget_exhausted');
+});
+
+test('only a row that says a write went out can be a replay', async t => {
+  const f = await fixture(t);
+  for (const [outcome, detail] of [['denied', { refusal: 'paused' }], ['unknown', { refusal: 'write_error', write_kind: 'comment' }], ['failed', { write_kind: 'push' }]]) {
+    await assert.rejects(recordStewardAction(f.store.pg.sql, f.request(), outcome, { ...detail, write_replayed: true }), error => error.status === 400 && error.code === 'invalid_steward_outcome');
+  }
+  assert.equal((await f.ledger()).length, 0);
 });
 
 test('a write that may have reached GitHub is an action; the actions of another pull request are not', async t => {
