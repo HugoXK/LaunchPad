@@ -211,7 +211,9 @@ const describesAWrite = (outcome: StewardOutcome): boolean => outcome === 'sugge
  * that a suggestion or a cancellation took the place of a push, or that a write was sent in place of a push and its result
  * is unknown, names the refusal it came from; every other row names none. A row that describes a write also says what
  * that write was, a push or a comment; every other row leaves that unsaid. An unknown row may also keep the code of a
- * refusal the write exit raised, when that code is one of the fixed few known to have left nothing written.
+ * refusal the write exit raised, when that code is one of the fixed few known to have left nothing written. A row that
+ * says a write went out may also say that the write exit answered it from a write it had sent before under the same key,
+ * so that nothing new reached GitHub: such a replay uses up none of the pull request's day.
  */
 export async function recordStewardAction(
   sql: Queryable,
@@ -223,6 +225,11 @@ export async function recordStewardAction(
     write_refusal_code?: StewardWriteRefusalCode | null;
     /** What the write was. Required on a row that describes a write, and absent from every other row. */
     write_kind?: StewardWriteKind | null;
+    /**
+     * Whether the write exit answered this write from a write it had sent before under the same key, so that nothing new
+     * reached GitHub. Only a row that says a write went out may say so.
+     */
+    write_replayed?: boolean;
   } = {},
 ): Promise<number> {
   assertPullRequest(request);
@@ -236,10 +243,14 @@ export async function recordStewardAction(
   if (describesAWrite(outcome) !== (write !== null) || (write !== null && !STEWARD_WRITE_KINDS.includes(write))) {
     return fail(400, 'invalid_steward_outcome');
   }
+  // A replay is the write exit's answer to a write it had sent before, so only a row that says a write went out can be one.
+  const replayed = detail.write_replayed === true;
+  if (replayed && outcome !== 'suggested' && outcome !== 'pushed') return fail(400, 'invalid_steward_outcome');
   const [row] = await sql`INSERT INTO steward_actions
-      (repository_id, pr_number, kind, github_user_id, head_sha, scope_tags, result, reason, write_refusal_code, write_kind)
+      (repository_id, pr_number, kind, github_user_id, head_sha, scope_tags, result, reason, write_refusal_code, write_kind,
+        write_replayed)
     VALUES (${request.repository_id}, ${request.pr_number}, ${request.capability}, ${request.github_user_id},
-      ${detail.head_sha ?? null}, ${sql.json(detail.scope_tags ?? [])}, ${outcome}, ${refusal}, ${code}, ${write})
+      ${detail.head_sha ?? null}, ${sql.json(detail.scope_tags ?? [])}, ${outcome}, ${refusal}, ${code}, ${write}, ${replayed})
     RETURNING id`;
   if (!row) return fail(500, 'steward_action_not_recorded');
   return Number(row.id);
@@ -510,6 +521,8 @@ export async function suggestInsteadOfPush(
     if (unknown) result.unknown = true;
     return result;
   }
-  await recordStewardAction(store.pg.sql, request, 'suggested', { refusal, write_kind: 'comment' });
+  // The write exit answers a comment it already sent with that earlier answer, marked `replayed`. The row is kept for
+  // the record and says so, so that the repeat uses up none of the pull request's day.
+  await recordStewardAction(store.pg.sql, request, 'suggested', { refusal, write_kind: 'comment', write_replayed: sent?.replayed === true });
   return { sent: true };
 }

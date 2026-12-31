@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { openStore, seed } from '../../../fixtures/store.mjs';
 import { TaskError } from '../../../../dist/agent/common.js';
 import { assessStewardAction, decideStewardAction, pauseStewardPullRequest, revokeStewardAuthorization, saveStewardAuthorization, stewardRefusalText, suggestInsteadOfPush } from '../../../../dist/steward/authorizations.js';
+import { readStewardBudgets, refusedByStewardBudgets } from '../../../../dist/steward/limits.js';
 
 // #47: when the steward may not push, it leaves one suggestion comment instead, through the one controlled GitHub write,
 // and sends nothing else. The comment never says which gate is missing.
@@ -77,6 +78,22 @@ test('a pull request from a fork gets one suggestion comment and nothing else, w
   // The same suggestion posted again reaches GitHub once.
   assert.deepEqual(await f.suggest(request, decision), { sent: true });
   assert.equal(f.requests.length, 1);
+});
+
+test('a suggestion the write exit answered from the comment it had already sent is on record as a replay and uses up none of the day', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const request = f.request({ fork: true });
+  const decision = await decideStewardAction(f.store, request);
+  for (let round = 0; round < 7; round++) assert.deepEqual(await f.suggest(request, decision), { sent: true });
+  // One comment reached GitHub. Every request is on record: the first row is the comment, each later one says that the
+  // write exit answered it from that comment, so nothing new reached GitHub.
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual((await f.store.pg.sql`SELECT write_kind, write_replayed FROM steward_actions ORDER BY id`).map(row => ({ ...row })),
+    [{ write_kind: 'comment', write_replayed: false }, ...Array.from({ length: 6 }, () => ({ write_kind: 'comment', write_replayed: true }))]);
+  // The day of the pull request counts the comment alone, so the repeats leave it as open as they found it.
+  assert.equal((await readStewardBudgets(f.store.pg.sql, request)).pull_request_actions.used, 1);
+  assert.equal(await refusedByStewardBudgets(f.store.pg.sql, request, { pushing: false }), null);
 });
 
 test('with a gate missing the comment is the same for both gates and does not say which one is missing', async t => {
