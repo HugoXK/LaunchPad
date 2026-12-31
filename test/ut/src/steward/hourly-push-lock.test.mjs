@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { openStore, seed } from '../../../fixtures/store.mjs';
 import { TaskError } from '../../../../dist/agent/common.js';
 import {
-  isStewardPullRequestPaused, pauseStewardPullRequest, pushWithStewardConsent, revokeStewardAuthorization,
+  assessStewardAction, isStewardPullRequestPaused, pauseStewardPullRequest, pushWithStewardConsent, recordStewardAction,
+  revokeStewardAuthorization,
   saveStewardAuthorization, STEWARD_UNAUTHORIZED,
 } from '../../../../dist/steward/authorizations.js';
 import { readStewardBudgets, STEWARD_BUDGETS, STEWARD_LOCK_TIMEOUT_MS } from '../../../../dist/steward/limits.js';
@@ -232,3 +233,51 @@ for (const [stopped, change, decision] of [
     assert.deepEqual(await f.hour(), hourUnused);
   });
 }
+
+test('a request that meets three failures in a row is stopped under the lock of the hour: after the reservation it waited for, or without the lock when the wait ends first', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  const sql = f.store.pg.sql;
+  const pausedBy = async () => (await sql`SELECT pr_number, paused_by FROM steward_pr_pauses ORDER BY pr_number`).map(row => ({ ...row }));
+  const stopped = pr_number => deniedRow(pr_number, 'failure_breaker_tripped');
+  // Three failed actions on a pull request that nothing has stopped yet: the run is complete, and the next request trips the breaker.
+  const failures = pr_number => Promise.all(Array.from({ length: 3 }, () => recordStewardAction(sql, f.request({ pr_number }), 'failed', { write_kind: 'push' })));
+  await failures(7);
+
+  // Another transaction of the repository holds the lock of the hour, as the reservation of a push does for a moment. The
+  // request waits for it, and nothing of its stop is on record while it waits.
+  const locked = gate(), holding = gate();
+  const holder = f.store.pg.pool.begin(async transaction => {
+    await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${LOCK}, 0))`;
+    locked.release();
+    await holding.opened;
+    // The reservation writes the row of its push before it ends.
+    await recordStewardAction(transaction, f.request({ pr_number: 8 }), 'unknown', { refusal: 'push_in_flight', write_kind: 'push' });
+  });
+  await locked.opened;
+  const assessing = assessStewardAction(f.store, f.request());
+  await untilALockIsWaitedFor(f.store);
+  assert.deepEqual(await pausedBy(), []);
+  assert.equal((await f.ledger()).length, 3);
+
+  // The reservation ends. The stop is written after it: its pause and its row come behind the row of the reservation.
+  holding.release();
+  await holder;
+  assert.deepEqual(await assessing, { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
+  assert.deepEqual((await f.ledger()).slice(-2), [
+    { pr_number: 8, result: 'unknown', reason: 'push_in_flight', write_kind: 'push', write_refusal_code: null, head_sha: null },
+    stopped(7),
+  ]);
+  assert.deepEqual(await pausedBy(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }]);
+
+  // The lock is not had in time. The pull request is stopped all the same, without the lock.
+  await failures(9);
+  const held = await holdTheLock(f.store);
+  const before = Date.now();
+  assert.deepEqual(await assessStewardAction(f.store, f.request({ pr_number: 9 })), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
+  const waited = Date.now() - before;
+  await held.release();
+  assert.ok(waited >= STEWARD_LOCK_TIMEOUT_MS - 100, `waited ${waited} ms`);
+  assert.deepEqual((await f.ledger()).slice(-1), [stopped(9)]);
+  assert.deepEqual(await pausedBy(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }, { pr_number: 9, paused_by: 'steward:failure_breaker' }]);
+});
