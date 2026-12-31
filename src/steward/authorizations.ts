@@ -412,8 +412,11 @@ async function recordUnknownStewardWrite(
  * What a new request gets. A request that may push goes on to the caller. One that gets a suggestion goes on to whoever
  * leaves the comment, which writes the ledger row once the comment is out. A paused pull request gets nothing, so its
  * row is written here: the ledger then says why the steward did nothing. The same goes for a request that used up a budget.
+ * The run of failures is read as it stands when the request arrives, pushes on their way included, so it can be the request
+ * that completes it (#47): the pull request is then paused as its row is written, and once that is on record the author is
+ * told so, once (`tellStewardAuthorOfPause`), the way the author of a pull request paused by a recorded failure is told.
  */
-export async function assessStewardAction(store: Store, request: StewardRequest): Promise<StewardDecision> {
+export async function assessStewardAction(store: Store, request: StewardRequest, options: StewardWriteOptions = {}): Promise<StewardDecision> {
   const decision = await decideStewardAction(store, request);
   if (decision.mode === 'none') {
     await recordStewardAction(store.pg.sql, request, 'denied', { refusal: decision.refusal });
@@ -424,6 +427,9 @@ export async function assessStewardAction(store: Store, request: StewardRequest)
   const refusal = await refusedByStewardBudgets(store.pg.sql, request, { pushing: decision.mode === 'push' });
   if (refusal) {
     await recordBudgetRefusal(store, request, refusal);
+    // The pause is on record, and nothing can undo it here: the author is told after the transaction that wrote it has
+    // committed. The pause stands whatever becomes of the comment, which raises nothing (`tellStewardAuthorOfPause`).
+    if (refusal === STEWARD_BREAKER_TRIPPED) await tellStewardAuthorOfPause(store, request, options);
     return { mode: 'none', refusal, code: null };
   }
   return decision;
@@ -548,7 +554,13 @@ export async function pushWithStewardConsent<T>(
     return { pushed: false, decision };
   }
   const reserved = await reserveStewardPush(store, request, change);
-  if ('decision' in reserved) return { pushed: false, decision: reserved.decision };
+  if ('decision' in reserved) {
+    // The reservation met the run of failures as it stood under the lock and paused the pull request, in the transaction
+    // that has just ended. Its author is told so here, once, as the author of a pull request paused by a recorded failure is;
+    // this push goes no further, so no other path of this function tells the author again.
+    if (reserved.decision.refusal === STEWARD_BREAKER_TRIPPED) await tellStewardAuthorOfPause(store, request, options);
+    return { pushed: false, decision: reserved.decision };
+  }
   try {
     const value = await push();
     // The push returned. Its row says so; if the row cannot be changed, it stays unknown, which counts against every budget.

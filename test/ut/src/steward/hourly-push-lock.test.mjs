@@ -9,6 +9,10 @@ import {
 } from '../../../../dist/steward/authorizations.js';
 import { readStewardBudgets, STEWARD_BUDGETS, STEWARD_LOCK_TIMEOUT_MS } from '../../../../dist/steward/limits.js';
 
+// Where GitHub is for a request that pauses the pull request as it arrives or as its push is reserved: the comment that
+// tells the author of the pause goes to an address that answers nothing, so these cases stay on what they are about.
+const QUIET = { apiUrl: 'http://127.0.0.1:9' };
+
 // #572: the hour of a repository holds even when pushes start at the same moment. The hour is counted under the lock of the
 // repository, and the row of a push is written before the push, so a push that has not returned yet is counted by the next
 // one. The gates are read under that lock as well: a pause, a withdrawn consent, a steward switched off, or the breaker
@@ -195,7 +199,7 @@ test('two pushes that start together on a pull request with three failures in a 
 
   let pushes = 0;
   const push = async () => { pushes++; return 'pushed'; };
-  const outcomes = await Promise.all([pushWithStewardConsent(f.store, f.request(), push), pushWithStewardConsent(f.store, f.request(), push)]);
+  const outcomes = await Promise.all([pushWithStewardConsent(f.store, f.request(), push, {}, QUIET), pushWithStewardConsent(f.store, f.request(), push, {}, QUIET)]);
 
   // Both passed the gates before the lock. The first push under the lock sees the three failures and pauses the pull request.
   // The second one sees no failure after that pause, so the budgets let it through: it is the pause, read again under the
@@ -255,7 +259,7 @@ test('a request that meets three failures in a row is stopped under the lock of 
     await recordStewardAction(transaction, f.request({ pr_number: 8 }), 'unknown', { refusal: 'push_in_flight', write_kind: 'push' });
   });
   await locked.opened;
-  const assessing = assessStewardAction(f.store, f.request());
+  const assessing = assessStewardAction(f.store, f.request(), QUIET);
   await untilALockIsWaitedFor(f.store);
   assert.deepEqual(await pausedBy(), []);
   assert.equal((await f.ledger()).length, 3);
@@ -274,7 +278,7 @@ test('a request that meets three failures in a row is stopped under the lock of 
   await failures(9);
   const held = await holdTheLock(f.store);
   const before = Date.now();
-  assert.deepEqual(await assessStewardAction(f.store, f.request({ pr_number: 9 })), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
+  assert.deepEqual(await assessStewardAction(f.store, f.request({ pr_number: 9 }), QUIET), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
   const waited = Date.now() - before;
   await held.release();
   assert.ok(waited >= STEWARD_LOCK_TIMEOUT_MS - 100, `waited ${waited} ms`);

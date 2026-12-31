@@ -179,14 +179,15 @@ export async function runStewardTask(store: Store, task: Row, repository: Row, g
   const facts = await stewardPullRequestFacts(github, reading.address.pr_number);
   if (!facts) return { outcome: 'no_pull_request' };
   const request: StewardRequest = { ...reading.address, ...facts };
-  const decision = await assessStewardAction(store, request);
-  if (decision.mode === 'none') return { outcome: 'denied', decision };
   /** The error of the task's guard, when the guard stopped a write of this task. */
   let stoppedBy: unknown;
   // Every write path asks the task's guard through this one, so that a stop is known as a stop wherever the guard is
-  // asked: here, before anything is reserved or recorded, and inside the write exit, which asks the guard itself.
+  // asked: here, before anything is reserved or recorded, and inside the write exit, which asks the guard itself. The
+  // comment that tells the author of a pause is such a write, whoever in this task caused the pause.
   const guard = stewardGuard(options.guard, error => { stoppedBy = error; });
   const writeOptions = { ...options, guard };
+  const decision = await assessStewardAction(store, request, writeOptions);
+  if (decision.mode === 'none') return { outcome: 'denied', decision };
   const context: StewardActionContext = {
     request,
     mode: decision.mode,
