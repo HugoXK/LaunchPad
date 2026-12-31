@@ -448,3 +448,72 @@ test('the path is read the way GitHub reads it: a head branch named `mai%6E` is 
 test('a path that does not decode is no write of the head branch', () => {
   assert.equal(stewardWriteAllowed(ref('/git/refs/heads/100%', 'test:ref-undecodable'), '100%'), false);
 });
+
+// The task's guard inside the write paths. The write exit asks the guard itself right before it sends, so a task cancelled
+// after the ledger reserved a push, or while a suggestion comment was about to go out, is stopped there and not only before.
+
+test('a push the task\'s guard stops after the ledger reserved it is on record as stopped: the hour and the day count it, three in a row pause nothing and tell nobody, and the guard\'s error ends the task', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  // What the engine's guard raises when it finds the task cancelled (src/agent/engine.ts, `check`).
+  const stopped = new TaskError('task_claim_revoked', 'cancelled', 'The task was cancelled.');
+  // The guard finds nothing wrong while nothing is reserved for this pull request. Once the ledger holds a push of it on
+  // its way, the task is cancelled as far as the guard is concerned, and stays so: that is the moment between the
+  // reservation and the write exit asking the guard right before it sends.
+  const guard = async () => {
+    const [row] = await f.store.pg.sql`SELECT id FROM steward_actions WHERE pr_number = 7 AND result = 'unknown' AND reason = 'push_in_flight' LIMIT 1`;
+    if (row) throw stopped;
+  };
+  f.action(async context => {
+    // The action makes nothing of each refusal, as an action that catches its errors would, and asks three times.
+    for (const key of ['test:file-1', 'test:file-2', 'test:file-3']) await context.push(file(key)).then(() => null, () => null);
+  });
+  await f.own('t1');
+  // The guard's error is the task's own end, unchanged: the task is cancelled, not a failed action of the steward.
+  await assert.rejects(f.run(await f.task('t1'), await f.connect(), { guard }), error => error === stopped);
+  // Nothing reached GitHub: the write exit asks the guard before it sends.
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual((await f.store.pg.sql`SELECT result, reason, write_kind, write_refusal_code FROM steward_actions ORDER BY id`).map(row => ({ ...row })),
+    [1, 2, 3].map(() => ({ result: 'stopped', reason: null, write_kind: 'push', write_refusal_code: null })));
+  // The hour and the day count the three writes, since each may have left before the guard stopped it. The run of failures
+  // counts none of them, so the pull request is not paused and its author was told nothing.
+  const budgets = await readStewardBudgets(f.store.pg.sql, { repository_id: 'r', pr_number: 7 });
+  assert.deepEqual([budgets.repository_pushes.used, budgets.pull_request_actions.used, budgets.consecutive_failures.used], [3, 3, 0]);
+  assert.deepEqual((await f.store.pg.sql`SELECT pr_number FROM steward_pr_pauses`).map(row => row.pr_number), []);
+});
+
+test('the task\'s guard is asked before the ledger says anything about a suggestion comment: once it refuses, no comment goes out, no row is written, and its error ends the task', async t => {
+  const f = await fixture(t);
+  // Without the author's consent the action gets a suggestion, not a push.
+  const stopped = new TaskError('task_claim_revoked', 'cancelled', 'The task was cancelled.');
+  const guard = async () => { throw stopped; };
+  f.action(async context => { await context.suggest(f.onLine).then(() => null, () => null); });
+  await f.own('t1');
+  await assert.rejects(f.run(await f.task('t1'), await f.connect(), { guard }), error => error === stopped);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(await f.ledger(), []);
+});
+
+test('a suggestion comment the task\'s guard stops inside the write exit is on record as stopped, not as a failed write: the day counts it, three in a row pause nothing and tell nobody', async t => {
+  const f = await fixture(t);
+  const stopped = new TaskError('task_claim_revoked', 'cancelled', 'The task was cancelled.');
+  f.action(async context => {
+    for (let n = 1; n <= 3; n++) await context.suggest({ ...f.onLine, replacement: `const answer = ${n};` }).then(() => null, () => null);
+  });
+  // Three tasks, each cancelled between the ledger's ask before its comment and the write exit's ask right before the
+  // comment would go out: the guard finds nothing wrong at its first ask and finds the task cancelled from then on.
+  for (const id of ['t1', 't2', 't3']) {
+    let asks = 0;
+    const guard = async () => { if (++asks > 1) throw stopped; };
+    await f.own(id);
+    await assert.rejects(f.run(await f.task(id), await f.connect(), { guard }), error => error === stopped);
+  }
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual((await f.store.pg.sql`SELECT result, reason, write_kind FROM steward_actions ORDER BY id`).map(row => ({ ...row })),
+    [1, 2, 3].map(() => ({ result: 'stopped', reason: null, write_kind: 'comment' })));
+  // The day counts the three comments, since each may have left; the hour counts pushes only. The run of failures counts
+  // none of them, so the pull request is not paused and its author was told nothing.
+  const budgets = await readStewardBudgets(f.store.pg.sql, { repository_id: 'r', pr_number: 7 });
+  assert.deepEqual([budgets.repository_pushes.used, budgets.pull_request_actions.used, budgets.consecutive_failures.used], [0, 3, 0]);
+  assert.deepEqual((await f.store.pg.sql`SELECT pr_number FROM steward_pr_pauses`).map(row => row.pr_number), []);
+});

@@ -231,9 +231,10 @@ export async function decideStewardAction(store: Store, request: StewardRequest)
  * What the steward did about one request. `denied`: nothing. `suggested`: no push, a suggestion comment instead.
  * `cancelled`: a queued action was dropped. `unknown`: a write may have reached GitHub and its fate is not confirmed: the
  * write exit could not confirm it or raised instead of answering, or a push was still running, or its process was cut off,
- * before its result could be written. `allowed`: the gates passed. `pushed` and `failed`: how a push ended.
+ * before its result could be written. `allowed`: the gates passed. `pushed` and `failed`: how a push ended. `stopped`:
+ * the task's own guard stopped the write (`stewardGuard`), so the write is neither a failure nor a write that went out.
  */
-export type StewardOutcome = 'denied' | 'suggested' | 'cancelled' | 'unknown' | 'allowed' | 'pushed' | 'failed';
+export type StewardOutcome = 'denied' | 'suggested' | 'cancelled' | 'unknown' | 'allowed' | 'pushed' | 'failed' | 'stopped';
 
 const comesFromARefusal = (outcome: StewardOutcome): boolean => outcome === 'denied' || outcome === 'suggested' || outcome === 'cancelled' || outcome === 'unknown';
 
@@ -246,7 +247,33 @@ export type StewardWriteKind = (typeof STEWARD_WRITE_KINDS)[number];
  * budgets can tell a push whose fate is unknown from a comment whose fate is unknown. A refusal, a cancellation and an
  * allowance describe no write: nothing was written when they were recorded.
  */
-const describesAWrite = (outcome: StewardOutcome): boolean => outcome === 'suggested' || outcome === 'unknown' || outcome === 'pushed' || outcome === 'failed';
+const describesAWrite = (outcome: StewardOutcome): boolean =>
+  outcome === 'suggested' || outcome === 'unknown' || outcome === 'pushed' || outcome === 'failed' || outcome === 'stopped';
+
+/** The errors raised by the task's guard in this process, as far as a write path of the steward can tell (`stewardGuard`). */
+const guardStops = new WeakSet<object>();
+
+/**
+ * The task's guard as every write path of the steward asks it. The write exit asks the guard itself as well, right before it
+ * sends and again when GitHub answered with an error, and an error it raises there comes out of the write like any failure.
+ * So the error is remembered here wherever the guard is asked, and a write the guard stopped is told apart from a write
+ * that failed (`isStewardGuardStop`). `onStop` hears of the error too. The error itself is raised on, unchanged.
+ */
+export function stewardGuard(guard: (() => Promise<void>) | undefined, onStop: (error: unknown) => void): () => Promise<void> {
+  return async () => {
+    try { await guard?.(); }
+    catch (error) {
+      if (typeof error === 'object' && error !== null) guardStops.add(error);
+      onStop(error);
+      throw error;
+    }
+  };
+}
+
+/** Whether an error that came out of a write is the task's guard stopping that write, and not the write failing. */
+export function isStewardGuardStop(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && guardStops.has(error);
+}
 
 /**
  * Writes one row to the ledger, so the reason a person was not helped is on record. A row that says nothing was done,
@@ -456,20 +483,30 @@ async function reserveStewardPush(store: Store, request: StewardRequest, change:
  * (`write_replayed`; the repository's hour still does). `unknown`: the push raised; the
  * row then says that the write raised, and keeps the write exit's code when the error says that this attempt wrote nothing:
  * a refusal the write exit raised, or one it returned as a value and the push raised as `StewardWriteRefused`. The hour and
- * the day then do not count the attempt. A row never told how its push ended stays as it was written: a push that was on its
- * way when its process was cut off, which counts against every budget.
+ * the day then do not count the attempt. `stopped`: the task's own guard stopped the push (`stewardGuard`). The steward
+ * cannot tell whether the request left before the guard stopped it, so the hour and the day count the row all the same;
+ * it is no failure, so the run of failures neither counts it nor ends with it. A row never told how its push ended stays
+ * as it was written: a push that was on its way when its process was cut off, which counts against every budget.
  */
-type StewardPushEnd = { result: 'pushed'; replayed: boolean } | { result: 'unknown'; write_refusal_code: string | null };
+type StewardPushEnd = { result: 'pushed'; replayed: boolean } | { result: 'unknown'; write_refusal_code: string | null }
+  | { result: 'stopped' };
 
 /**
  * Writes how a push ended onto the row written before it. Only a row that still says its push is on its way is changed, so
  * a row is never told twice how its push ended. A push that went out only changes its row, and ends the pull request's run
  * of failures. A push that did not changes its row and, when that failure completes the run, pauses the pull request in the
- * same transaction (`tripStewardBreakerOn`); the function then says so.
+ * same transaction (`tripStewardBreakerOn`); the function then says so. A push the task's guard stopped only changes its row:
+ * the row stays where the hour and the day count it, and it is no failure.
  */
 async function settleStewardPush(store: Store, request: StewardRequest, id: number, end: StewardPushEnd, change: StewardChange): Promise<boolean> {
   if (end.result === 'pushed') {
     const rows = await store.pg.sql`UPDATE steward_actions SET result = 'pushed', reason = NULL, write_replayed = ${end.replayed}
+      WHERE id = ${id} AND result = 'unknown' AND reason = 'push_in_flight' AND write_kind = 'push' RETURNING id`;
+    if (!rows[0]) throw new Error('steward_push_not_settled');
+    return false;
+  }
+  if (end.result === 'stopped') {
+    const rows = await store.pg.sql`UPDATE steward_actions SET result = 'stopped', reason = NULL
       WHERE id = ${id} AND result = 'unknown' AND reason = 'push_in_flight' AND write_kind = 'push' RETURNING id`;
     if (!rows[0]) throw new Error('steward_push_not_settled');
     return false;
@@ -519,6 +556,14 @@ export async function pushWithStewardConsent<T>(
     catch { /* The caller is told that the push succeeded, because it did. */ }
     return { pushed: true, value };
   } catch (error) {
+    // The task's own guard stopped the push (`stewardGuard`). Its row says so: the hour and the day still count it, because
+    // the steward cannot tell whether the request left before the guard stopped it, and it is no failure, so it neither
+    // counts towards the run of failures nor ends it. Nobody is told of a pause, and the guard's error is the one to report.
+    if (isStewardGuardStop(error)) {
+      try { await settleStewardPush(store, request, reserved.id, { result: 'stopped' }, change); }
+      catch { /* The row then stays as written, a push on its way: it counts the attempt, which is the safe side. */ }
+      throw error;
+    }
     // The push raised. Whether it reached GitHub is then unknown, unless the error carries the write exit's code for a
     // refusal that wrote nothing, raised by the write exit or returned by it as a value: the row then keeps that code, so
     // that the hour and the day do not count the attempt. Any other error leaves the row unknown without a code, as a push
@@ -575,6 +620,10 @@ export async function suggestInsteadOfPush(
 ): Promise<StewardSuggestionResult> {
   assertPullRequest(request);
   if (decision.mode !== 'suggestion') return fail(400, 'steward_decision_not_suggestion');
+  // The task's own guard is asked first, before the ledger says anything about this comment, the way it is asked before
+  // anything is reserved for a push: a task that was cancelled, or whose claim moved to another worker, leaves no comment
+  // and no row. The write exit asks the guard again right before the comment goes out.
+  await options.guard?.();
   const text = stewardRefusalText(decision);
   // The same comment in the same place has the same name, so posting it again does not post it twice.
   const name = digest(JSON.stringify([text, suggestion.replacement ?? null, suggestion.position])).slice(0, 32);
@@ -603,6 +652,14 @@ export async function suggestInsteadOfPush(
         args: { method: 'POST', path: `/pulls/${request.pr_number}/comments`, body: { body, ...suggestion.position }, key: `suggestion:${name}` } },
       options);
   } catch (error) {
+    // The task's own guard stopped the comment inside the write exit (`stewardGuard`). The row says so, as the row of a push
+    // the guard stopped does: the day still counts it, because the comment may have left, and it is no failure. Nobody is
+    // told of a pause, and the guard's error is the one to report.
+    if (isStewardGuardStop(error)) {
+      try { await recordStewardAction(store.pg.sql, request, 'stopped', { write_kind: 'comment' }); }
+      catch { /* The write exit's error is the one to report. */ }
+      throw error;
+    }
     // The write exit can raise after the request went out, for example when it cannot record the write. Whether the comment
     // reached GitHub is then unknown, so the ledger says so before the error goes on. It keeps a fixed reason, never the
     // error's text; and if the ledger itself cannot be written, the error raised is still the write exit's.
