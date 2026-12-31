@@ -71,6 +71,8 @@ test('a pull request from a fork gets one suggestion comment and nothing else, w
   assert.deepEqual((await f.writes()).map(write => [Object.keys(JSON.parse(write.actor)), JSON.parse(write.actor).kind, write.method, write.path]),
     [[['kind'], 'steward', 'POST', '/pulls/7/comments']]);
   assert.deepEqual(await f.ledger(), [{ pr_number: 7, result: 'suggested', reason: 'fork_pull_request' }]);
+  // The row of a suggestion says that what was written is a comment.
+  assert.deepEqual((await f.store.pg.sql`SELECT write_kind FROM steward_actions`).map(row => ({ ...row })), [{ write_kind: 'comment' }]);
 
   // The same suggestion posted again reaches GitHub once.
   assert.deepEqual(await f.suggest(request, decision), { sent: true });
@@ -231,14 +233,14 @@ test('when the gates allow a push by the time the comment goes out, the comment 
 });
 
 // The ledger row of the last suggestion, with the code the write exit raised, if it raised one of the fixed codes.
-const lastRow = async f => ({ ...(await f.store.pg.sql`SELECT result, reason, write_refusal_code FROM steward_actions ORDER BY id DESC LIMIT 1`)[0] });
+const lastRow = async f => ({ ...(await f.store.pg.sql`SELECT result, reason, write_refusal_code, write_kind FROM steward_actions ORDER BY id DESC LIMIT 1`)[0] });
 
 test('a rate limit keeps its code, whether GitHub refused the comment or held the request back before it was sent', async t => {
   const f = await fixture(t);
   await f.consent();
   const request = f.request({ fork: true });
   const decision = await decideStewardAction(f.store, request);
-  const kept = { result: 'unknown', reason: 'write_error', write_refusal_code: 'github_rate_limited' };
+  const kept = { result: 'unknown', reason: 'write_error', write_refusal_code: 'github_rate_limited', write_kind: 'comment' };
   const limited = error => error.code === 'github_rate_limited';
   // GitHub receives the comment and refuses it with a rate limit. The write exit raises the code instead of answering.
   f.fail({ status: 403, headers: { 'retry-after': '60', 'x-ratelimit-remaining': '0' } });
@@ -258,7 +260,7 @@ test('any other error of the write exit leaves no code: the comment may or may n
   await f.consent();
   const request = f.request({ fork: true });
   const decision = await decideStewardAction(f.store, request);
-  const unkept = { result: 'unknown', reason: 'write_error', write_refusal_code: null };
+  const unkept = { result: 'unknown', reason: 'write_error', write_refusal_code: null, write_kind: 'comment' };
   // The write exit cannot record the write it is about to make, and raises before sending anything.
   await f.store.pg.sql`ALTER TABLE github_writes ADD CONSTRAINT fixture_no_writes CHECK (false) NOT VALID`;
   await assert.rejects(f.suggest(request, decision), error => !(error instanceof TaskError));

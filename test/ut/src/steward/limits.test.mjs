@@ -17,6 +17,8 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 // A refusal code of the write exit, as an example of one kept on an unknown row.
 const CODE = 'github_rate_limited';
+// The outcomes whose row describes a write, and so says which write it was.
+const WRITES = ['suggested', 'unknown', 'pushed', 'failed'];
 
 async function fixture(t) {
   const store = await openStore(':memory:', Buffer.alloc(32, 9)); t.after(() => store.close());
@@ -25,9 +27,12 @@ async function fixture(t) {
   await seed(store, "INSERT INTO policies(repository_id,enabled,capability_ceiling,auto_merge_policy,direct_branch_writes,steward_enabled) VALUES('r',1,'merge','allow_all',1,1)");
   const request = (overrides = {}) => ({ repository_id: 'r', pr_number: 7, github_user_id: '501', capability: 'ci_failure_watch', fork: false, ...overrides });
   const consent = () => saveStewardAuthorization(store.pg.sql, { github_user_id: '501', repository_id: 'r', capabilities: ['ci_failure_watch'], updated_by: 'console-1' });
-  // One row of the ledger, written `ago` milliseconds ago. A row that comes from a refusal names it, as the ledger requires.
-  const row = async (result, { reason = null, ago = 0, pr = 7, code = null } = {}) => {
-    const id = await recordStewardAction(store.pg.sql, request({ pr_number: pr }), result, { refusal: reason });
+  // One row of the ledger, written `ago` milliseconds ago. A row that comes from a refusal names it, as the ledger requires,
+  // and a row that describes a write says which write it was: a comment for a suggestion, a push for anything else, unless
+  // the test says otherwise.
+  const row = async (result, { reason = null, ago = 0, pr = 7, code = null, write = null } = {}) => {
+    const write_kind = WRITES.includes(result) ? write ?? (result === 'suggested' ? 'comment' : 'push') : null;
+    const id = await recordStewardAction(store.pg.sql, request({ pr_number: pr }), result, { refusal: reason, write_kind });
     const written = store.pg.sql`now() - make_interval(0, 0, 0, 0, 0, 0, ${ago / 1000})`;
     if (code) await store.pg.sql`UPDATE steward_actions SET created_at = ${written}, write_refusal_code = ${code} WHERE id = ${id}`;
     else await store.pg.sql`UPDATE steward_actions SET created_at = ${written} WHERE id = ${id}`;
@@ -75,10 +80,35 @@ test('the hour is a moving window: a push stops counting an hour after it happen
   assert.equal(await f.refused(), 'hourly_push_budget_exhausted');
 });
 
-test('only a push counts as a push', async t => {
+test('a push whose fate is unknown takes a place in the hour, as a push that went out does', async t => {
+  const f = await fixture(t);
+  await f.rows(9, 'pushed', { pr: 8 });
+  await f.row('unknown', { reason: 'write_error', pr: 8 });
+  assert.deepEqual((await f.budgets()).repository_pushes, { used: 10, limit: 10, exhausted: true });
+  assert.equal(await f.refused(), 'hourly_push_budget_exhausted');
+  // An hour later it is out of the hour, like any other push.
+  await f.store.pg.sql`UPDATE steward_actions SET created_at = now() - interval '61 minutes' WHERE result = 'unknown'`;
+  assert.equal(await f.refused(), null);
+});
+
+test('a push the write exit refused with its code takes no place in the hour: nothing was written', async t => {
+  const f = await fixture(t);
+  await f.rows(10, 'unknown', { reason: 'write_error', code: CODE, pr: 8 });
+  assert.equal((await f.budgets()).repository_pushes.used, 0);
+  assert.equal(await f.refused(), null);
+});
+
+test('a comment whose fate is unknown takes no place in the hour of pushes', async t => {
+  const f = await fixture(t);
+  await f.rows(10, 'unknown', { reason: 'write_error', write: 'comment', pr: 8 });
+  assert.equal((await f.budgets()).repository_pushes.used, 0);
+  assert.equal(await f.refused(), null);
+});
+
+test('only a push that went out counts as a push: a comment, a failed push, a refusal, a cancellation and an allowance do not', async t => {
   const f = await fixture(t);
   for (const [result, reason] of [['suggested', 'fork_pull_request'], ['failed', null], ['denied', 'paused'], ['allowed', null], ['cancelled', 'paused'], ['unknown', 'write_error']]) {
-    await f.row(result, { reason });
+    await f.row(result, { reason, write: result === 'unknown' ? 'comment' : null });
   }
   assert.equal((await f.budgets()).repository_pushes.used, 0);
 });
@@ -201,7 +231,7 @@ test('actions one after another never go past the day of their pull request, wit
   // one action at a time. That is why a comment is not checked again right before it goes out.
   for (let round = 0; round < 6; round++) {
     assert.equal((await assessStewardAction(f.store, request)).mode, 'suggestion');
-    await recordStewardAction(f.store.pg.sql, request, 'suggested', { refusal: 'fork_pull_request' });
+    await recordStewardAction(f.store.pg.sql, request, 'suggested', { refusal: 'fork_pull_request', write_kind: 'comment' });
   }
   assert.deepEqual(await assessStewardAction(f.store, request), { mode: 'none', refusal: 'daily_action_budget_exhausted', code: null });
 });
@@ -282,14 +312,14 @@ test('the pause and the ledger row of a stop are written together or not at all'
 
 test('a refusal code is kept only on an unknown write, and only from the fixed set', async t => {
   const f = await fixture(t);
-  const id = await recordStewardAction(f.store.pg.sql, f.request(), 'unknown', { refusal: 'write_error', write_refusal_code: 'github_rate_limited' });
+  const id = await recordStewardAction(f.store.pg.sql, f.request(), 'unknown', { refusal: 'write_error', write_refusal_code: 'github_rate_limited', write_kind: 'comment' });
   const [kept] = await f.store.pg.sql`SELECT result, reason, write_refusal_code FROM steward_actions WHERE id = ${id}`;
   assert.deepEqual({ ...kept }, { result: 'unknown', reason: 'write_error', write_refusal_code: 'github_rate_limited' });
   // No other outcome keeps a code. It goes only with the refusal of a raised error, and no other code is taken: not one
   // the write exit does not raise on purpose, and not the text of an error.
   for (const [outcome, detail] of [
     ['denied', { refusal: 'paused', write_refusal_code: 'github_rate_limited' }],
-    ['pushed', { write_refusal_code: 'github_rate_limited' }],
+    ['pushed', { write_kind: 'push', write_refusal_code: 'github_rate_limited' }],
     ['unknown', { refusal: 'fork_pull_request', write_refusal_code: 'github_rate_limited' }],
     ['unknown', { refusal: 'write_error', write_refusal_code: 'task_cancelled' }],
     ['unknown', { refusal: 'write_error', write_refusal_code: 'GitHub held the request back for an hour' }],
