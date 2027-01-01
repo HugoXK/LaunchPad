@@ -75,6 +75,7 @@ async function route() {
   if (/^#\/channels(?:\/|$)/.test(location.hash)) history.replaceState(null, '', '#/identity/feishu');
   if (/^#\/identity\/skills(?:$|\?|\/)/.test(location.hash)) history.replaceState(null, '', location.hash.replace(/^#\/identity\/skills/, '#/me/skills'));
   if (/^#\/identity\/delegates(?:$|\?|\/)/.test(location.hash)) history.replaceState(null, '', location.hash.replace(/^#\/identity\/delegates/, '#/me/delegates'));
+  if (/^#\/identity\/steward-authorizations(?:$|\?|\/)/.test(location.hash)) history.replaceState(null, '', location.hash.replace(/^#\/identity\/steward-authorizations/, '#/me/steward-authorizations'));
   if (location.hash === '#/identity/feishu/conversations') history.replaceState(null, '', '#/conversations');
   if (location.hash === '#/identity/feishu/groups') history.replaceState(null, '', '#/identity/feishu?section=groups');
   // #736: decode #/settings/computers/<id> here, so a malformed one keeps its address (and reads as unknown below)
