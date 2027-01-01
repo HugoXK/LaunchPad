@@ -2077,7 +2077,7 @@ fieldset.segmented-field.automation-ladder[hidden]{display:none}
 .steward-panel-actions-list{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-1)}
 .steward-panel-action{display:grid;grid-template-columns:max-content max-content minmax(0,1fr);gap:var(--space-2);align-items:baseline;font-size:var(--font-size-1);padding:var(--space-1) 0;border-top:1px solid var(--color-border-subtle)}
 .steward-panel-action-kind{color:var(--color-text-muted)}
-.steward-panel-action-pr{white-space:nowrap}
+.steward-panel-action-pr{display:inline-flex;align-items:center;min-height:24px;white-space:nowrap}
 .steward-panel-action-linked{grid-template-columns:max-content max-content max-content minmax(0,1fr)}
 .steward-project{border:0;padding:0;background:none}
 @media (max-width: 560px){.steward-panel-action{grid-template-columns:minmax(0,1fr)}}
@@ -2089,6 +2089,7 @@ fieldset.segmented-field.automation-ladder[hidden]{display:none}
 .sa-editor h2,.sa-list h2{margin:0;font-size:var(--font-size-2)}
 .sa-project{max-width:100%;min-width:0}
 .sa-check{display:flex;align-items:center;gap:var(--space-2);font-size:var(--font-size-1)}
+.sa-check input[type="checkbox"]{width:auto;flex:0 0 auto;margin:0}
 .sa-save{justify-self:start}
 .sa-status{margin:0;min-height:1.5em;font-size:var(--font-size-1);color:var(--color-text-muted)}
 .sa-item{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:var(--space-2) 0;border-top:1px solid var(--color-border-subtle)}
