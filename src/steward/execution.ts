@@ -187,7 +187,13 @@ export async function runStewardTask(store: Store, task: Row, repository: Row, g
   const guard = stewardGuard(options.guard, error => { stoppedBy = error; });
   const writeOptions = { ...options, guard };
   const decision = await assessStewardAction(store, request, writeOptions);
-  if (decision.mode === 'none') return { outcome: 'denied', decision };
+  if (decision.mode === 'none') {
+    // The request got nothing, but the task's guard may have stopped the comment that tells the author of a pause this very
+    // request caused: the pause and the row of the request are on record, and the guard's error ends the task the way every
+    // stop of the guard does, not as a request that was refused.
+    if (stoppedBy) throw stoppedBy;
+    return { outcome: 'denied', decision };
+  }
   const context: StewardActionContext = {
     request,
     mode: decision.mode,
