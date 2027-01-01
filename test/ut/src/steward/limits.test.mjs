@@ -10,6 +10,10 @@ import {
 } from '../../../../dist/steward/authorizations.js';
 import { readStewardBudgets, refusedByStewardBudgets, STEWARD_BUDGETS } from '../../../../dist/steward/limits.js';
 
+// Where GitHub is for a request that pauses the pull request as it arrives or as its push is reserved: the comment that
+// tells the author of the pause goes to an address that answers nothing, so these cases stay on what they are about.
+const QUIET = { apiUrl: 'http://127.0.0.1:9' };
+
 // #47: what the steward may do in an hour, in a day and after failures in a row. Every budget is counted from the ledger
 // each time it is read, and a request that used one up gets nothing. Nothing here reaches GitHub.
 
@@ -270,7 +274,7 @@ test('three failures in a row pause the pull request until a person resumes it, 
   const f = await fixture(t);
   await f.consent();
   await f.rows(3, 'failed');
-  assert.deepEqual(await assessStewardAction(f.store, f.request()), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
+  assert.deepEqual(await assessStewardAction(f.store, f.request(), QUIET), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
   assert.deepEqual((await f.ledger()).slice(-1), [stopped]);
   // The pull request is paused, by the steward's own limit. From now on the first gate refuses every request, and nothing
   // else is written: not a second stop, and no push.
@@ -289,7 +293,7 @@ test('three failures in a row pause the pull request until a person resumes it, 
   await f.rows(2, 'failed');
   assert.equal((await assessStewardAction(f.store, f.request())).mode, 'push');
   await f.row('failed');
-  assert.deepEqual(await assessStewardAction(f.store, f.request()), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
+  assert.deepEqual(await assessStewardAction(f.store, f.request(), QUIET), { mode: 'none', refusal: 'failure_breaker_tripped', code: null });
   assert.deepEqual(await f.pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }]);
 });
 
@@ -300,7 +304,7 @@ test('a push that would follow three failures in a row is not made, and it pause
   let pushes = 0;
   const push = async () => { pushes++; };
   const change = { head_sha: 'b'.repeat(40), scope_tags: ['tests'] };
-  assert.deepEqual(await pushWithStewardConsent(f.store, f.request(), push, change), { pushed: false, decision: { mode: 'none', refusal: 'failure_breaker_tripped', code: null } });
+  assert.deepEqual(await pushWithStewardConsent(f.store, f.request(), push, change, QUIET), { pushed: false, decision: { mode: 'none', refusal: 'failure_breaker_tripped', code: null } });
   assert.equal(pushes, 0);
   assert.deepEqual((await f.ledger()).slice(-1), [{ ...stopped, head_sha: 'b'.repeat(40), scope_tags: ['tests'] }]);
   assert.deepEqual(await f.pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }]);
@@ -310,7 +314,7 @@ test('while the pull request is paused by its failures, a new request is refused
   const f = await fixture(t);
   await f.consent();
   await f.rows(3, 'failed');
-  await assessStewardAction(f.store, f.request());
+  await assessStewardAction(f.store, f.request(), QUIET);
   assert.deepEqual(await f.pauses(), [{ pr_number: 7, paused_by: 'steward:failure_breaker' }]);
   const budgetReads = async run => (await pgStatements(f.store, run)).seen.filter(sql => /count\(\*\)::int AS used/.test(sql)).length;
   assert.equal(await budgetReads(() => assessStewardAction(f.store, f.request())), 0);
