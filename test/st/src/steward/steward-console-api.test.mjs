@@ -4,6 +4,7 @@ import { harness, setup, account, repository, testPassword } from '../../../fixt
 import { usersChanged } from '../../../../dist/identity/users.js';
 import { isStewardPullRequestPaused, pauseStewardPullRequest } from '../../../../dist/steward/authorizations.js';
 import { STEWARD_BREAKER_PAUSED_BY, STEWARD_BUDGETS } from '../../../../dist/steward/limits.js';
+import { insertTask } from '../../../../dist/tasks/repo/tasks.js';
 
 // #47: the steward panels of the console, through the API. A pull request's pause, budget and recent actions are read by
 // the author of the pull request and by the project's administrators, and by nobody else: a person who is neither is
@@ -200,4 +201,23 @@ test('a paused pull request that the ledger has no row for is reached by adminis
   }
   assert.deepEqual((await admin(RESUME(8), 'POST', {})).value, { repository_id: '301', pr_number: 8, resumed: true });
   assert.equal(await isStewardPullRequestPaused(sql, { repository_id: '301', pr_number: 8 }), false);
+});
+
+test('the detail of a steward task names the capability it is about, and no other answer carries it', async t => {
+  const { h, signIn } = await fixture(t);
+  const member = await signIn('task-reader', { reader: true });
+  await insertTask(h.store, { id: 'steward-detail-1', repository_id: '301', kind: 'task.request', status: 'queued', summary: 'steward', object_number: 7,
+    input: { prompt: 'the private words of the request', object_type: 'pull_request', steward: { capability: 'ci_failure_watch' } } }, { steward: true });
+  await insertTask(h.store, { id: 'steward-detail-2', repository_id: '301', kind: 'task.request', status: 'queued', summary: 'plain', object_number: 9, input: { prompt: 'x' } });
+  const steward = await member.client('/api/tasks/steward-detail-1');
+  assert.equal(steward.status, 200);
+  assert.equal(steward.value.steward?.capability, 'ci_failure_watch');
+  assert.equal(JSON.stringify(steward.value).includes('the private words of the request'), false, 'the input the marker was read from is not part of the detail');
+  const plain = await member.client('/api/tasks/steward-detail-2');
+  assert.equal(plain.status, 200);
+  assert.equal(plain.value.steward, null);
+  const list = await member.client('/api/tasks');
+  assert.equal(list.status, 200);
+  assert.ok(list.value.tasks.length >= 2);
+  assert.ok(list.value.tasks.every(task => !('steward' in task)), 'the list does not carry it');
 });

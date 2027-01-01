@@ -950,6 +950,10 @@ button.danger{background:#a02b31;border-color:#a02b31;color:#fff}
   border-top: 1px solid #edf2f7;
   min-width: 0;
 }
+.task-steward-bar {
+  margin-top: var(--space-3);
+  min-width: 0;
+}
 .task-flow-head {
   display: flex;
   align-items: center;
