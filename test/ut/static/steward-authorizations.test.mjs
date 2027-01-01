@@ -121,3 +121,13 @@ test('a list that cannot be read is an error state that can be read again', asyn
   await click(host, '重新加载');
   assert.ok(text(host).includes('还没有任何授权'), 'the retry read the list');
 });
+
+test('the address of the page is a known console address, so opening it shows the page and not 找不到这个页面', () => {
+  const page = loadConsole(['static/app.js', 'static/views.js', 'static/project.js', 'static/identity.js', 'static/steward-authorizations.js'], () => [200, {}]);
+  assert.equal(page.run("unknownAddress('#/me/steward-authorizations')"), false);
+  assert.equal(page.run("addressTab('#/me/steward-authorizations')"), 'identity');
+  // The address before the page moved under 个人设置 still opens it.
+  assert.equal(page.run("unknownAddress('#/identity/steward-authorizations')"), false);
+  // An address that merely looks like it still names no page.
+  assert.equal(page.run("unknownAddress('#/me/steward-authorizations-other')"), true);
+});

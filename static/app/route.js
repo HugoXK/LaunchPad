@@ -59,7 +59,7 @@ function addressTab(hash) {
   // #224-A: the component/state sample page. It has an address of its own so a deep link works, and no #tabs entry:
   // it is the reviewed evidence surface for the design tokens, not a feature users navigate to.
   if (hash === '#/design') return 'design';
-  if (/^#\/me\/(?:skills|delegates)(?:$|\?|\/)/.test(hash)) return 'identity';
+  if (/^#\/me\/(?:skills|delegates|steward-authorizations)(?:$|\?|\/)/.test(hash)) return 'identity';
   const name = /^#\/([a-z]+)(?:\/|\?|$)/.exec(hash)?.[1];
   return ['accounts', 'users'].includes(name) ? 'settings' : tabAddresses[name] ? name : null;
 }
