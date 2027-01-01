@@ -7,7 +7,7 @@ import { harness, setup, account, repository } from '../../../fixtures/helpers.m
 import { Redactor, TaskError } from '../../../../dist/agent/common.js';
 import { GitHub } from '../../../../dist/github/client.js';
 import { pauseStewardPullRequest, saveStewardAuthorization, StewardWriteRefused } from '../../../../dist/steward/authorizations.js';
-import { readStewardBudgets } from '../../../../dist/steward/limits.js';
+import { readStewardBudgets, STEWARD_BUDGETS } from '../../../../dist/steward/limits.js';
 import { registerStewardAction, runStewardTask, stewardTaskSettlement, stewardWriteAllowed } from '../../../../dist/steward/execution.js';
 import { readStewardTask, STEWARD_TASK_MARKER } from '../../../../dist/steward/task-marker.js';
 import { insertTask } from '../../../../dist/tasks/repo/tasks.js';
@@ -516,4 +516,24 @@ test('a suggestion comment the task\'s guard stops inside the write exit is on r
   const budgets = await readStewardBudgets(f.store.pg.sql, { repository_id: 'r', pr_number: 7 });
   assert.deepEqual([budgets.repository_pushes.used, budgets.pull_request_actions.used, budgets.consecutive_failures.used], [0, 3, 0]);
   assert.deepEqual((await f.store.pg.sql`SELECT pr_number FROM steward_pr_pauses`).map(row => row.pr_number), []);
+});
+
+test('a request whose own assessment pauses the pull request ends the task with the guard\'s error when the guard stops the comment of the pause, not as a request that was refused', async t => {
+  const f = await fixture(t);
+  await f.consent();
+  // Three actions failed in a row on this pull request, and nothing is paused yet: the request of this task is what trips the
+  // breaker, so the one write this task may still make is the comment of the pause.
+  await f.store.pg.sql`INSERT INTO steward_actions(repository_id,pr_number,kind,github_user_id,result) SELECT 'r',7,'ci_failure_watch','501','failed' FROM generate_series(1,${STEWARD_BUDGETS.consecutive_failures})`;
+  const stopped = new TaskError('task_claim_revoked', 'cancelled', 'The task was cancelled.');
+  const guard = async () => { throw stopped; };
+  const calls = f.action();
+  await f.own('t1');
+  // The guard stops the comment inside the write exit. Nothing reached GitHub and the action never ran. The pause and the row
+  // of the refused request are on record all the same, and the task ends with the guard's own error.
+  await assert.rejects(f.run(await f.task('t1'), await f.connect(), { guard }), error => error === stopped);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(await f.ledger(), [...Array(STEWARD_BUDGETS.consecutive_failures).fill({ pr_number: 7, result: 'failed', reason: null }),
+    { pr_number: 7, result: 'denied', reason: 'failure_breaker_tripped' }]);
+  assert.deepEqual((await f.store.pg.sql`SELECT pr_number FROM steward_pr_pauses`).map(row => row.pr_number), [7]);
 });
