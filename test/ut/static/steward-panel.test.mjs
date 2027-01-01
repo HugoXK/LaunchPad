@@ -196,3 +196,72 @@ test('the expanded row of a pull request carries the panel; the panel has a dire
   assert.ok(requests.includes('GET /api/repositories/301/steward/pull-requests/9'));
   assert.ok(root.querySelectorAll('.wb-objects-btn').some(node => node.dataset.workbenchSubview === 'prs' && node.getAttribute('aria-current') === 'page'), 'it counts as the PR view');
 });
+
+test('the project usage shows the pushes of the hour against the cap, the paused pull requests and the latest actions of the project, each linked to its panel', async () => {
+  const project = {
+    repository_id: '301', steward_enabled: true,
+    budgets: { repository_pushes: { used: 7, limit: 10, exhausted: false } },
+    paused: [
+      { pr_number: 12, paused_by: BREAKER, paused_at: '2027-01-01T04:05:10.000Z', kind: 'failure_breaker' },
+      { pr_number: 15, paused_by: 'u-9', paused_at: '2027-01-01T03:00:00.000Z', kind: 'manual' },
+    ],
+    actions: [
+      { ...actions[0], id: 30, pr_number: 15, kind: 'conflict_sync' },
+      { ...actions[4], id: 29, pr_number: 12 },
+    ],
+  };
+  const page = loadConsole(['static/app.js', 'static/views.js'], (method, path) => path === '/api/repositories/301/steward' && method === 'GET' ? [200, project] : [404, {}]);
+  const host = page.run("document.createElement('div')");
+  host.append(page.run("renderStewardProjectUsage('301')"));
+  await settle();
+  assert.equal(host.querySelectorAll('.steward-project').length, 1);
+  assert.deepEqual(factsOf(host), { '本小时推送': '7 / 10', '暂停中的 PR': '2' });
+  assert.equal(host.querySelectorAll('.status-warning').length, 0, 'the hour is not spent');
+  assert.deepEqual(host.querySelectorAll('.steward-project-pause').map(row => {
+    const link = row.querySelectorAll('a')[0];
+    return [row.dataset.prNumber, row.dataset.kind, link.textContent, link.href, row.querySelectorAll('.steward-panel-action-kind')[0].textContent];
+  }), [
+    ['12', 'failure_breaker', '#12', '#/projects/301/overview/steward.12', '连续失败自动暂停'],
+    ['15', 'manual', '#15', '#/projects/301/overview/steward.15', '人工暂停'],
+  ]);
+  assert.deepEqual(host.querySelectorAll('.steward-panel-action-linked').map(row => {
+    const link = row.querySelectorAll('a')[0];
+    return [link.textContent, link.href, ...row.querySelectorAll('span').map(node => node.textContent)];
+  }), [
+    ['#15', '#/projects/301/overview/steward.15', '同步冲突', '连续失败自动暂停，没有执行'],
+    ['#12', '#/projects/301/overview/steward.12', '看 CI 失败', '已推送'],
+  ]);
+
+  // A spent hour is said; a project without pauses or actions says so.
+  const spent = page.run(`stewardProjectUsageParts('301', ${JSON.stringify({ ...project, budgets: { repository_pushes: { used: 10, limit: 10, exhausted: true } }, paused: [], actions: [] })})`);
+  const spentHost = page.run("document.createElement('div')");
+  spentHost.append(...spent);
+  assert.deepEqual(factsOf(spentHost), { '本小时推送': '10 / 10', '暂停中的 PR': '0' });
+  assert.equal(text(spentHost.querySelector('.status-warning')), '本小时推送数已用完');
+  assert.ok(text(spentHost).includes('没有暂停中的 PR。') && text(spentHost).includes('steward 还没有在这个项目里做过任何动作。'));
+});
+
+test('a project usage that cannot be read is an error state that can be read again, and a refused read is one sentence', async () => {
+  let reads = 0;
+  const page = loadConsole(['static/app.js', 'static/views.js'], (method, path) => {
+    if (path !== '/api/repositories/301/steward') return [404, {}];
+    reads += 1;
+    return reads > 1 ? [200, { repository_id: '301', steward_enabled: true, budgets: { repository_pushes: { used: 0, limit: 10, exhausted: false } }, paused: [], actions: [] }] : [500, { error: 'internal_error' }];
+  });
+  const host = page.run("document.createElement('div')");
+  host.append(page.run("renderStewardProjectUsage('301')"));
+  await settle();
+  assert.equal(host.querySelectorAll('.console-state-error').length, 1);
+  assert.equal(reads, 1);
+  host.querySelectorAll('button').find(node => node.textContent === '重新加载').click();
+  await settle();
+  assert.equal(reads, 2);
+  assert.ok(text(host).includes('没有暂停中的 PR'), 'the retry read the usage');
+
+  const refused = loadConsole(['static/app.js', 'static/views.js'], () => [403, { error: 'forbidden' }]);
+  const refusedHost = refused.run("document.createElement('div')");
+  refusedHost.append(refused.run("renderStewardProjectUsage('301')"));
+  await settle();
+  assert.equal(refusedHost.querySelectorAll('.console-state-error').length, 0);
+  assert.deepEqual(refusedHost.querySelectorAll('.steward-panel-refused').map(text), ['只有项目管理员能查看 steward 用量。']);
+});

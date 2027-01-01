@@ -35,29 +35,38 @@ function stewardActionText(action) {
   return STEWARD_REFUSAL_TEXT[action.reason] || STEWARD_RESULT_TEXT[action.result] || String(action.result);
 }
 
+/** What the two kinds of pause are called. */
+function stewardPauseLabel(kind) {
+  return kind === 'failure_breaker' ? '连续失败自动暂停' : '人工暂停';
+}
+
 /** The pause as a person reads it: which of the two kinds it is, the marker the ledger keeps, and what it means. */
 function stewardPauseView(pause, budgets) {
   if (pause.kind === 'failure_breaker') {
     return {
-      label: '连续失败自动暂停', tone: 'warning', marker: pause.paused_by,
+      label: stewardPauseLabel(pause.kind), tone: 'warning', marker: pause.paused_by,
       note: `steward 在这个 PR 上连续 ${budgets.consecutive_failures.limit} 次动作失败，因此自动暂停。恢复之前，steward 不会再向这个 PR 推送或评论。`,
       // The run of failures starts over after the row that stopped it, so during this pause there is no count to show.
       showsFailures: false,
     };
   }
   return {
-    label: '人工暂停', tone: 'warning', marker: pause.paused_by,
+    label: stewardPauseLabel(pause.kind), tone: 'warning', marker: pause.paused_by,
     note: `由 ${pause.paused_by} 于 ${timestamp(pause.paused_at)} 暂停。恢复之前，steward 不会再向这个 PR 推送或评论。`,
     showsFailures: true,
   };
 }
 
-function stewardActionRow(action) {
+/** One action of the ledger. With `repositoryId` the row starts with a link to that pull request's steward panel. */
+function stewardActionRow(action, { repositoryId = null } = {}) {
   const row = element('li', '', 'steward-panel-action');
   const when = element('time', timestamp(action.created_at), 'muted');
   when.dateTime = String(action.created_at);
   row.dataset.result = String(action.result);
+  const link = repositoryId === null ? null : element('a', `#${action.pr_number}`, 'steward-panel-action-pr');
+  if (link) { link.href = stewardPanelAddress(repositoryId, action.pr_number); row.classList.add('steward-panel-action-linked'); }
   row.append(
+    ...(link ? [link] : []),
     when,
     element('span', STEWARD_CAPABILITY_LABELS[action.kind] || String(action.kind), 'steward-panel-action-kind'),
     element('span', stewardActionText(action), 'steward-panel-action-text'),
@@ -170,4 +179,75 @@ function renderStewardPullRequestPanel(repositoryId, prNumber, { heading = 'h3',
 /** The direct address of the steward panel of pull request `prNumber` of project `repositoryId`. */
 function stewardPanelAddress(repositoryId, prNumber) {
   return `#/projects/${encodeURIComponent(repositoryId)}/overview/steward.${Number(prNumber)}`;
+}
+
+/**
+ * The steward across the whole project, as a project administrator reads it: the pushes of the hour against the cap,
+ * the pull requests that are paused, and the latest actions of the project. Each pull request links to its own panel.
+ */
+function stewardProjectUsageParts(repositoryId, value) {
+  const pushes = value.budgets.repository_pushes;
+  const usage = element('div', '', 'steward-panel-usage');
+  usage.append(facts([
+    ['本小时推送', pushes ? `${pushes.used} / ${pushes.limit}` : null],
+    ['暂停中的 PR', String(value.paused.length)],
+  ]));
+  usage.append(element('p', '本小时推送按最近一小时内向这个仓库的推送次数计；达到上限的动作不会执行，一小时前的推送不再计入。', 'steward-panel-note'));
+  if (pushes?.exhausted) usage.append(badge('本小时推送数已用完', 'warning'));
+  const parts = [usage];
+
+  const paused = element('h4', '暂停中的 PR');
+  parts.push(paused);
+  if (!value.paused.length) parts.push(element('p', '没有暂停中的 PR。', 'muted'));
+  else {
+    const list = element('ul', '', 'steward-panel-actions-list');
+    for (const pause of value.paused) {
+      const row = element('li', '', 'steward-panel-action steward-project-pause');
+      row.dataset.prNumber = String(pause.pr_number);
+      row.dataset.kind = String(pause.kind);
+      const link = element('a', `#${pause.pr_number}`, 'steward-panel-action-pr');
+      link.href = stewardPanelAddress(repositoryId, pause.pr_number);
+      const when = element('time', timestamp(pause.paused_at), 'muted');
+      when.dateTime = String(pause.paused_at);
+      row.append(link, element('span', stewardPauseLabel(pause.kind), 'steward-panel-action-kind'), when);
+      list.append(row);
+    }
+    parts.push(list);
+  }
+
+  parts.push(element('h4', '最近的 steward 动作'));
+  if (!value.actions.length) parts.push(element('p', 'steward 还没有在这个项目里做过任何动作。', 'muted'));
+  else {
+    const list = element('ul', '', 'steward-panel-actions-list');
+    for (const action of value.actions) list.append(stewardActionRow(action, { repositoryId }));
+    parts.push(list);
+  }
+  return parts;
+}
+
+/**
+ * The steward usage of project `repositoryId`, for the project administrators who open the project's settings. It reads
+ * the project's steward status alone; the settings themselves stay in the forms next to it.
+ */
+function renderStewardProjectUsage(repositoryId) {
+  const panel = element('section', '', 'steward-panel steward-project');
+  panel.dataset.repositoryId = String(repositoryId);
+  let read = 0;
+  const load = async () => {
+    const version = ++read;
+    panel.replaceChildren(consoleState('正在读取 steward 用量…', '', { tone: 'loading' }));
+    try {
+      const value = await api(`/api/repositories/${encodeURIComponent(repositoryId)}/steward`);
+      if (version !== read) return;
+      panel.replaceChildren(...stewardProjectUsageParts(repositoryId, value));
+    } catch (error) {
+      if (version !== read) return;
+      panel.replaceChildren();
+      // Only project administrators read the project's steward status; anyone else gets one sentence and nothing else.
+      if (error.status === 403) panel.append(element('p', '只有项目管理员能查看 steward 用量。', 'muted steward-panel-refused'));
+      else panel.append(consoleState('steward 用量读取失败', readErrorText(error), { tone: 'error', retry: load }));
+    }
+  };
+  void load();
+  return panel;
 }
