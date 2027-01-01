@@ -77,6 +77,10 @@ function renderStewardPullRequestPanel(repositoryId, prNumber, { heading = 'h3',
   panel.dataset.prNumber = String(prNumber);
   const address = `/api/repositories/${encodeURIComponent(repositoryId)}/steward/pull-requests/${encodeURIComponent(prNumber)}`;
   let read = 0, busy = false;
+  // What the last resume came to, announced as it changes. It is written back after every read, so it survives the read
+  // that follows a resume.
+  const status = element('p', '', 'steward-panel-status');
+  status.setAttribute('role', 'status');
 
   const draw = value => {
     const pause = value.pause ? stewardPauseView(value.pause, value.budgets) : null;
@@ -101,9 +105,6 @@ function renderStewardPullRequestPanel(repositoryId, prNumber, { heading = 'h3',
       panel.append(note);
     }
 
-    // What the last resume came to, announced as it changes.
-    const status = element('p', '', 'steward-panel-status');
-    status.setAttribute('role', 'status');
     if (value.can_resume) {
       const actions = element('div', '', 'steward-panel-actions');
       const resume = button('恢复 steward', async () => {
